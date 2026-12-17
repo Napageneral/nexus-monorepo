@@ -1,0 +1,12 @@
+export const INTERNAL_MOONSLEEP_CLAIMS_INVESTIGATOR_JOB_ID =
+  "jobdef_moonsleep_claims_investigator_v1";
+export const INTERNAL_MOONSLEEP_CLAIMS_INVESTIGATOR_JOB_NAME =
+  "moonsleep.claims.persistent_investigator_v1";
+export const INTERNAL_MOONSLEEP_CLAIMS_INVESTIGATOR_SCRIPT_PATH =
+  "internal://moonsleep-claims-investigator-v1";
+
+export const MOONSLEEP_CLAIMS_INVESTIGATOR_PROMPT_VERSION = "2026-08-11.1";
+export const MOONSLEEP_CLAIMS_INVESTIGATOR_TRIGGER = "claims.relevance.candidate";
+export const MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_THREAD_RECORDS = 100;
+export const MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_CONTEXT_BYTES = 256 * 1024;
+export const MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_MESSAGE_TEXT_BYTES = 32 * 1024;
