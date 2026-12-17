@@ -73,6 +73,7 @@ describe("MoonSleep Gmail classification backfill controller", () => {
       baseContext({
         input: {
           ...baseContext().input,
+          run_token: "  cohort-1  ",
           page_size: 2,
           max_outstanding: 1,
         },
@@ -94,6 +95,8 @@ describe("MoonSleep Gmail classification backfill controller", () => {
       ([method, params]) => method === "jobs.invoke" && params.job_id === "job-backfill",
     );
     expect(continuation?.[1]).toMatchObject({
+      idempotency_key:
+        "moonsleep:gmail-classification-backfill:2026-07-22.1.2026-07-22.2:f69b8c0c827251d9ad3256b8c25cd847137d155eafc10ac33b31ea40692e56c8:1",
       input: {
         scan_before_timestamp: 3_000,
         scan_before_received_at: 3_100,
@@ -148,7 +151,11 @@ describe("MoonSleep Gmail classification backfill controller", () => {
       );
       return call?.[1].idempotency_key;
     };
-    expect(await collectKey()).toBe(await collectKey());
+    const first = await collectKey();
+    expect(first).toBe(
+      "moonsleep:gmail-classifier:2026-07-22.1.2026-07-22.2:f3c428bd87b0549e176d156dd5863b2516c2facedcb68816a556c2387d7bccba",
+    );
+    expect(await collectKey()).toBe(first);
   });
 
   it("fails closed on an unbounded controller request", async () => {
@@ -159,6 +166,7 @@ describe("MoonSleep Gmail classification backfill controller", () => {
       },
     });
     await expect(executeMoonSleepGmailClassificationBackfill(context)).rejects.toMatchObject({
+      message: "max_outstanding must be between 1 and 8",
       retryable: false,
     });
   });

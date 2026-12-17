@@ -1,10 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { canonicalJson, sha256 } from "./mail-evidence.js";
+import { asObject, asString, canonicalJson, nonRetryable, sha256 } from "./mail-evidence.js";
 import { MOONSLEEP_CUSTOMER_LOOP_PROFILE as profile } from "./moonsleep-customer-loops-contract.js";
 import { loopEvidenceSourceManifestSha256 } from "./operations-loops-contract.js";
 
 // Customer vectors from Nex PR 1044's operations-loops.test.ts.
 describe("operator evidence identities", () => {
+  it("keeps object identity, trims only strings and marks invalid input as permanent", () => {
+    const record = { id: "  mail-1  " };
+    expect(asObject(record)).toBe(record);
+    expect(asString(record.id)).toBe("mail-1");
+    for (const value of [null, ["mail-1"], 42]) {
+      expect(asObject(value)).toEqual({});
+      expect(asString(value)).toBe("");
+    }
+    expect(asString(record)).toBe("");
+    expect(nonRetryable("bad input")).toMatchObject({ message: "bad input", retryable: false });
+  });
+
   it("preserves the operator source manifest and the older locale-ordered mail digest", () => {
     expect(loopEvidenceSourceManifestSha256(profile)).toBe(
       "065289fb2b26d8f70b723744846b28b8f6bdbbe29ad5bf3efa12970abe04821b",

@@ -22,6 +22,16 @@ function baseContext(overrides: Partial<MailWorker> = {}): MailWorker {
 }
 
 describe("MoonSleep Gmail classifier job", () => {
+  it("rejects array event properties before reading records or calling the model", async () => {
+    const ctx = baseContext({ input: { event: { type: "record.ingested", properties: [] } } });
+    await expect(executeMoonSleepGmailClassifier(ctx)).rejects.toMatchObject({
+      message: "MoonSleep Gmail classifier only accepts Gmail records",
+      retryable: false,
+    });
+    expect(ctx.invoke).not.toHaveBeenCalled();
+    expect(ctx.models.generateStructured).not.toHaveBeenCalled();
+  });
+
   it("reuses a committed assertion without another model call", async () => {
     const generateStructured = vi.fn();
     const commit = vi.fn();
@@ -144,9 +154,8 @@ describe("MoonSleep Gmail classifier job", () => {
             properties: { platform: "nex-derived", record_id: "derived-new" },
           },
         },
-        idempotency_key: expect.stringMatching(
-          /^moonsleep:communication-projector:2026-07-23\.8:[0-9a-f]{64}$/,
-        ),
+        idempotency_key:
+          "moonsleep:communication-projector:2026-07-23.8:5b7664ec121914277417d1a37d95703a19ab99290129de86a7dab99b6f3ce707",
       }),
     );
   });

@@ -472,10 +472,23 @@ describe("MoonSleep continuous customer intake", () => {
     );
   });
 
+  it("refuses a non-string record id before reading the source", async () => {
+    const ctx = intakeContext();
+    ctx.input = {
+      event: { type: "record.ingested", properties: { platform: "gmail", record_id: 42 } },
+    };
+    await expect(execute(ctx)).rejects.toMatchObject({
+      message: "customer intake event requires record_id",
+      retryable: false,
+    });
+    expect(ctx.invoke).not.toHaveBeenCalled();
+  });
+
   it("observes both mailbox copies and admits one logical message without a builder", async () => {
     const copy = gmailRecord();
     copy.id = `record_${"c".repeat(64)}`;
     copy.receiver_contact_id = "hello@moonsleep.co";
+    copy.metadata.headers.message_id = "  <message-1@example.com>  ";
     const attachments = new Map<string, Record<string, unknown>>();
     const first = intakeContext(gmailRecord(), attachments);
     const second = intakeContext(copy, attachments);
@@ -487,7 +500,9 @@ describe("MoonSleep continuous customer intake", () => {
       };
     }
     const results = await Promise.all([first, second].map(execute));
-    expect(results[0].logical_message_id).toMatch(/^logical_email_/);
+    expect(results[0].logical_message_id).toBe(
+      "logical_email_d0c5dc19131c49544815fd57f1c657a9a46eeba38b2e096a3b1f273b35309644",
+    );
     expect(results[1].logical_message_id).toBe(results[0].logical_message_id);
     expect(results.filter((row) => row.admitted)).toHaveLength(1);
     for (const row of results) {

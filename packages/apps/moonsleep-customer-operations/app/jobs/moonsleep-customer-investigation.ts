@@ -1,6 +1,7 @@
 import { isAuthErrorMessage, sessions, type SessionAccess } from "./runtime.js";
 import type { JobScriptContext } from "./runtime.js";
 import { MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
+import { asObject, asString, nonRetryable } from "./mail-evidence.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import {
   MOONSLEEP_CUSTOMER_INVESTIGATION_MODEL,
@@ -249,24 +250,8 @@ export type CustomerGuidance = { text: string; given_at: string | null };
 
 export type MoonSleepCustomerInvestigationJobConfig = CustomerInvestigationConfig;
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map(asString).filter(Boolean) : [];
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
 }
 
 function parseOperatingBrief(value: unknown): MoonSleepOperatingBriefReference {
