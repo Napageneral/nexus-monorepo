@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { asRecord, asString, unwrapPayload } from "./nex-runtime-lists.js";
 import { assertShopifyRecordFamily, shopifyRecordSourceMetadata } from "./shopify-record-family.js";
 
 type RuntimeRow = Record<string, unknown>;
@@ -71,14 +72,6 @@ type ShopifyOrderCustomerObservation = {
   entity_name: string;
   tags: ["Customer", "Shopify"];
 };
-
-function asRecord(value: unknown): RuntimeRow {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as RuntimeRow) : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function asOptionalString(value: unknown): string | null {
   const text = asString(value);
@@ -369,16 +362,6 @@ export function parseShopifyLineItemRecord(
     orderId: asString(inputWithoutCurrency.order_id),
     inputWithoutCurrency,
   };
-}
-
-function unwrapPayload(value: unknown): RuntimeRow {
-  const row = asRecord(value);
-  if (row.ok === false) {
-    const error = asRecord(row.error);
-    throw new Error(asString(error.message) || "Nex operation failed");
-  }
-  const payload = asRecord(row.payload);
-  return Object.keys(payload).length > 0 ? payload : row;
 }
 
 function validateObservationResult(resultValue: unknown, parsed: ParsedShopifyCommerceRecord) {

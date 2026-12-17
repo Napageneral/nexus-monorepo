@@ -1,5 +1,23 @@
 type RuntimeRow = Record<string, unknown>;
 
+export function asRecord(value: unknown): RuntimeRow {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as RuntimeRow) : {};
+}
+
+export function asString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export function unwrapPayload(value: unknown): RuntimeRow {
+  const row = asRecord(value);
+  if (row.ok === false) {
+    const error = asRecord(row.error);
+    throw new Error(asString(error.message) || "Nex operation failed");
+  }
+  const payload = asRecord(row.payload);
+  return Object.keys(payload).length > 0 ? payload : row;
+}
+
 // jobs.list and schedules.list answer one page: 100 rows unless a limit is
 // given, at most 1,000, newest first. On 2026-09-11 newer bridge timers pushed
 // every MoonSleep commerce job off that default page, so name lookups saw them
