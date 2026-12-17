@@ -7,7 +7,7 @@ import {
   type SourceCoverageAssertion,
   type WorkspaceAssertion,
 } from "../src/projection.js";
-import { canonicalize, recordIds } from "./proposal-store.js";
+import { canonicalize, recordIds, requireText, unwrap } from "./proposal-store.js";
 
 type Row = Record<string, unknown>;
 
@@ -50,21 +50,6 @@ function row(value: unknown): Row {
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function unwrap(value: unknown): Row {
-  const valueRow = row(value);
-  if (valueRow.ok === false) throw new Error(text(row(valueRow.error).message) || "Nex operation failed");
-  const nested = row(valueRow.payload);
-  return Object.keys(nested).length > 0 ? nested : valueRow;
-}
-
-function requireText(value: unknown, field: string, maximum: number): string {
-  const parsed = text(value);
-  if (value !== parsed || !parsed || Buffer.byteLength(parsed, "utf8") > maximum) {
-    throw new Error(`${field} is invalid`);
-  }
-  return parsed;
 }
 
 function requireIdentifier(value: unknown, field: string, maximum = 512): string {
