@@ -1,5 +1,29 @@
 import { createHash } from "node:crypto";
 
+export function asInteger(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
+}
+
+export function nonRetryable(message: string): Error & { retryable: false } {
+  const error = new Error(message) as Error & { retryable: false };
+  error.retryable = false;
+  return error;
+}
+
+export function boundedInteger(params: {
+  value: unknown;
+  fallback: number;
+  minimum: number;
+  maximum: number;
+  label: string;
+}): number {
+  const value = asInteger(params.value, params.fallback);
+  if (value < params.minimum || value > params.maximum) {
+    throw nonRetryable(`${params.label} must be between ${params.minimum} and ${params.maximum}`);
+  }
+  return value;
+}
+
 export function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }

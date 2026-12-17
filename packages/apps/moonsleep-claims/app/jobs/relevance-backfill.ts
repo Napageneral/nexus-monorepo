@@ -1,6 +1,6 @@
 import type { JobScriptContext } from "./context.js";
 import { isIdempotencyPayloadMismatch } from "./admission.js";
-import { sha256 } from "./mail-evidence.js";
+import { asInteger, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   moonSleepClaimsLogicalEmail,
   type MoonSleepClaimsLogicalEmail,
@@ -100,32 +100,8 @@ function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function asInteger(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
-}
-
 function asBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
-}
-
-function boundedInteger(params: {
-  value: unknown;
-  fallback: number;
-  minimum: number;
-  maximum: number;
-  label: string;
-}): number {
-  const value = asInteger(params.value, params.fallback);
-  if (value < params.minimum || value > params.maximum) {
-    throw nonRetryable(`${params.label} must be between ${params.minimum} and ${params.maximum}`);
-  }
-  return value;
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
 }
 
 function parseInput(ctx: JobScriptContext): BackfillInput {
