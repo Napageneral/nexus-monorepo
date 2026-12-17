@@ -12,6 +12,12 @@ export function asNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+export function nonRetryable(message: string): Error & { retryable: false } {
+  const error = new Error(message) as Error & { retryable: false };
+  error.retryable = false;
+  return error;
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

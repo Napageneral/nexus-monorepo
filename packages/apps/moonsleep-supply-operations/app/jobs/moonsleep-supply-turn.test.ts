@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionAccess } from "./runtime.js";
 import type { JobScriptContext } from "./runtime.js";
+import { INTERNAL_MOONSLEEP_SUPPLY_TURN_JOB_NAME } from "./moonsleep-supply-turn-contract.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import { inputsLine, readMoonSleepSupplyInputs } from "./moonsleep-supply-inputs.js";
 import {
@@ -302,6 +303,18 @@ function turnContext(
 }
 
 describe("MoonSleep supply turn", () => {
+  it("preserves job names and rejects missing input as a permanent error", async () => {
+    expect(INTERNAL_MOONSLEEP_SUPPLY_TURN_JOB_NAME).toBe("moonsleep.supply_operations.turn_v1");
+    const { ctx } = turnContext({});
+    const result = executeMoonSleepSupplyTurn(ctx);
+    await expect(result).rejects.toMatchObject({
+      message: "supply turn requires a sealed situation",
+      retryable: false,
+    });
+    await expect(result).rejects.toSatisfy((error) => Object.getPrototypeOf(error) === Error.prototype);
+    expect(ctx.invoke).not.toHaveBeenCalled();
+  });
+
   it("runs one turn in the main supply session and answers the decision ledger", async () => {
     const { ctx, invoke } = turnContext({ situation, situation_digest: situationDigest });
     const { store, sessions } = fakeStore();

@@ -53,7 +53,7 @@ import {
 } from "./moonsleep-supply-turn-contract.js";
 import { loopActorEntityId } from "./operations-loops-contract.js";
 import { readLoopState, recordIntakeLoop } from "./operations-loops.js";
-import { asObject, asString, asArray } from "./operations-values.js";
+import { asObject, asString, asArray, nonRetryable } from "./operations-values.js";
 
 /**
  * The Supply Chain agent's intake (plan v2.2 "One inbound end to end"): one job run per
@@ -77,11 +77,6 @@ type SupplyRecord = MoonSleepCommunicationRuntimeRecord & {
   metadata?: unknown;
 };
 
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
-}
 function emailAddress(value: unknown): string | null {
   const text = asString(value).toLowerCase();
   const match = text.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+/u);

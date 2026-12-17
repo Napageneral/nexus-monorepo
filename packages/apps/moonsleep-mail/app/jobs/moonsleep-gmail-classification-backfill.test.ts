@@ -54,7 +54,33 @@ function invokeRouter(
 }
 
 describe("MoonSleep Gmail classification backfill controller", () => {
-  it("continues with a stable keyset cursor instead of a moving offset", async () => {
+  it.each([
+    { input: {}, limit: 100 },
+    { input: { page_size: Number.NaN }, limit: 100 },
+    { input: { page_size: "7" }, limit: 100 },
+    { input: { page_size: 7.9 }, limit: 7 },
+    { input: { page_size: 1 }, limit: 1 },
+    { input: { page_size: 2 }, limit: 2 },
+    { input: { page_size: 999 }, limit: 999 },
+    { input: { page_size: 1_000 }, limit: 1_000 },
+  ])("lists with the parsed page size for $input", async ({ input, limit }) => {
+    const ctx = baseContext({ invoke: invokeRouter([]) });
+    ctx.input = { run_token: "test", classifier_job_id: "job-classifier", ...input };
+    await executeMoonSleepGmailClassificationBackfill(ctx);
+    expect(ctx.invoke).toHaveBeenCalledWith("records.list", expect.objectContaining({ limit }));
+  });
+
+  it.each([0, 1001])("rejects page_size %i before any reads", async (page_size) => {
+    const ctx = baseContext({ invoke: invokeRouter([]) });
+    ctx.input = { run_token: "test", classifier_job_id: "job-classifier", page_size };
+    await expect(executeMoonSleepGmailClassificationBackfill(ctx)).rejects.toMatchObject({
+      message: "page_size must be between 1 and 1000",
+      retryable: false,
+    });
+    expect(ctx.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([true, "false", false])("handles continue_automatically=%j at the cursor", async (flag) => {
     const invoke = invokeRouter([
       {
         id: "gmail:message:newer",
@@ -75,6 +101,7 @@ describe("MoonSleep Gmail classification backfill controller", () => {
           ...baseContext().input,
           run_token: "  cohort-1  ",
           page_size: 2,
+          continue_automatically: flag,
           max_outstanding: 1,
         },
         invoke,
@@ -94,6 +121,10 @@ describe("MoonSleep Gmail classification backfill controller", () => {
     const continuation = invoke.mock.calls.find(
       ([method, params]) => method === "jobs.invoke" && params.job_id === "job-backfill",
     );
+    if (flag === false) {
+      expect(continuation).toBeUndefined();
+      return;
+    }
     expect(continuation?.[1]).toMatchObject({
       idempotency_key:
         "moonsleep:gmail-classification-backfill:2026-07-22.1.2026-07-22.2:f69b8c0c827251d9ad3256b8c25cd847137d155eafc10ac33b31ea40692e56c8:1",

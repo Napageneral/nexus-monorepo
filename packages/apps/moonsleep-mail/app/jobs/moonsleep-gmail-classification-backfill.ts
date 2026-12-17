@@ -1,5 +1,5 @@
 import { mailHandler, isIdempotencyPayloadMismatch, type JobScriptContext } from "./runtime.js";
-import { asObject, asString, nonRetryable, sha256 } from "./mail-evidence.js";
+import { asBoolean, asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   INTERNAL_MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_JOB_NAME,
   MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_ENQUEUE_BUDGET,
@@ -71,28 +71,6 @@ type BackfillResult = {
   continuation_already_admitted: boolean;
   reconciliation_required: true;
 };
-
-function asInteger(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
-}
-
-function asBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
-}
-
-function boundedInteger(params: {
-  value: unknown;
-  fallback: number;
-  minimum: number;
-  maximum: number;
-  label: string;
-}): number {
-  const value = asInteger(params.value, params.fallback);
-  if (value < params.minimum || value > params.maximum) {
-    throw nonRetryable(`${params.label} must be between ${params.minimum} and ${params.maximum}`);
-  }
-  return value;
-}
 
 function parseInput(ctx: JobScriptContext): BackfillInput {
   const input = asObject(ctx.input);

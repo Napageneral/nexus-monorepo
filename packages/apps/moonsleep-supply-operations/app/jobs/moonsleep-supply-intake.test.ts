@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { JobScriptContext } from "./runtime.js";
 import { finalAdmissionRefusal } from "./job-admission-refusal.test-fixture.js";
-import { INTERNAL_MOONSLEEP_SUPPLY_SITUATION_JOB_ID } from "./moonsleep-supply-inputs-contract.js";
+import {
+  INTERNAL_MOONSLEEP_SUPPLY_INTAKE_JOB_NAME,
+  INTERNAL_MOONSLEEP_SUPPLY_SITUATION_JOB_ID,
+  INTERNAL_MOONSLEEP_SUPPLY_SITUATION_JOB_NAME,
+} from "./moonsleep-supply-inputs-contract.js";
 import {
   executeMoonSleepSupplyIntake,
   executeMoonSleepSupplySituation,
@@ -11,6 +15,20 @@ import { MOONSLEEP_SUPPLY_LOOP_PROFILE } from "./moonsleep-supply-loops-contract
 import { recordId, intakeContext, gmailRecord, alibabaRecord } from "./intake.test-fixture.js";
 
 describe("MoonSleep supply intake", () => {
+  it("preserves job names and rejects missing input as a permanent error", async () => {
+    expect(INTERNAL_MOONSLEEP_SUPPLY_INTAKE_JOB_NAME).toBe("moonsleep.supply_operations.intake_v1");
+    expect(INTERNAL_MOONSLEEP_SUPPLY_SITUATION_JOB_NAME).toBe("moonsleep.supply_operations.build_situation_v1");
+    const { ctx } = intakeContext(alibabaRecord("rebecca", "Test"), "alibaba");
+    ctx.input = {};
+    const result = executeMoonSleepSupplyIntake(ctx);
+    await expect(result).rejects.toMatchObject({
+      message: "supply intake requires event or events",
+      retryable: false,
+    });
+    await expect(result).rejects.toSatisfy((error) => Object.getPrototypeOf(error) === Error.prototype);
+    expect(ctx.invoke).not.toHaveBeenCalled();
+  });
+
   it("never admits a Place's out-of-office reply, and resolves our send to two of a Place's people", async () => {
     const auto = intakeContext(
       gmailRecord({
