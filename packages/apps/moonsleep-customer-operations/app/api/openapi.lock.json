@@ -1,0 +1,8 @@
+{
+  "contract": "packages/apps/moonsleep-customer-operations/app/api",
+  "generator": "manual",
+  "sources": [
+    "packages/apps/moonsleep-customer-operations/app/app.nexus.json",
+    "packages/apps/moonsleep-customer-operations/app/methods/index.ts"
+  ]
+}

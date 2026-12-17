@@ -452,56 +452,39 @@ describe("MoonSleep continuous customer intake", () => {
     );
   });
 
-  it("closes a replayed admission as a durable no-op instead of a failed run", async () => {
-    const ctx = intakeContext();
-    const original = vi.mocked(ctx.invoke).getMockImplementation()!;
-    let admittedLogicalMessageId = "";
-    vi.mocked(ctx.invoke).mockImplementation(
-      async (method: string, params: Record<string, unknown>) => {
-        if (method === "jobs.invoke") {
-          admittedLogicalMessageId = String(
-            (params.input as Record<string, unknown>).logical_message_id,
-          );
-          throw new Error("jobs.invoke failed: Error: idempotency_key_payload_mismatch");
-        }
-        if (method === "moonsleep.customer_operations.inspect") {
-          return {
-            focus: "brief",
-            status: "unavailable",
-            reason: "none published",
-            references: [],
-          };
-        }
-        if (method === "jobs.runs.list") {
-          return {
-            runs: [
-              {
-                id: "jobrun-other",
-                input_json: JSON.stringify({ logical_message_id: "x" }),
-              },
-              {
-                id: "jobrun-situation-prev",
-                input_json: JSON.stringify({
-                  logical_message_id: admittedLogicalMessageId,
-                }),
-              },
-            ],
-          };
-        }
-        return await original(method, params);
-      },
-    );
+  it.each(["jobrun-situation-prev", null])(
+    "looks up a replay by exact acceptance key and reports %s without scanning payloads",
+    async (previousId) => {
+      const ctx = intakeContext();
+      const original = vi.mocked(ctx.invoke).getMockImplementation()!;
+      let admissionKey = "";
+      vi.mocked(ctx.invoke).mockImplementation(
+        async (method: string, params: Record<string, unknown>) => {
+          if (method === "jobs.invoke") {
+            admissionKey = String(params.idempotency_key);
+            throw new Error("jobs.invoke failed: Error: idempotency_key_payload_mismatch");
+          }
+          if (method === "jobs.runs.list") {
+            return { runs: previousId ? [{ id: previousId }] : [] };
+          }
+          return await original(method, params);
+        },
+      );
 
-    const result = await execute(ctx);
-
-    expect(result).toMatchObject({
-      ok: true,
-      admitted: false,
-      skip_reason: "already_admitted",
-      existing_situation_run_id: "jobrun-situation-prev",
-    });
-    expect(admittedLogicalMessageId).toMatch(/^logical_email_/);
-  });
+      expect(await execute(ctx)).toMatchObject({
+        ok: true,
+        admitted: false,
+        skip_reason: "already_admitted",
+        existing_situation_run_id: previousId,
+      });
+      expect(admissionKey).toMatch(/^moonsleep:customer-situation:.*:logical_email_/);
+      expect(ctx.invoke).toHaveBeenCalledWith("jobs.runs.list", {
+        job_definition_id: INTERNAL_MOONSLEEP_CUSTOMER_SITUATION_JOB_ID,
+        idempotency_key: admissionKey,
+        limit: 1,
+      });
+    },
+  );
 
   it("keeps admitting when loop bookkeeping is refused", async () => {
     const ctx = intakeContext();

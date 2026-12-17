@@ -193,26 +193,6 @@ function isIdempotencyPayloadMismatch(error: unknown): boolean {
   return error instanceof Error && error.message.includes("idempotency_key_payload_mismatch");
 }
 
-/** The Situation run an earlier intake already queued for this Logical Message, if any. */
-async function findExistingSituationRun(
-  ctx: JobScriptContext,
-  situationJobId: string,
-  logicalMessageId: string,
-): Promise<string | null> {
-  const listed = await ctx.invoke<{
-    runs?: Array<{ id?: unknown; input_json?: unknown }>;
-  }>("jobs.runs.list", {
-    job_definition_id: situationJobId,
-    limit: PREVIOUS_RUN_SCAN_LIMIT,
-  });
-  for (const run of asArray(listed.runs).map((row) => asObject(row))) {
-    if (asString(run.input_json).includes(logicalMessageId) && asString(run.id)) {
-      return asString(run.id);
-    }
-  }
-  return null;
-}
-
 async function readRecord(
   ctx: JobScriptContext,
   id: string,
@@ -501,6 +481,7 @@ async function processIntakeEvent(
   if (!situationJobId) {
     throw nonRetryable("customer intake requires situation_job_id in job configuration");
   }
+  const admissionKey = `moonsleep:customer-situation:${MOONSLEEP_CUSTOMER_INTAKE_POLICY_VERSION}:${logicalMessageId}`;
   let invoked: { run?: { id?: unknown }; replayed?: unknown };
   try {
     invoked = await ctx.invoke<{ run?: { id?: unknown }; replayed?: unknown }>("jobs.invoke", {
@@ -527,15 +508,18 @@ async function processIntakeEvent(
         },
       },
       max_attempts: 4,
-      idempotency_key: `moonsleep:customer-situation:${MOONSLEEP_CUSTOMER_INTAKE_POLICY_VERSION}:${logicalMessageId}`,
+      idempotency_key: admissionKey,
     });
   } catch (error) {
     if (!isIdempotencyPayloadMismatch(error)) {
       throw error;
     }
-    // A replayed event reaches this point from a new intake run; the Logical Message was already
-    // admitted once and the idempotency key holds that admission. A durable no-op, never a second
-    // Situation and never a quarantined run.
+    // Match the acceptance receipt even if the run is old or its input is unavailable.
+    const { runs } = await ctx.invoke<{ runs: { id: string }[] }>("jobs.runs.list", {
+      job_definition_id: situationJobId,
+      idempotency_key: admissionKey,
+      limit: 1,
+    });
     return {
       ok: true,
       source_record_id: sourceRecordId,
@@ -547,11 +531,7 @@ async function processIntakeEvent(
       admitted: false,
       skip_reason: "already_admitted",
       loop,
-      existing_situation_run_id: await findExistingSituationRun(
-        ctx,
-        situationJobId,
-        logicalMessageId,
-      ),
+      existing_situation_run_id: asString(runs[0]?.id) || null,
     };
   }
   return {

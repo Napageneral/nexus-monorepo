@@ -1,0 +1,43 @@
+openapi: 3.1.0
+info:
+  title: MoonSleep Customer Operations App API
+  version: 0.1.0
+  description: Inert paired workflows for Customer Operations replay and cutover review.
+paths:
+  /runtime/operations/moonsleep-customer-operations.healthcheck:
+    post:
+      operationId: moonsleep-customer-operations.healthcheck
+      summary: Read the packaged work contract. No live status or customer data.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Static package contract
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, payload]
+                properties:
+                  ok: { const: true }
+                  payload:
+                    type: object
+                    required: [stage, registered_by_package, provider_write_authority]
+                    properties:
+                      stage: { const: inert }
+                      provider_write_authority: { const: false }
+                      registered_by_package: { const: false }
+        "401":
+          description: Authentication required
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
