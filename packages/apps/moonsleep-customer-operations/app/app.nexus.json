@@ -1,0 +1,321 @@
+{
+  "id": "moonsleep-customer-operations",
+  "version": "0.1.0",
+  "displayName": "MoonSleep Customer Operations",
+  "description": "Inert paired workflows for Customer Operations replay and cutover review.",
+  "skill": "./SKILL.md",
+  "handler": "./methods/index.ts",
+  "hooks": {
+    "onInstall": "./hooks/install.ts",
+    "onActivate": "./hooks/activate.ts",
+    "onDeactivate": "./hooks/deactivate.ts",
+    "onUpgrade": "./hooks/upgrade.ts",
+    "onUninstall": "./hooks/uninstall.ts"
+  },
+  "hosting": {
+    "required_server_class": "standard",
+    "deployment_class": "customer_server"
+  },
+  "methods": {
+    "moonsleep-customer-operations.healthcheck": {
+      "description": "Read the packaged work contract. No live status or customer data.",
+      "action": "read",
+      "access": "authenticated",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object"
+      }
+    }
+  },
+  "definitions": {
+    "runtimeWork": {
+      "jobs": {
+        "moonsleep.customer_operations.intake_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-intake-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 120000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "communications.messages.observe",
+            "contacts.observe",
+            "facets.attachments.create",
+            "facets.attachments.get",
+            "facets.attachments.list",
+            "facets.attachments.revise",
+            "facets.definitions.create",
+            "facets.definitions.get",
+            "graph.configurations.register",
+            "graph.relationships.assert",
+            "jobs.invoke",
+            "jobs.runs.list",
+            "loops.create",
+            "loops.get",
+            "memory.evidence.foundation.create",
+            "memory.evidence.observations.commit",
+            "memory.evidence.observations.head.get",
+            "records.get"
+          ],
+          "derived_records": [
+            "commit",
+            "lookup"
+          ]
+        },
+        "moonsleep.customer_operations.build_situation_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-situation-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 120000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "communications.streams.get",
+            "entities.get",
+            "facets.attachments.get",
+            "facets.attachments.list",
+            "jobs.invoke",
+            "jobs.runs.list",
+            "moonsleep.customer_operations.inspect",
+            "records.get"
+          ]
+        },
+        "moonsleep.customer_operations.investigate_no_effect_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-investigation-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 1800000,
+          "execution_profile_revision_id": "job_profile_agent_r1",
+          "runtime_method_allowlist": [
+            "agents.dispatch",
+            "agents.sessions.history",
+            "agents.sessions.send",
+            "agents.wait",
+            "facets.attachments.get",
+            "facets.attachments.revise",
+            "graph.configurations.register",
+            "jobs.list",
+            "jobs.runs.get",
+            "jobs.runs.list",
+            "runtime.health"
+          ],
+          "required_host_methods": [
+            "agents.sessions.bound.ensure",
+            "agents.sessions.bound.list"
+          ]
+        },
+        "moonsleep.customer_operations.watch_open_loops_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-watch-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 240000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "facets.attachments.create",
+            "facets.attachments.get",
+            "facets.attachments.list",
+            "facets.attachments.revise",
+            "facets.definitions.create",
+            "facets.definitions.get",
+            "graph.configurations.register",
+            "jobs.invoke",
+            "jobs.runs.get",
+            "moonsleep.customer_operations.inspect"
+          ],
+          "schedule": {
+            "expression": "*/5 * * * *",
+            "timezone": "UTC",
+            "enabled": false
+          }
+        },
+        "moonsleep.customer_operations.close_loops_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-close-loops-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 240000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "facets.attachments.get",
+            "facets.attachments.list",
+            "facets.attachments.revise",
+            "graph.configurations.register",
+            "loops.get",
+            "loops.transition"
+          ]
+        },
+        "moonsleep.customer_operations.daily_review_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-daily-review-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 900000,
+          "execution_profile_revision_id": "job_profile_agent_r1",
+          "runtime_method_allowlist": [
+            "agents.sessions.history",
+            "agents.sessions.send",
+            "agents.wait",
+            "jobs.list",
+            "jobs.runs.get",
+            "jobs.runs.list",
+            "moonsleep.customer_operations.inbox.list",
+            "moonsleep.customer_operations.inspect",
+            "runtime.health"
+          ],
+          "required_host_methods": [
+            "agents.sessions.bound.ensure",
+            "agents.sessions.bound.list"
+          ],
+          "schedule": {
+            "expression": "0 13 * * *",
+            "timezone": "UTC",
+            "enabled": false
+          }
+        },
+        "moonsleep.customer_operations.cohort_timing_poll_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-digest-poll-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 240000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "facets.attachments.create",
+            "facets.attachments.get",
+            "facets.attachments.revise",
+            "facets.definitions.create",
+            "facets.definitions.get",
+            "graph.configurations.register",
+            "moonsleep.customer_operations.inspect"
+          ],
+          "config": {
+            "input": "cohort_timing",
+            "focus": "cohorts",
+            "source": "cohort_timing"
+          },
+          "schedule": {
+            "expression": "7 * * * *",
+            "timezone": "UTC",
+            "enabled": false
+          }
+        },
+        "moonsleep.customer_operations.node_counts_poll_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-digest-poll-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 240000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "facets.attachments.create",
+            "facets.attachments.get",
+            "facets.attachments.revise",
+            "facets.definitions.create",
+            "facets.definitions.get",
+            "graph.configurations.register",
+            "moonsleep.customer_operations.inspect"
+          ],
+          "config": {
+            "input": "node_counts",
+            "focus": "node_counts",
+            "source": "node_counts"
+          },
+          "schedule": {
+            "expression": "23 * * * *",
+            "timezone": "UTC",
+            "enabled": false
+          }
+        },
+        "moonsleep.customer_operations.shopify_poll_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-shopify-poll-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 240000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "contacts.observe",
+            "facets.attachments.create",
+            "facets.attachments.get",
+            "facets.attachments.list",
+            "facets.attachments.revise",
+            "facets.definitions.create",
+            "facets.definitions.get",
+            "graph.configurations.register",
+            "graph.relationships.assert",
+            "loops.create",
+            "loops.get",
+            "memory.evidence.foundation.create",
+            "memory.evidence.observations.commit",
+            "memory.evidence.observations.head.get",
+            "records.scan"
+          ],
+          "config": {
+            "events_after_ms": 1789486384000,
+            "pages_per_run": 50
+          },
+          "schedule": {
+            "expression": "*/10 * * * *",
+            "timezone": "UTC",
+            "enabled": false
+          }
+        },
+        "moonsleep.customer_operations.agent_draft_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-agent-draft-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 60000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "jobs.runs.get"
+          ]
+        },
+        "moonsleep.customer_operations.agent_events_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-agent-events-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 120000,
+          "execution_profile_revision_id": "job_profile_adapter_projection_r1",
+          "runtime_method_allowlist": [
+            "jobs.invoke",
+            "jobs.runs.list"
+          ],
+          "config": {
+            "paused": true
+          },
+          "schedule": {
+            "expression": "*/5 * * * *",
+            "timezone": "UTC",
+            "enabled": false
+          }
+        },
+        "moonsleep.customer_operations.agent_turn_v1": {
+          "status": "inactive",
+          "paired_route": "internal://moonsleep-customer-agent-turn-v1",
+          "script_path": "./jobs/index.ts",
+          "timeout_ms": 3600000,
+          "execution_profile_revision_id": "job_profile_agent_r1",
+          "runtime_method_allowlist": [
+            "agents.sessions.history",
+            "agents.sessions.send",
+            "agents.wait",
+            "jobs.invoke",
+            "jobs.list",
+            "jobs.runs.get",
+            "jobs.runs.list",
+            "moonsleep.customer_operations.inspect",
+            "runtime.health"
+          ],
+          "required_host_methods": [
+            "agents.sessions.bound.ensure",
+            "agents.sessions.bound.get",
+            "agents.sessions.bound.list",
+            "agents.sessions.workspace.check",
+            "agents.sessions.workspace.outbox",
+            "agents.sessions.workspace.prepare",
+            "agents.sessions.workspace.read_marker"
+          ]
+        }
+      },
+      "subscriptions": [],
+      "paired_intake_subscription_count": 8
+    }
+  }
+}
