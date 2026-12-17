@@ -1,0 +1,143 @@
+import type { JobScriptContext } from "./runtime.js";
+import type { LoopStateAttribute } from "./operations-loops-contract.js";
+import {
+  ensureOperationsFacetDefinition,
+  writeOperationsFacet,
+  type LoopBasis,
+} from "./operations-loops.js";
+import { asObject, asString, asNumber, errorMessage } from "./operations-values.js";
+
+/**
+ * Cursor and digest state of one polled input, kept as a facet on the agent's loop actor Entity:
+ * the scan sequence a record poll resumes from, the rotation cursor of a watch, the digest a table
+ * poll compares against, the event-time floor that keeps a first run from backfilling history.
+ * Shared by every operations agent; the facet definition and its ids come from the agent's inputs
+ * profile, so two agents never share a cursor even on the same input name.
+ */
+export type OperationsInputsProfile = {
+  policyVersion: string;
+  /** The facet domain scope and owner package (the agent's, as on its loop profile). */
+  domainScope: string;
+  ownerPackage: string;
+  cursorFacet: {
+    id: string;
+    version: number;
+    slot: string;
+    name: string;
+    attributes: ReadonlyArray<LoopStateAttribute>;
+  };
+  cursorAttachmentId: (actorEntityId: string, input: string) => string;
+};
+
+type Invoke = JobScriptContext["invoke"];
+
+function isNotFound(error: unknown): boolean {
+  return /not_found|not found/iu.test(errorMessage(error));
+}
+
+export type InputCursor = {
+  attachment_id: string | null;
+  revision: number | null;
+  input: string;
+  cursor: Record<string, unknown>;
+  digest: string | null;
+  summary: Record<string, unknown>;
+  updated_at: number;
+};
+
+export function ensureInputCursorFacetDefinition(
+  invoke: Invoke,
+  inputs: OperationsInputsProfile,
+  basis: LoopBasis,
+) {
+  return ensureOperationsFacetDefinition(
+    invoke,
+    basis,
+    { domain: inputs.domainScope, ownerPackage: inputs.ownerPackage },
+    inputs.cursorFacet,
+    "cursor",
+  );
+}
+
+export async function readInputCursor(
+  invoke: Invoke,
+  inputs: OperationsInputsProfile,
+  actorEntityId: string,
+  input: string,
+): Promise<InputCursor | null> {
+  try {
+    const got = asObject(
+      await invoke("facets.attachments.get", {
+        id: inputs.cursorAttachmentId(actorEntityId, input),
+      }),
+    );
+    const attachment = asObject(got.attachment);
+    if (Object.keys(attachment).length === 0) {
+      return null;
+    }
+    const values = asObject(attachment.values);
+    const parse = (text: string): Record<string, unknown> => {
+      try {
+        return asObject(JSON.parse(text || "{}"));
+      } catch {
+        return {};
+      }
+    };
+    return {
+      attachment_id: asString(attachment.id) || null,
+      revision: asNumber(attachment.revision),
+      input: asString(values.input) || input,
+      cursor: parse(asString(values.cursor_json)),
+      digest: asString(values.digest) || null,
+      summary: parse(asString(values.summary_json)),
+      updated_at: asNumber(values.updated_at) ?? 0,
+    };
+  } catch (error) {
+    if (isNotFound(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function writeInputCursor(
+  invoke: Invoke,
+  inputs: OperationsInputsProfile,
+  actorEntityId: string,
+  input: string,
+  params: {
+    previous: InputCursor | null;
+    cursor: Record<string, unknown>;
+    digest: string | null;
+    summary: Record<string, unknown>;
+    updatedAt: number;
+    basis: LoopBasis;
+    idempotencyKey: string;
+  },
+): Promise<number | null> {
+  const values: Record<string, string | number> = {
+    input,
+    cursor_json: JSON.stringify(params.cursor),
+    summary_json: JSON.stringify(params.summary),
+    updated_at: params.updatedAt,
+    policy_version: inputs.policyVersion,
+  };
+  if (params.digest) {
+    values.digest = params.digest;
+  }
+  return writeOperationsFacet(invoke, params.previous, {
+    id: inputs.cursorAttachmentId(actorEntityId, input),
+    facet_definition_id: inputs.cursorFacet.id,
+    definition_version: inputs.cursorFacet.version,
+    subject_class: "nex.entity",
+    subject_id: actorEntityId,
+    domain_scope: inputs.domainScope,
+    attachment_slot: inputs.cursorFacet.slot,
+    instance_key: input,
+    effective_from: params.updatedAt,
+    values,
+    observation_refs: [],
+    basis: params.basis,
+    idempotency_key: params.idempotencyKey,
+  });
+}

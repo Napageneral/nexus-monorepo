@@ -1,0 +1,492 @@
+import { mockInvoke } from "./test-runtime.js";
+import { describe, expect, it, vi } from "vitest";
+import type { JobScriptContext } from "./runtime.js";
+import execute from "./index.js";
+
+const LOOP = `loop_${"a".repeat(40)}`;
+const ACTOR = `entity_observed_${"b".repeat(40)}`;
+
+function stateValues(orderRefs: string[]) {
+  return {
+    counterparty_class: "customer",
+    counterparty_email: "jane@example.com",
+    counterparty_entity_id: "entity_observed_customer",
+    subject: "Order #23202",
+    ball: "us",
+    state: "open",
+    opened_at: 1,
+    last_event_at: 1,
+    last_event_record_id: `record_${"c".repeat(64)}`,
+    inbound_count: 1,
+    outbound_count: 0,
+    mailboxes_json: "[]",
+    thread_ids_json: "[]",
+    event_record_ids_json: "[]",
+    order_refs_json: JSON.stringify(orderRefs),
+    hold_refs_json: "[]",
+    policy_version: "2026-09-15.1",
+  };
+}
+
+function fakeRuntime(options: {
+  orderAnswers: Record<string, unknown>[];
+  loops?: Array<{ id: string; orders: string[] }>;
+  /** The first revise of this attachment id answers with a revision conflict. */
+  conflictOnceFor?: string;
+  /** Extra loop-state values (the case's triage, ball, last investigation). */
+  stateExtra?: Record<string, unknown>;
+  /** The last investigation wrote no reply. */
+  noDraft?: boolean;
+  beforeLastPage?: number;
+  fullPages?: boolean;
+  repeatCursor?: boolean;
+  /** The last investigation's draft, when not the default Tyler-signed one. */
+  draft?: string;
+}) {
+  let conflictOnce = options.conflictOnceFor ?? null;
+  const attachments = new Map<
+    string,
+    { id: string; revision: number; values: Record<string, unknown> }
+  >();
+  const present = (row: { id: string; revision: number; values: Record<string, unknown> }) => ({
+    ...row,
+    subject_id: row.id.slice(0, -6),
+    subject_class: "nex.loop",
+    facet_definition_id: "moonsleep.customer_operations.loop_state",
+    definition_version: 1,
+    domain_scope: "moonsleep.customer_operations",
+    attachment_slot: "state",
+    lifecycle_state: "active",
+  });
+  for (const loop of options.loops ?? [{ id: LOOP, orders: ["#23202"] }]) {
+    attachments.set(`${loop.id}:state`, {
+      id: `${loop.id}:state`,
+      revision: 2,
+      values: { ...stateValues(loop.orders), ...options.stateExtra },
+    });
+  }
+  const inspected: string[] = [];
+  let orderCalls = 0;
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const invoke = mockInvoke(async (method: string, params: Record<string, unknown>) => {
+    calls.push({ method, params });
+    switch (method) {
+      case "graph.configurations.register":
+        return { replayed: true };
+      case "facets.definitions.get":
+        return { definition: { id: params.id } };
+      case "facets.attachments.list": {
+        const page = Number(params.cursor ?? 0);
+        const pageCount = options.beforeLastPage ?? 0;
+        const filler = options.fullPages
+          ? Array.from({ length: page < pageCount ? 200 : 176 }, (_, i) => {
+              const loop = `loop_${String(page * 200 + i).padStart(40, "0")}`;
+              return {
+                id: `${loop}:state`,
+                subject_class: "nex.loop",
+                subject_id: loop,
+                facet_definition_id: "moonsleep.customer_operations.loop_state",
+                definition_version: 1,
+                domain_scope: "moonsleep.customer_operations",
+                attachment_slot: "state",
+                lifecycle_state: "active",
+                revision: 1,
+                values: stateValues([]),
+              };
+            })
+          : [];
+        if (page < pageCount) {
+          return { items: filler, next_cursor: String(options.repeatCursor ? 1 : page + 1) };
+        }
+        expect(params).toMatchObject({
+          facet_definition_id: "moonsleep.customer_operations.loop_state",
+          lifecycle_state: "active",
+        });
+        return {
+          items: [
+            ...filler,
+            ...[...attachments.values()].filter((row) => row.id.endsWith(":state")).map(present),
+          ],
+          next_cursor: null,
+        };
+      }
+      case "facets.attachments.get": {
+        const row = attachments.get(String(params.id));
+        if (!row) {
+          throw new Error(`object_not_found: Facet Attachment ${String(params.id)} not found`);
+        }
+        return { attachment: row.id.endsWith(":state") ? present(row) : row };
+      }
+      case "facets.attachments.create": {
+        const row = {
+          id: String(params.id),
+          revision: 1,
+          values: params.values as Record<string, unknown>,
+        };
+        attachments.set(String(params.id), row);
+        return { attachment: row };
+      }
+      case "facets.attachments.revise": {
+        if (conflictOnce && params.id === conflictOnce) {
+          conflictOnce = null;
+          throw new Error("revision_conflict: expected_revision is stale");
+        }
+        const row = attachments.get(String(params.id))!;
+        row.revision += 1;
+        row.values = params.values as Record<string, unknown>;
+        return { attachment: row };
+      }
+      case "moonsleep.customer_operations.inspect": {
+        inspected.push(String(params.order_id));
+        const answer = options.orderAnswers[Math.min(orderCalls, options.orderAnswers.length - 1)];
+        orderCalls += 1;
+        return answer;
+      }
+      case "jobs.runs.get":
+        return {
+          run: {
+            id: params.id,
+            output_json: JSON.stringify({
+              evidence_cutoff: new Date(600).toISOString(),
+              proposal: {
+                envelope: {
+                  proposed_response: {
+                    send: false,
+                    draft: options.noDraft
+                      ? ""
+                      : (options.draft ?? "Hi Jane,\n\nYour pillow shipped.\n\nBest,\nTyler"),
+                  },
+                },
+              },
+            }),
+            input_json: JSON.stringify({
+              logical_message_id: "logical_email_1",
+              customer_entity_id: "entity_observed_customer",
+              situation: {
+                logical_message_id: "logical_email_1",
+                communication_stream_id: "email_stream_1",
+                customer: { entity_id: "entity_observed_customer" },
+                counterparty_class: "customer",
+                loop_id: LOOP,
+                loop_evidence: {
+                  record_id: "record_1",
+                  occurred_at: 500,
+                  mailbox: "tyler@moonsleep.co",
+                },
+              },
+            }),
+          },
+        };
+      case "jobs.invoke":
+        return { run: { id: "jobrun_situation_redraft" }, replayed: false };
+      default:
+        throw new Error(`unexpected method ${method}`);
+    }
+  });
+  return { invoke, calls, attachments, inspected };
+}
+
+function context(
+  invoke: JobScriptContext["invoke"],
+  nowMs: number,
+  config: Record<string, unknown> = {},
+): JobScriptContext {
+  return {
+    job: {
+      id: "watch",
+      name: "moonsleep.customer_operations.watch_open_loops_v1",
+      description: null,
+      config: {
+        agent_entity_id: "agent-uuid",
+        loop_actor_entity_id: ACTOR,
+        ...config,
+      },
+    },
+    run: {
+      id: `jobrun-watch-${nowMs}`,
+      trigger_source: "schedule",
+      created_at: new Date(nowMs).toISOString(),
+    },
+    execution: {} as JobScriptContext["execution"],
+    abortSignal: new AbortController().signal,
+    input: {},
+    invoke,
+    derivedRecords: { lookup: vi.fn(), commit: vi.fn() },
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    now: new Date(nowMs),
+  };
+}
+
+const orderAnswer = (labelled: boolean, scanned: boolean, hold: string) => ({
+  focus: "order",
+  status: "ok",
+  order: { order_id: "o1", status: "open" },
+  units: [
+    {
+      owed_item_id: "owed-1",
+      hold_status: hold,
+      expected: { likely: "2026-09-20" },
+    },
+  ],
+  shipments: [
+    {
+      customer_shipment_id: "cs-1",
+      status: "ready",
+      package: {
+        status: "packed",
+        labelled,
+        active_label_count: labelled ? 1 : 0,
+        carrier_scanned: scanned,
+        latest_tracking_at: null,
+        labels: labelled
+          ? [
+              {
+                tracking_number: "1Z1",
+                carrier: "UPS",
+                carrier_phase: scanned ? "in_transit" : "label_created",
+                carrier_picked_up: scanned,
+              },
+            ]
+          : [],
+      },
+    },
+  ],
+});
+
+describe("MoonSleep customer open-loop watch", () => {
+  it("reaches an order past page 50 and still respects an explicit discovery budget", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(false, false, "released")],
+      beforeLastPage: 72,
+      fullPages: true,
+    });
+    const limited = await execute(
+      context(runtime.invoke, 1_000, { max_pages: 50 }),
+    );
+    expect(limited).toMatchObject({ discovery_truncated: true, loops_listed: 10000, inspects: 0 });
+    const full = await execute(context(runtime.invoke, 2_000));
+    expect(full).toMatchObject({ discovery_truncated: false, loops_listed: 14577, inspects: 1 });
+    expect(runtime.inspected).toEqual(["#23202"]);
+  });
+
+  it("rejects a repeated continuation before inspecting any orders", async () => {
+    const runtime = fakeRuntime({ orderAnswers: [], beforeLastPage: 3, repeatCursor: true });
+    await expect(execute(context(runtime.invoke, 1_000))).rejects.toThrow(
+      /cursor/i,
+    );
+    expect(runtime.inspected).toEqual([]);
+  });
+
+  it("keeps both wakes when the middle checkpoint committed but its reply is missing", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [false, true, true, false].map((printed) =>
+        orderAnswer(printed, false, "released"),
+      ),
+    });
+    const invoke = async (method: string, params: Record<string, unknown>) => {
+      const result = await runtime.invoke(method, params);
+      return method === "facets.attachments.revise" && params.id === `${LOOP}:watch` ? {} : result;
+    };
+    const changes = [];
+    for (const now of [1_000, 2_000, 3_000, 4_000]) {
+      const result = await execute(context(mockInvoke(invoke), now));
+      changes.push(result.changes);
+    }
+    expect(changes).toEqual([0, 1, 0, 1]);
+    expect(runtime.attachments.get(`${LOOP}:watch`)?.values.changes_count).toBe(2);
+  });
+
+  it("records a first sighting, then only real changes, on the loop's watch facet", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [
+        orderAnswer(false, false, "released"),
+        orderAnswer(true, false, "released"),
+        orderAnswer(true, false, "released"),
+      ],
+    });
+    const first = await execute(
+      context(runtime.invoke, 1_000),
+    );
+    expect(first).toMatchObject({
+      ok: true,
+      loops_listed: 1,
+      loops_open: 1,
+      loops_with_orders: 1,
+      loops_checked: 1,
+      inspects: 1,
+      changes: 0,
+      input_events: [
+        {
+          source: "fulfillment",
+          change: "order_first_seen",
+          loop_id: LOOP,
+          order_reference: "#23202",
+          wake: false,
+        },
+      ],
+    });
+    expect(runtime.attachments.get(`${LOOP}:watch`)?.values).toMatchObject({
+      changes_count: 0,
+    });
+
+    const second = await execute(
+      context(runtime.invoke, 2_000),
+    );
+    expect(second).toMatchObject({
+      changes: 1,
+      input_events: [
+        {
+          change: "label_printed",
+          wake: true,
+          summary: expect.stringContaining("labelled 1"),
+        },
+      ],
+    });
+    expect(runtime.attachments.get(`${LOOP}:watch`)?.values).toMatchObject({
+      changes_count: 1,
+      last_change_kind: "label_printed",
+      last_change_at: 2_000,
+    });
+
+    const third = await execute(
+      context(runtime.invoke, 3_000),
+    );
+    expect(third).toMatchObject({ changes: 0, input_events: [] });
+    expect(runtime.attachments.get(`${LOOP}:watch`)?.revision).toBe(2);
+  });
+
+  it("rotates through the loops across runs when a run's budget ends early", async () => {
+    const LOOP_A = `loop_${"a".repeat(40)}`;
+    const LOOP_B = `loop_${"b".repeat(40)}`;
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(true, false, "released")],
+      loops: [
+        { id: LOOP_A, orders: ["#1"] },
+        { id: LOOP_B, orders: ["#2"] },
+      ],
+    });
+    const first = await execute(
+      context(runtime.invoke, 1_000, { max_inspects: 1 }),
+    );
+    expect(first).toMatchObject({
+      loops_with_orders: 2,
+      inspects: 1,
+      inspect_budget_exhausted: true,
+      rotation_after_loop_id: LOOP_A,
+    });
+    const second = await execute(
+      context(runtime.invoke, 2_000, { max_inspects: 1 }),
+    );
+    expect(second).toMatchObject({ rotation_after_loop_id: LOOP_B });
+    await execute(
+      context(runtime.invoke, 3_000, { max_inspects: 1 }),
+    );
+    expect(runtime.inspected).toEqual(["#1", "#2", "#1"]);
+    expect(
+      runtime.attachments.get(`${ACTOR}:input_cursor:fulfillment_watch`)
+        ?.values,
+    ).toMatchObject({ cursor_json: JSON.stringify({ after_loop_id: LOOP_A }) });
+  });
+
+  it("puts a new hold on the loop's state and marks the event as one that wakes the agent", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [
+        orderAnswer(true, false, "released"),
+        orderAnswer(true, false, "held"),
+      ],
+    });
+    await execute(context(runtime.invoke, 1_000));
+    const result = await execute(
+      context(runtime.invoke, 2_000),
+    );
+    expect(result).toMatchObject({
+      changes: 1,
+      input_events: [{ change: "hold_placed", wake: true }],
+    });
+    expect(runtime.attachments.get(`${LOOP}:state`)?.values).toMatchObject({
+      hold_refs_json: JSON.stringify(["owed-1"]),
+    });
+  });
+
+  // CS-OP-4 (Tyler 2026-09-23): 2026-09-22 drafts still said "awaiting pickup" hours after UPS scanned the boxes.
+  const openCase = { last_triage: "where_is_my_order", last_investigation_run_id: "jobrun_investigation_1", last_inbound_at: 500 };
+
+  it("re-drafts an open customer case when its order moves, through the Situation job, once per window", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(true, false, "released"), orderAnswer(true, true, "released")],
+      stateExtra: openCase,
+    });
+    await execute(context(runtime.invoke, 1_000, { situation_job_id: "jobdef_situation" }));
+    const result = await execute(context(runtime.invoke, 2_000, { situation_job_id: "jobdef_situation" }));
+    expect(result).toMatchObject({ redrafts: [{ loop_id: LOOP, logical_message_id: "logical_email_1", situation_run_id: "jobrun_situation_redraft" }] });
+    const invoked = runtime.calls.filter((call) => call.method === "jobs.invoke");
+    expect(invoked).toHaveLength(1);
+    expect(invoked[0].params).toMatchObject({
+      job_id: "jobdef_situation",
+      trigger_source: "moonsleep_order_changed",
+      idempotency_key: "moonsleep:customer-situation:redraft:logical_email_1:0",
+      input: {
+        logical_message_id: "logical_email_1",
+        communication_stream_id: "email_stream_1",
+        customer_entity_id: "entity_observed_customer",
+        loop_id: LOOP,
+        loop_evidence: { record_id: "record_1", occurred_at: 500, mailbox: "tyler@moonsleep.co" },
+      },
+    });
+  });
+
+  it("re-drafts a case the autoresponder handed back to the customer: only a send after the draft counts", async () => {
+    // 2026-09-23: Liz, Vanessa and Barbara read "ball: them" after "MoonSleep - we've got your message!".
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(true, false, "released"), orderAnswer(true, true, "released")],
+      stateExtra: { ...openCase, ball: "them", last_outbound_at: 520 },
+    });
+    await execute(context(runtime.invoke, 1_000, { situation_job_id: "jobdef_situation" }));
+    await execute(context(runtime.invoke, 2_000, { situation_job_id: "jobdef_situation" }));
+    expect(runtime.calls.filter((call) => call.method === "jobs.invoke")).toHaveLength(1);
+  });
+
+  it("leaves a case alone when we replied after the draft, it is a thank-you, a newer message waits, or no Situation job is configured", async () => {
+    for (const [extra, config] of [
+      [{ ...openCase, ball: "them", last_outbound_at: 700 }, { situation_job_id: "jobdef_situation" }],
+      [{ ...openCase, last_triage: "thanks_or_acknowledgment" }, { situation_job_id: "jobdef_situation" }],
+      [{ ...openCase, last_inbound_at: 900 }, { situation_job_id: "jobdef_situation" }],
+      [openCase, {}],
+    ] as const) {
+      const runtime = fakeRuntime({
+        orderAnswers: [orderAnswer(true, false, "released"), orderAnswer(true, true, "released")],
+        stateExtra: extra,
+      });
+      await execute(context(runtime.invoke, 1_000, config));
+      await execute(context(runtime.invoke, 2_000, config));
+      expect(runtime.calls.filter((call) => call.method === "jobs.invoke")).toHaveLength(0);
+    }
+  });
+
+  // CS-P47 as amended 2026-09-23: Casey's "Adding Tyler to help" hands the conversation to him.
+  const handedCase = {
+    last_triage: "cancel_request",
+    last_investigation_run_id: "jobrun_investigation_1",
+    last_inbound_at: 500,
+    mailboxes_json: JSON.stringify(["casey@moonsleep.co", "tyler@moonsleep.co"]),
+  };
+  const caseyDraft = "Hi Jane,\n\nAll set! I've canceled order #23202.\n\nBest,\nCasey";
+
+  it("re-drafts a conversation Casey handed to Tyler while its draft is still signed Casey, once per message, order or not", async () => {
+    // Waiting on Tyler's call ("tyler") is our side of the ball too.
+    const onTylersCall = fakeRuntime({ orderAnswers: [orderAnswer(true, false, "released")], loops: [{ id: LOOP, orders: [] }], stateExtra: { ...handedCase, ball: "tyler" }, draft: caseyDraft });
+    await execute(context(onTylersCall.invoke, 1_000, { situation_job_id: "jobdef_situation" }));
+    expect(onTylersCall.calls.filter((call) => call.method === "jobs.invoke")).toHaveLength(1);
+    const runtime = fakeRuntime({ orderAnswers: [orderAnswer(true, false, "released")], loops: [{ id: LOOP, orders: [] }], stateExtra: handedCase, draft: caseyDraft });
+    const result = await execute(context(runtime.invoke, 1_000, { situation_job_id: "jobdef_situation" }));
+    expect(result).toMatchObject({ redrafts: [{ loop_id: LOOP, reason: "handoff", situation_run_id: "jobrun_situation_redraft" }] });
+    const invoked = runtime.calls.filter((call) => call.method === "jobs.invoke");
+    expect(invoked).toHaveLength(1);
+    expect(invoked[0].params).toMatchObject({
+      job_id: "jobdef_situation",
+      trigger_source: "moonsleep_casey_handoff",
+      idempotency_key: "moonsleep:customer-situation:handoff:logical_email_1",
+      input: { logical_message_id: "logical_email_1", loop_id: LOOP },
+    });
+  });
+});
