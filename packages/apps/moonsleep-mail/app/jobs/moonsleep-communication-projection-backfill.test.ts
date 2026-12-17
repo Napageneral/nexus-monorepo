@@ -69,6 +69,32 @@ function context(params: {
 }
 
 describe("MoonSleep communication projection backfill", () => {
+  it.each([
+    { input: {}, limit: 100 },
+    { input: { page_size: Number.NaN }, limit: 100 },
+    { input: { page_size: "7" }, limit: 100 },
+    { input: { page_size: 7.9 }, limit: 7 },
+    { input: { page_size: 1 }, limit: 1 },
+    { input: { page_size: 2 }, limit: 2 },
+    { input: { page_size: 499 }, limit: 499 },
+    { input: { page_size: 500 }, limit: 500 },
+  ])("lists with the parsed page size for $input", async ({ input, limit }) => {
+    const ctx = context({});
+    ctx.input = { run_token: "test", ...input };
+    await executeMoonSleepCommunicationProjectionBackfill(ctx);
+    expect(ctx.invoke).toHaveBeenCalledWith("records.list", expect.objectContaining({ limit }));
+  });
+
+  it.each([0, 501])("rejects page_size %i before any reads", async (page_size) => {
+    const ctx = context({});
+    ctx.input = { run_token: "test", page_size };
+    await expect(executeMoonSleepCommunicationProjectionBackfill(ctx)).rejects.toMatchObject({
+      message: "page_size must be between 1 and 500",
+      retryable: false,
+    });
+    expect(ctx.invoke).not.toHaveBeenCalled();
+  });
+
   it("fails the step on any other refusal", async () => {
     const ctx = context({ records: [classifierRecord("classifier-1", "gmail:message:one")] });
     const answer = ctx.invoke;
@@ -137,7 +163,7 @@ describe("MoonSleep communication projection backfill", () => {
     });
   });
 
-  it("continues with a stable keyset cursor instead of a moving offset", async () => {
+  it.each([true, "false", false])("handles continue_automatically=%j at the cursor", async (flag) => {
     const ctx = context({
       records: [
         classifierRecord("classifier-newer", "gmail:message:newer", 3_000, 3_100),
@@ -150,7 +176,7 @@ describe("MoonSleep communication projection backfill", () => {
       page_size: 2,
       remaining_enqueue_budget: 10,
       max_outstanding: 1,
-      continue_automatically: true,
+      continue_automatically: flag,
       continuation_delay_ms: 1_000,
     };
 
@@ -162,13 +188,17 @@ describe("MoonSleep communication projection backfill", () => {
         receivedAt: 3_100,
         id: "classifier-newer",
       },
-      continuation_run_id: "run-job-backfill",
+      continuation_run_id: flag === false ? null : "run-job-backfill",
     });
     const continuationCall = vi
       .mocked(ctx.invoke)
       .mock.calls.find(
         ([method, request]) => method === "jobs.invoke" && request.job_id === "job-backfill",
       );
+    if (flag === false) {
+      expect(continuationCall).toBeUndefined();
+      return;
+    }
     expect(continuationCall?.[1]).toMatchObject({
       idempotency_key:
         "moonsleep:communication-projection-backfill:2026-07-23.8:588246e7849e7f49e275dbb6c7405d4b1f62c16c8a4142155c99bc0a05607c71:1",

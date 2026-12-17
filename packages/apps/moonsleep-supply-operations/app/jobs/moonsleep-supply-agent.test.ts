@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { SupplyInputsHealth } from "./moonsleep-supply-inputs.js";
 import type { JobScriptContext } from "./runtime.js";
 import {
+  MOONSLEEP_SUPPLY_AGENT_TURN_JOB_NAME,
+  MOONSLEEP_SUPPLY_AGENT_EVENTS_JOB_NAME,
+  MOONSLEEP_SUPPLY_AGENT_DECISION_JOB_NAME,
   turnInputsSnapshot,
   executeMoonSleepSupplyAgentDecision,
   executeMoonSleepSupplyAgentEvents,
@@ -101,6 +104,20 @@ function scheduleReading(extra: Record<string, unknown> = {}) {
 }
 
 describe("MoonSleep dedicated Supply Chain agent", () => {
+  it("preserves job names and rejects missing input as a permanent error", async () => {
+    expect(MOONSLEEP_SUPPLY_AGENT_TURN_JOB_NAME).toBe("moonsleep.supply_operations.agent_turn_v1");
+    expect(MOONSLEEP_SUPPLY_AGENT_EVENTS_JOB_NAME).toBe("moonsleep.supply_operations.agent_events_v1");
+    expect(MOONSLEEP_SUPPLY_AGENT_DECISION_JOB_NAME).toBe("moonsleep.supply_operations.agent_decision_v1");
+    const ctx = context({});
+    const result = executeMoonSleepSupplyAgentTurn(ctx);
+    await expect(result).rejects.toMatchObject({
+      message: "supply agent turn requires mode events, roundup or message",
+      retryable: false,
+    });
+    await expect(result).rejects.toSatisfy((error) => Object.getPrototypeOf(error) === Error.prototype);
+    expect(ctx.invoke).not.toHaveBeenCalled();
+  });
+
   it("parses the outbox into readings with the ids the desk reads, and names every bad entry", () => {
     const { entries, errors } = parseMoonSleepSupplyAgentOutbox(
       JSON.stringify([

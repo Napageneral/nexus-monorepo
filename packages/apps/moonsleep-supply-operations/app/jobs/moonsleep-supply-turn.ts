@@ -38,7 +38,7 @@ import {
 } from "./moonsleep-supply-turn-contract.js";
 import { loopActorEntityId } from "./operations-loops-contract.js";
 import { updateLoopState } from "./operations-loops.js";
-import { asObject, asString, asArray } from "./operations-values.js";
+import { asObject, asString, asArray, nonRetryable } from "./operations-values.js";
 
 /**
  * The Supply Chain agent's turn: one sealed Situation in, one decision out. The turn runs in the
@@ -76,11 +76,6 @@ export const MOONSLEEP_SUPPLY_OPERATIONS_INSPECT_TOOL_NAME =
 
 function asStringArray(value: unknown): string[] {
   return asArray(value).map(asString).filter(Boolean);
-}
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
 }
 
 export type MoonSleepSupplyTurnInput = {

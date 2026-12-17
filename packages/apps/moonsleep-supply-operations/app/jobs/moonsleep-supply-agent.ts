@@ -27,7 +27,7 @@ import {
   normalizeMoonSleepSupplyEnvelope,
 } from "./moonsleep-supply-turn.js";
 import { updateLoopState } from "./operations-loops.js";
-import { asObject, asString, asArray } from "./operations-values.js";
+import { asObject, asString, asArray, nonRetryable } from "./operations-values.js";
 
 /**
  * The dedicated Supply Chain agent (Tyler 2026-09-23: "rebuild this around the same way the other agent
@@ -76,10 +76,6 @@ function stringList(value: unknown, max = 40): string[] {
     .filter(Boolean)
     .slice(0, max)
     .map((entry) => clip(entry, 1_000));
-}
-
-function nonRetryable(message: string): Error {
-  return Object.assign(new Error(message), { retryable: false });
 }
 
 export function moonSleepSupplyAgentSessionId(now: Date): string {

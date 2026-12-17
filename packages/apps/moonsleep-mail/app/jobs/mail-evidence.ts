@@ -16,6 +16,28 @@ export function nonRetryable(message: string): Error & { retryable: false } {
   return error;
 }
 
+export function asInteger(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
+}
+
+export function asBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+export function boundedInteger(params: {
+  value: unknown;
+  fallback: number;
+  minimum: number;
+  maximum: number;
+  label: string;
+}): number {
+  const value = asInteger(params.value, params.fallback);
+  if (value < params.minimum || value > params.maximum) {
+    throw nonRetryable(`${params.label} must be between ${params.minimum} and ${params.maximum}`);
+  }
+  return value;
+}
+
 export function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
