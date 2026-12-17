@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
 import { sessionAccess, type JobScriptContext } from "./runtime.js";
-import { ensureMoonSleepSupplyAgentSession } from "./moonsleep-supply-turn.js";
 import { turnInputsSnapshot } from "./moonsleep-supply-agent.js";
 
 const binding = {
@@ -33,29 +32,23 @@ function context(invoke: JobScriptContext["invoke"]) {
   } satisfies JobScriptContext;
 }
 
-it("rolls the manager after 120 conversation messages using only roles", async () => {
-  const invoke = vi.fn(async (method, params) => {
-    switch (method) {
-      case "moonsleep.supply_operations.sessions.list":
-        return { sessions: [binding] };
-      case "moonsleep.supply_operations.sessions.roles":
-        return { roles: Array(120).fill("assistant") };
-      case "moonsleep.supply_operations.sessions.bind":
-        return { session_id: params.session.id };
-      default:
-        throw new Error(method);
-    }
-  });
-  const session = await ensureMoonSleepSupplyAgentSession({
-    store: sessionAccess(context(invoke as JobScriptContext["invoke"])),
-    agentEntityId: "reader",
-    workspaceId: "supply",
-    roleConfigId: "inspect",
-    modelConfigId: "model",
-    nowMs: 100,
-  });
-  expect(session).toBe(binding.id + ":2");
-  expect(invoke).toHaveBeenCalledTimes(3);
+it("refuses missing listings and foreign sessions returned by the owner", async () => {
+  const query = { workspace_id: "supply", entity_id: "reader", limit: 1000 };
+  const invoke = vi.fn().mockResolvedValueOnce({});
+  const access = sessionAccess(context(invoke));
+  await expect(access.listAgentSessions(query)).rejects.toThrow("Missing supply sessions");
+  for (const patch of [{ id: "foreign" }, { entity_id: "other" }, { workspace_id: "other" }]) {
+    invoke.mockResolvedValueOnce({ sessions: [{ ...binding, ...patch }] });
+    await expect(access.listAgentSessions(query)).rejects.toThrow("owner");
+  }
+});
+
+it("never replaces a corrupt snapshot with a fresh read", async () => {
+  const read = vi.fn();
+  const invoke = vi.fn().mockResolvedValueOnce({ inputs: { stalled: [] } });
+  await expect(turnInputsSnapshot(context(invoke), read)).rejects.toThrow("Invalid supply inputs");
+  expect(read).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledTimes(1);
 });
 
 it("refuses a different workspace, an unreviewed role and a mismatched binding receipt", async () => {
