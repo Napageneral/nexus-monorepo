@@ -1,6 +1,6 @@
 import type { JobScriptContext } from "./context.js";
 import { isIdempotencyPayloadMismatch } from "./admission.js";
-import { asInteger, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
+import { asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_MAX_OUTSTANDING,
   MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_MAX_PAGE_SIZE,
@@ -24,16 +24,6 @@ type RuntimeRecord = {
 };
 
 type ScanCursor = { timestamp: number; receivedAt: number; id: string };
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 async function activeInvestigatorRuns(ctx: JobScriptContext, investigatorJobId: string) {
   const counts = await Promise.all(

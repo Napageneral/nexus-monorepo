@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { moonSleepClaimsLogicalEmail } from "./logical-email.js";
 import type { JobScriptContext } from "./context.js";
 import {
   MOONSLEEP_CLAIMS_RELEVANCE_MODEL,
@@ -194,25 +195,36 @@ describe("MoonSleep Claims relevance classifier", () => {
     expect(generateStructured).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects a source that does not match its mechanical admission", async () => {
-    const generateStructured = vi.fn();
-    await expect(
-      executeMoonSleepClaimsRelevanceClassifier(
-        context({
-          invoke: vi.fn().mockResolvedValue({
-            record: gmailRecord({
-              metadata: {
-                from: "person@example.com",
-                to: "tyler@moonsleep.co",
-                label_ids: ["INBOX"],
-              },
-            }),
-          }),
-          models: { generateStructured },
-        }),
-      ),
-    ).rejects.toThrow("does not match the Gmail record");
-    expect(generateStructured).not.toHaveBeenCalled();
+  it.each([
+    {
+      field: "claims_admission",
+      value: [],
+      message: "Claims relevance classifier requires an exact source admission",
+    },
+    {
+      field: "claims_admission",
+      value: {
+        admission_basis: "partner_sender_domain",
+        admission_reference: "fedex.com",
+        source_record_id: "gmail:message:message-1",
+      },
+      message: "Claims source admission does not match the Gmail record",
+    },
+    {
+      field: "logical_email",
+      value: { ...moonSleepClaimsLogicalEmail(gmailRecord()), evidence_sha256: "0".repeat(64) },
+      message: "Claims logical email identity does not match the Gmail source record",
+    },
+  ])("refuses $field before lookup or dispatch: $message", async ({ field, value, message }) => {
+    const ctx = context({ invoke: vi.fn().mockResolvedValue({ record: gmailRecord() }) });
+    ctx.input[field] = value;
+    await expect(executeMoonSleepClaimsRelevanceClassifier(ctx)).rejects.toMatchObject({
+      message, retryable: false,
+    });
+    expect(ctx.invoke).toHaveBeenCalledTimes(1);
+    expect(ctx.derivedRecords.lookup).not.toHaveBeenCalled();
+    expect(ctx.models.generateStructured).not.toHaveBeenCalled();
+    expect(ctx.derivedRecords.commit).not.toHaveBeenCalled();
   });
 });
 

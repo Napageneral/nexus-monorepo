@@ -1,4 +1,4 @@
-import { canonicalJson, sha256 } from "./mail-evidence.js";
+import { asObject, asString, canonicalJson, sha256 } from "./mail-evidence.js";
 
 export type MoonSleepClaimsLogicalEmail = {
   logical_email_id: string;
@@ -15,16 +15,6 @@ type GmailRecord = {
   receiver_contact_id?: unknown;
   metadata?: unknown;
 };
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function normalizeRfcMessageId(value: unknown): string {
   const text = asString(value).toLowerCase();

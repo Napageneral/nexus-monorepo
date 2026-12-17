@@ -1,6 +1,6 @@
 import type { JobScriptContext } from "./context.js";
 import { isIdempotencyPayloadMismatch } from "./admission.js";
-import { asInteger, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
+import { asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   moonSleepClaimsLogicalEmail,
   type MoonSleepClaimsLogicalEmail,
@@ -89,16 +89,6 @@ type BackfillResult = {
   latest_admitted_source_record_id: string | null;
   reconciliation_required: true;
 };
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function asBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;

@@ -1,5 +1,5 @@
 import type { JobScriptContext } from "./context.js";
-import { canonicalJson, sha256 } from "./mail-evidence.js";
+import { asInteger, asObject, asString, canonicalJson, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   MOONSLEEP_CLAIMS_WORKFLOW_DEFAULT_MAX_CLASSIFICATION_LAG_MS,
   MOONSLEEP_CLAIMS_WORKFLOW_HEALTH_PRODUCER_ID,
@@ -20,38 +20,15 @@ type JobRun = {
   created_at?: unknown;
 };
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function asInteger(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
-}
-
 function parseJsonObject(value: unknown): Record<string, unknown> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
   if (typeof value !== "string" || !value.trim()) {
-    return {};
+    return asObject(value);
   }
   try {
     return asObject(JSON.parse(value));
   } catch {
     return {};
   }
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
 }
 
 function recordWatermark(record: RuntimeRecord | null) {
