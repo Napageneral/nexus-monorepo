@@ -1,3 +1,5 @@
+import { asObject, asString } from "./mail-evidence.js";
+
 export const MOONSLEEP_CLAIMS_DEFAULT_PARTNER_SENDER_DOMAINS = [
   "fedex.com",
   "ups.com",
@@ -28,16 +30,6 @@ type GmailRecord = {
   container_id?: unknown;
   metadata?: unknown;
 };
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function normalizedDomain(value: unknown): string {
   const domain = asString(value).toLowerCase().replace(/^@+/u, "");

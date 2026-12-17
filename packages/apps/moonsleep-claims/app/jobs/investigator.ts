@@ -1,5 +1,13 @@
 import type { JobScriptContext } from "./context.js";
-import { canonicalJson, sha256, truncateUtf8 } from "./mail-evidence.js";
+import {
+  asInteger,
+  asObject,
+  asString,
+  canonicalJson,
+  nonRetryable,
+  sha256,
+  truncateUtf8,
+} from "./mail-evidence.js";
 import {
   MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_CONTEXT_BYTES,
   MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_MESSAGE_TEXT_BYTES,
@@ -26,26 +34,6 @@ type RuntimeRecord = {
   metadata?: unknown;
   payload?: unknown;
 };
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function asInteger(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
-}
 
 export function evidenceRecord(record: RuntimeRecord): Record<string, unknown> {
   const metadata = asObject(record.metadata);

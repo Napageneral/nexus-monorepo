@@ -25,6 +25,7 @@ function run(id: string, sourceRecordId: string, completedAt = "2026-08-11T12:00
 
 function context(
   params: {
+    admissionOutputs?: unknown[];
     rawTimestamp?: number;
     classifiedTimestamp?: number | null;
     investigatorTimestamp?: number | null;
@@ -56,7 +57,7 @@ function context(
       if (status === "completed") {
         if (jobId === "admission") {
           return {
-            runs: [
+            runs: params.admissionOutputs?.map((output_json) => ({ output_json })) ?? [
               {
                 ...run("admission-run", raw.id),
                 output_json: JSON.stringify({ latest_admitted_source_record_id: raw.id }),
@@ -107,6 +108,44 @@ function context(
 }
 
 describe("MoonSleep Claims workflow health", () => {
+  it("skips malformed outputs and accepts an already decoded admission", async () => {
+    const ctx = context({
+      admissionOutputs: [
+        [], null, "", "  ", "{", "[]", { latest_admitted_source_record_id: ["gmail:message:raw"] },
+        { latest_admitted_source_record_id: " gmail:message:raw " },
+      ],
+    });
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).resolves.toMatchObject({
+      admitted_claims_evidence: { source_record_id: "gmail:message:raw" },
+    });
+  });
+
+  it.each([
+    { value: 60_000.9, expected: 60_000 },
+    { value: "60000", expected: 900_000 },
+    { value: NaN, expected: 900_000 },
+    { value: Infinity, expected: 900_000 },
+    { value: null, expected: 900_000 },
+  ])("resolves the lag limit for $value", async ({ value, expected }) => {
+    const ctx = context({ investigatorTimestamp: -3.75 });
+    ctx.job.config.max_classification_lag_ms = value;
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).resolves.toMatchObject({
+      max_classification_lag_ms: expected,
+      investigator_dispatch: { source_timestamp_ms: -3, received_at_ms: -2 },
+    });
+  });
+
+  it("refuses a fractional lag below the minimum before reading any jobs", async () => {
+    const ctx = context();
+    ctx.invoke = vi.fn();
+    ctx.job.config.max_classification_lag_ms = 59_999.99;
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toMatchObject({
+      message: "max_classification_lag_ms must be between one minute and one day",
+      retryable: false,
+    });
+    expect(ctx.invoke).not.toHaveBeenCalled();
+  });
+
   it("commits evidence and fails the scheduled run when classification is stale", async () => {
     const ctx = context({ classifiedTimestamp: 800_000 });
     await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow(
