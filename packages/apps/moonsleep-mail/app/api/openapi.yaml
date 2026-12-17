@@ -1,0 +1,53 @@
+openapi: 3.1.0
+info:
+  title: MoonSleep Mail App API
+  version: 0.1.0
+paths:
+  /runtime/operations/moonsleep-mail.healthcheck:
+    post:
+      operationId: moonsleep-mail.healthcheck
+      summary: Read packaged job names and mailbox registry checksums
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Packaged mail contract
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, payload]
+                properties:
+                  ok: { const: true }
+                  payload:
+                    type: object
+                    required: [id, version, registration, packaged_jobs, mailbox_registries]
+                    properties:
+                      id: { const: moonsleep-mail }
+                      version: { type: string }
+                      registration: { const: inert }
+                      packaged_jobs:
+                        type: array
+                        items: { type: string }
+                      mailbox_registries:
+                        type: array
+                        items:
+                          type: object
+                          required: [registry_version, registry_sha256]
+                          properties:
+                            registry_version: { type: string }
+                            registry_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        "401":
+          description: Authentication required
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

@@ -1,0 +1,74 @@
+{
+  "id": "moonsleep-mail",
+  "version": "0.1.0",
+  "displayName": "MoonSleep Mail",
+  "description": "Inert Gmail classification and message projection contracts. No job registration or triggers.",
+  "skill": "./SKILL.md",
+  "handler": "./methods/index.ts",
+  "hooks": {
+    "onInstall": "./hooks/install.ts",
+    "onActivate": "./hooks/activate.ts",
+    "onDeactivate": "./hooks/deactivate.ts",
+    "onUpgrade": "./hooks/upgrade.ts",
+    "onUninstall": "./hooks/uninstall.ts"
+  },
+  "methods": {
+    "moonsleep-mail.healthcheck": {
+      "description": "Read the packaged mail contract without accessing mail or live job state.",
+      "action": "read",
+      "access": "authenticated",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object"
+      }
+    }
+  },
+  "definitions": {
+    "mailJobs": {
+      "moonsleep.communications.message_projector_v1": {
+        "script_path": "./jobs/moonsleep-communication-projector.ts",
+        "status": "inactive",
+        "schedules": [],
+        "subscriptions": [],
+        "runtime_method_allowlist": ["records.get", "communications.messages.observe"],
+        "services": ["derivedRecords.lookup", "derivedRecords.commit"]
+      },
+      "moonsleep.communications.message_projection_backfill_v1": {
+        "script_path": "./jobs/moonsleep-communication-projection-backfill.ts",
+        "status": "inactive",
+        "schedules": [],
+        "subscriptions": [],
+        "runtime_method_allowlist": ["jobs.runs.list", "records.list", "jobs.invoke"],
+        "services": ["derivedRecords.lookup"]
+      },
+      "moonsleep.communications.gmail_classifier_v1": {
+        "script_path": "./jobs/moonsleep-gmail-classifier.ts",
+        "status": "inactive",
+        "schedules": [],
+        "subscriptions": [],
+        "runtime_method_allowlist": ["records.get", "jobs.invoke"],
+        "services": ["derivedRecords.lookup", "derivedRecords.commit", "models.generateStructured"]
+      },
+      "moonsleep.communications.gmail_classification_backfill_v1": {
+        "script_path": "./jobs/moonsleep-gmail-classification-backfill.ts",
+        "status": "inactive",
+        "schedules": [],
+        "subscriptions": [],
+        "runtime_method_allowlist": [
+          "jobs.runs.list",
+          "records.list",
+          "records.get",
+          "jobs.invoke"
+        ],
+        "services": ["derivedRecords.lookup"]
+      }
+    },
+    "mailHooks": {
+      "runtime_method_allowlist": ["jobs.list", "schedules.list", "events.subscriptions.list"]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+export const INTERNAL_MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_JOB_ID =
+  "jobdef_moonsleep_gmail_classification_backfill_v1";
+export const INTERNAL_MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_JOB_NAME =
+  "moonsleep.communications.gmail_classification_backfill_v1";
+export const MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_TRIGGER =
+  "moonsleep_gmail_classification_backfill";
+export const MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_OUTSTANDING = 8;
+export const MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_PAGE_SIZE = 1_000;
+export const MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_ENQUEUE_BUDGET = 100_000;
