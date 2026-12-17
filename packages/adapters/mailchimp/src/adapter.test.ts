@@ -150,7 +150,54 @@ describe("Mailchimp read-only evidence adapter", () => {
     expect(record.payload.metadata?.recipient_email_sha256).toBe(expectedHash);
     expect(JSON.stringify(record)).not.toContain("Customer@Example.com");
     expect(record.payload.metadata?.read_only_source).toBe(true);
-    expect(record.payload.metadata?.delivery_state).toBe("verified_delivered");
+    expect(record.payload.metadata?.delivery_state).toBe("attempted");
+  });
+
+  it("keeps a reported delivery on its own recipient without certifying either campaign endpoint", () => {
+    const summary = { id: "campaign", delivery_status: { status: "delivered" } };
+    const reported = { action: "delivered", provider_receipt_id: "r1", step_id: "step-1" };
+    const first = { email_id: "a", email_address: "a@example.com", activity: [reported] };
+    const second = { email_id: "b", email_address: "b@example.com", activity: [{ action: "sent" }] };
+    const a = __test__.marketingRecipientRecord(client, summary, first);
+    const b = __test__.marketingRecipientRecord(client, summary, second);
+    expect(a.payload.metadata).toMatchObject({ provider_recipient_id: "a", delivery_state: "uncertain" });
+    expect(b.payload.metadata).toMatchObject({ provider_recipient_id: "b", delivery_state: "attempted" });
+    expect(a.payload.metadata?.campaign_record_ref).toBe(b.payload.metadata?.campaign_record_ref);
+    expect(a.payload.metadata?.recipient_email_sha256).not.toBe(b.payload.metadata?.recipient_email_sha256);
+    expect(a.payload.payload).toMatchObject({ activity: { activity: [reported] } });
+    expect(b.payload.payload).toMatchObject({ activity: { activity: second.activity } });
+
+    // Activity has no independently verified binding. Even a copied receipt ID
+    // cannot establish delivery for another endpoint, message, account or step.
+    for (const record of [
+      __test__.marketingRecipientRecord(client, summary, { ...second, activity: [reported] }),
+      __test__.marketingRecipientRecord(client, { id: "other" }, first),
+      __test__.marketingRecipientRecord({ ...client, connectionId: "other" }, summary, first),
+      __test__.marketingRecipientRecord(client, summary, { ...first, activity: [{ ...reported, step_id: "step-2" }] }),
+      __test__.marketingRecipientRecord(client, summary, { activity: [reported] }),
+      __test__.marketingRecipientRecord(client, {}, first),
+    ]) {
+      expect(record.payload.metadata?.delivery_state).toBe("uncertain");
+    }
+  });
+
+  it.each([
+    [[], "uncertain"],
+    [["open"], "uncertain"],
+    [["click"], "uncertain"],
+    [["unsubscribe"], "uncertain"],
+    [["sent", "click", "open", "unsubscribe"], "attempted"],
+    [["sent", "bounce", "open"], "verified_not_delivered"],
+    [["sent", "rejected"], "verified_not_delivered"],
+  ] as const)("classifies Marketing actions %j independently of event order", (actions, expected) => {
+    const summary = { id: "c1", delivery_status: { status: "delivered" } };
+    const events = actions.map((action) => ({ action }));
+    for (const activity of [events, [...events].reverse()]) {
+      const record = __test__.marketingRecipientRecord(client, summary, { email_id: "r1", activity });
+      expect(record.payload.metadata?.delivery_state).toBe(expected);
+      expect(record.payload.payload).toMatchObject({ activity: { activity } });
+      expect(record.payload.external_record_id).toBe("mailchimp:moon-mailchimp:marketing:c1:r1");
+    }
   });
 
   it("stores campaign content once instead of repeating it for every recipient", () => {
@@ -276,8 +323,44 @@ describe("Mailchimp read-only evidence adapter", () => {
     expect(ref).toMatch(/^export:[0-9a-f]{64}$/u);
     expect(first.payload.external_record_id).toBe(`mailchimp:moon-mailchimp:transactional:${ref}`);
     expect(first.payload.external_record_id).toBe(replay.payload.external_record_id);
-    expect(first.payload.metadata?.delivery_state).toBe("verified_delivered");
+    expect(first.payload.metadata?.delivery_state).toBe("attempted");
     expect(JSON.stringify(first)).not.toContain("customer@example.com");
+  });
+
+  it.each([
+    ["sent", "attempted"],
+    ["delivered", "uncertain"],
+    ["open", "uncertain"],
+    ["click", "uncertain"],
+    ["unsub", "uncertain"],
+    ["unsubscribe", "uncertain"],
+    ["rejected", "verified_not_delivered"],
+    ["bounced", "verified_not_delivered"],
+  ])("retains bodyless Transactional %s evidence under the same native and export identity", (state, expected) => {
+    const email = "customer@example.com";
+    const native = __test__.transactionalRecord(client, { _id: "m1", email, state });
+    const row = { "Message ID": "m1", "Email Address": email, Status: state };
+    const hash = __test__.normalizedEmailHash(email);
+    const exported = __test__.transactionalExportRecord(client, row, __test__.transactionalExportMessageRef(row, hash, 0));
+    for (const record of [native, exported]) {
+      expect(record.payload.external_record_id).toBe("mailchimp:moon-mailchimp:transactional:m1");
+      expect(record.payload.metadata).toMatchObject({
+        provider_message_id: "m1", recipient_email_sha256: hash, delivery_state: expected,
+      });
+    }
+    expect(native.payload.payload).toEqual({ provider_message: { _id: "m1", state } });
+    expect(exported.payload.payload).toEqual({ provider_export_row: { "Message ID": "m1", Status: state } });
+  });
+
+  it("does not treat fallback or correlated IDs as Transactional delivery proof", () => {
+    for (const record of [
+      __test__.transactionalRecord(client, { email: "a@example.com", state: "delivered" }),
+      __test__.transactionalRecord(client, { _id: "m1", state: "delivered" }),
+      __test__.transactionalExportRecord(client, { status: "delivered" }, "m1"),
+      __test__.transactionalExportRecord(client, { status: "delivered", email: "b@example.com" }, "m1"),
+    ]) {
+      expect(record.payload.metadata?.delivery_state).toBe("uncertain");
+    }
   });
 
   it("keeps export identity stable across delivery-state revisions", () => {
@@ -355,7 +438,10 @@ describe("explicit backfill windows", () => {
   it("uses the activity export beyond the search horizon and reuses search identities for rows it saw", async () => {
     const stubbed = await stubbedClient({
       campaigns: [campaign("c1", daysAgo(45), 2)],
-      messages: [message(1, daysAgo(45)), message(2, daysAgo(44)), message(3, daysAgo(2)), message(4, daysAgo(1))],
+      messages: [
+        message(1, daysAgo(45)), message(2, daysAgo(44)),
+        message(3, daysAgo(2), { state: "delivered" }), message(4, daysAgo(1)),
+      ],
       search: { horizon_days: 7 },
     });
     const emitted = await backfill(stubbed, daysAgo(60), new Date());
@@ -365,6 +451,8 @@ describe("explicit backfill windows", () => {
     expect(transactional.filter((id) => /:transactional:msg-[34]$/u.test(id))).toHaveLength(2);
     expect(transactional.filter((id) => /:transactional:export:[0-9a-f]{64}$/u.test(id))).toHaveLength(2);
     expect(new Set(transactional).size).toBe(4);
+    expect(emitted.find(({ payload }) => payload.external_record_id.endsWith(":transactional:msg-3"))
+      ?.payload.metadata).toMatchObject({ provider_message_id: "msg-3", delivery_state: "uncertain" });
     expect(stubbed.stub.calls).toContain("POST /api/1.0/exports/activity.json");
     expect(receipts(stubbed.stateDir)[0]).toMatchObject({
       result: "succeeded",

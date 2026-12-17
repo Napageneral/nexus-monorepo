@@ -420,7 +420,7 @@ function marketingRecipientRecord(
         provider_recipient_id: emailId,
         campaign_record_ref: `mailchimp:${client.connectionId}:marketing-campaign:${campaignId}`,
         recipient_email_sha256: recipientHash ?? null,
-        delivery_state: marketingDeliveryState(activity, campaign),
+        delivery_state: marketingDeliveryState(activity),
         direction: "moonsleep_to_customer",
         revision_hash: revisionHash,
         read_only_source: true,
@@ -429,18 +429,17 @@ function marketingRecipientRecord(
   };
 }
 
-function marketingDeliveryState(activity: UnknownRecord, campaign: UnknownRecord = {}): string {
+// Neither campaign activity nor Transactional status supplies an independent
+// recipient receipt. Preserve the provider's claim in the original payload.
+function marketingDeliveryState(activity: UnknownRecord): string {
   const actions = asArray(activity.activity)
     .map(asRecord)
     .map((row) => textValue(row.action)?.toLowerCase())
     .filter((value): value is string => Boolean(value));
-  if (actions.some((value) => value.includes("bounce") || value === "abuse")) {
+  if (actions.some((value) => value.includes("bounce") || value === "rejected" || value === "abuse")) {
     return "verified_not_delivered";
   }
-  const campaignDelivery = textValue(asRecord(campaign.delivery_status).status)?.toLowerCase();
-  return actions.includes("sent") || campaignDelivery === "delivered"
-    ? "verified_delivered"
-    : "uncertain";
+  return actions.includes("sent") ? "attempted" : "uncertain";
 }
 
 function transactionalMessageId(message: UnknownRecord): string {
@@ -499,9 +498,8 @@ function transactionalRecord(
 
 function transactionalDeliveryState(value: unknown): string {
   const state = textValue(value)?.toLowerCase() ?? "unknown";
-  if (["sent", "delivered"].includes(state)) return "verified_delivered";
-  if (["bounced", "rejected", "spam", "unsub"].includes(state)) return "verified_not_delivered";
-  if (["queued", "scheduled"].includes(state)) return "attempted";
+  if (["bounced", "rejected", "spam"].includes(state)) return "verified_not_delivered";
+  if (["sent", "queued", "scheduled"].includes(state)) return "attempted";
   return "uncertain";
 }
 
