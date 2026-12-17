@@ -1,0 +1,8 @@
+{
+  "contract": "packages/apps/moonsleep-mail/app/api",
+  "generator": "nex/scripts/contracts/generate-openapi.ts",
+  "sources": [
+    "packages/apps/moonsleep-mail/app/app.nexus.json",
+    "packages/apps/moonsleep-mail/app/./methods/index.ts"
+  ]
+}
