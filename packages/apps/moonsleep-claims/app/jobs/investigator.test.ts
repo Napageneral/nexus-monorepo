@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { mockInvoke, type Overrides } from "./context.test-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import type { JobScriptContext } from "./context.js";
 import { MOONSLEEP_CLAIMS_INVESTIGATOR_PROMPT_VERSION } from "./investigator-contract.js";
-import executeMoonSleepClaimsInvestigator from "./investigator.js";
+import executeMoonSleepClaimsInvestigator, { evidenceRecord } from "./investigator.js";
+import { canonicalJson, truncateUtf8 } from "./mail-evidence.js";
+import { classifierPrompt } from "./relevance-classifier.js";
 import {
   MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_ID,
   MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION,
@@ -66,6 +70,46 @@ function sourceRecord(id: string, timestamp: number, body: string) {
     },
   };
 }
+
+describe("Claims mail evidence byte boundaries", () => {
+  // Leave exactly this many bytes for the suffix at each original caller's limit.
+  it.each([
+    { bytes: 0, suffix: "x", expected: "" },
+    { bytes: 2, suffix: "é", expected: "é" },
+    { bytes: 1, suffix: "é", expected: "" },
+    { bytes: 6, suffix: "é🌙", expected: "é🌙" },
+    { bytes: 5, suffix: "é🌙", expected: "é" },
+    { bytes: 4, suffix: "é🌙", expected: "é" },
+    { bytes: 3, suffix: "é🌙", expected: "é" },
+    { bytes: 3, suffix: "\uFFFD", expected: "\uFFFD" },
+    { bytes: 3, suffix: "\uFFFDx", expected: "" },
+    { bytes: 4, suffix: "\uFFFD🌙", expected: "\uFFFD" },
+  ])("serializes $suffix with $bytes bytes left", ({ bytes, suffix, expected }) => {
+    expect(truncateUtf8(suffix, bytes)).toBe(expected);
+
+    const investigatorPrefix = "a".repeat(32 * 1024 - bytes);
+    const record = evidenceRecord({ content: investigatorPrefix + suffix });
+    const evidence =
+      `[{"attachments":[],"cc":"","from":"","message_text":"${investigatorPrefix}${expected}",` +
+      `"message_text_truncated":${expected !== suffix},"observed_at_ms":0,` +
+      `"source_record_id":"","subject":"","to":""}]`;
+    expect(Buffer.from(canonicalJson([record])).equals(Buffer.from(evidence))).toBe(true);
+
+    const classifierPrefix = "a".repeat(48 * 1024 - bytes);
+    const prompt = classifierPrompt({ content: classifierPrefix + suffix });
+    const route =
+      "Route this exact Gmail message:\n" +
+      `{"attachments":[],"cc":"","from":"","labels":[],"message_text":"${classifierPrefix}${expected}",` +
+      `"reply_to":"","subject":"","to":""}`;
+    expect(Buffer.from(prompt).equals(Buffer.from(route))).toBe(true);
+  });
+
+  it("keeps mail-evidence free of local imports that could cycle back to either job", () => {
+    const source = readFileSync(new URL("./mail-evidence.ts", import.meta.url), "utf8");
+    const { importedFiles } = ts.preProcessFile(source, true, true);
+    expect(importedFiles.filter(({ fileName }) => fileName.startsWith("."))).toEqual([]);
+  });
+});
 
 describe("MoonSleep persistent Claims investigator", () => {
   it("sends a proposal-only chronological thread review into one persistent session", async () => {
