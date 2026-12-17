@@ -101,11 +101,32 @@ export const MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID =
   "moonsleep.customer_operations.inspect";
 
 type Session = Row & { id: string };
+export type BoundResume = { cli_resume_id: string | null; compactions: number };
+
+function parseBoundResume(value: unknown): BoundResume {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const { cli_resume_id, compactions } = value as Row;
+    if (
+      Object.keys(value).length === 2 &&
+      Object.hasOwn(value, "cli_resume_id") &&
+      Object.hasOwn(value, "compactions") &&
+      (cli_resume_id === null ||
+        (typeof cli_resume_id === "string" && /^[A-Za-z0-9._:-]+$/u.test(cli_resume_id))) &&
+      typeof compactions === "number" &&
+      Number.isSafeInteger(compactions) &&
+      compactions >= 0
+    ) {
+      return { cli_resume_id, compactions };
+    }
+  }
+  throw new Error("invalid bound session resume state");
+}
+
 export interface SessionAccess {
   listAgentSessions(query: Row): Promise<Session[]>;
   listAgentSessionMessages(id: string, limit: number): Promise<Row[]>;
   upsertAgentSession(row: Session): Promise<void>;
-  getAgentSession(id: string): Promise<Row>;
+  getBoundResume(id: string): Promise<BoundResume>;
 }
 
 // Required host capabilities for the paired cutover. The resolver must scope these
@@ -114,7 +135,9 @@ export function sessions(invoke: JobScriptContext["invoke"]): SessionAccess {
   return {
     listAgentSessions: async (query) =>
       (await invoke<{ sessions: Session[] }>("agents.sessions.bound.list", query)).sessions,
-    getAgentSession: (id) => invoke<Row>("agents.sessions.bound.get", { session_id: id }),
+    // The host checks the stored session against the caller's bindings before disclosure.
+    getBoundResume: async (id) =>
+      parseBoundResume(await invoke("agents.sessions.bound.get", { session_id: id })),
     upsertAgentSession: async (row) => {
       const result = await invoke<{ session_id: string }>("agents.sessions.bound.ensure", {
         session_id: row.id,

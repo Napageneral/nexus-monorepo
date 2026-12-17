@@ -39,7 +39,7 @@ const MAX_ENTRIES = 200;
 const MAX_TEXT = 4_000;
 const APPROVAL_KINDS = new Set(["semantic", "operational", "customer_send"]);
 
-type Store = Pick<SessionAccess, "listAgentSessions" | "upsertAgentSession" | "getAgentSession">;
+type Store = Pick<SessionAccess, "listAgentSessions" | "upsertAgentSession" | "getBoundResume">;
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -89,7 +89,7 @@ export function moonSleepCustomerAgentSessionId(now: Date): string {
 
 /** Today's session, bound to the agent's role, model and workspace; created on the day's first turn. */
 export async function ensureMoonSleepCustomerAgentDaySession(params: {
-  store: Store;
+  store: Pick<Store, "listAgentSessions" | "upsertAgentSession">;
   agentEntityId: string;
   workspaceId: string;
   roleConfigId: string;
@@ -134,25 +134,6 @@ export async function ensureMoonSleepCustomerAgentDaySession(params: {
   });
   return id;
 }
-/** The day session's CLI conversation (the id a turn resumes) and how often it was compacted. */
-export async function readAgentConversationState(
-  store: Pick<Store, "getAgentSession">,
-  sessionId: string,
-): Promise<{ cliSessionId: string | null; compactions: number }> {
-  const row = asObject(await store.getAgentSession(sessionId));
-  let routing: Record<string, unknown> = {};
-  try {
-    routing = asObject(JSON.parse(asString(row.routing_key) || "{}"));
-  } catch {
-    routing = {};
-  }
-  const ids = asObject(routing.cliSessionIds);
-  return {
-    cliSessionId: asString(ids["claude-cli"]) || asString(routing.claudeCliSessionId) || null,
-    compactions: Number(routing.compactionCount) || 0,
-  };
-}
-
 /** One case of a roundup pass, as the page lists it: the message to answer and who sent it. */
 export type MoonSleepAgentQueueCase = {
   logical_message_id: string;
@@ -510,14 +491,13 @@ export async function executeMoonSleepCustomerAgentTurn(
   });
 
   // The host owns the sandbox, links, policy checkout and compaction markers.
-  const { sessionDir, links, policy, compactions, lastRead } = await ctx.invoke<PreparedWorkspace>(
-    "agents.sessions.workspace.prepare",
-    {
-      session_id: sessionId,
-      workspace_id: config.workspace_id,
-      policy_files: MOONSLEEP_AGENT_POLICY_FILES,
-    },
-  );
+  const {
+    sessionDir, links, policy, compactions: workspaceCompactions, lastRead,
+  } = await ctx.invoke<PreparedWorkspace>("agents.sessions.workspace.prepare", {
+    session_id: sessionId,
+    workspace_id: config.workspace_id,
+    policy_files: MOONSLEEP_AGENT_POLICY_FILES,
+  });
   // Nex's copy of the policy store is retired (2026-11-30): with no current commit the turn stops here rather
   // than run on whatever copy this session folder still holds. The agent runs again only once it reads the
   // rules from moonsleep-v1 main.
@@ -526,12 +506,11 @@ export async function executeMoonSleepCustomerAgentTurn(
       `customer agent turn has no current policy, so it does not run on the copy in its session folder: ${policy.error ?? "no policy store"}`,
     );
   }
-  const conversation = await readAgentConversationState(store, sessionId);
-
-  conversation.compactions = Math.max(conversation.compactions, compactions);
+  const resume = await store.getBoundResume(sessionId);
+  const compactions = Math.max(resume.compactions, workspaceCompactions);
   const policyRead = moonSleepAgentPolicyRead({
-    newConversation: !conversation.cliSessionId,
-    compactions: conversation.compactions,
+    newConversation: resume.cli_resume_id === null,
+    compactions,
     lastRead,
     commit: policy.commit,
     changedFiles: policy.changedFiles ?? [],
@@ -557,7 +536,7 @@ export async function executeMoonSleepCustomerAgentTurn(
       .invoke("agents.sessions.workspace.read_marker", {
         session_id: sessionId,
         commit: policy.commit,
-        compactions: conversation.compactions,
+        compactions,
         at: ctx.now.toISOString(),
       })
       .catch(() => undefined);
@@ -635,7 +614,7 @@ export async function executeMoonSleepCustomerAgentTurn(
     working_files: links,
     policy,
     policy_read: policyRead,
-    continues_conversation: Boolean(conversation.cliSessionId),
+    continues_conversation: resume.cli_resume_id !== null,
     cases_given: input.cases.length,
     events_given: input.events.length,
     outbox: outboxRelative,
