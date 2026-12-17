@@ -1,7 +1,7 @@
 # Validation ladder
 
-1. Run [the local checks](../../TESTING.md). Compare the five successful paths against the
-   pinned Nex source, including both backfill continuations. Unit tests separately cover
+1. Run [the local checks](../../TESTING.md). Compare five handlers against the pinned Nex source
+   through the ten offline scenarios, including consumption of both continuations. Unit tests separately cover
    draft exclusion, wrong source and producer, conflicting copies, admission races,
    opt-in refusal, failed health checks and lifecycle failures.
 2. Before release, prove the site upgrade guard and restore on an isolated installation with

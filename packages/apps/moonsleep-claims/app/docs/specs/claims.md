@@ -1,8 +1,9 @@
 # Claims job contract
 
-Reference implementation is Napageneral/nex at `9c36fb02f7dcf6f77cf5d4ffec1fdc9719bcbb96`.
+Reference implementation is Napageneral/nex at `a5458aeebd9d5dd9ade558b89d457b3ae6c471b4`.
 The contract modules preserve the five original IDs, names and internal route strings for
-comparison. Only the local default exports are candidate module handlers. The old internal
+comparison. Nex removed the unused ID and name exports. The validator checks those labels
+against the original naming contract and compares every remaining export to Nex. Only the local default exports are candidate module handlers. The old internal
 dispatcher, database reader and unrelated Gmail workflows stay out of the package.
 
 All job names begin with `moonsleep.claims.`. The exact method lists in
