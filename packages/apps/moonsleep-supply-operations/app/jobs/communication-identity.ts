@@ -1,0 +1,273 @@
+import { contactFormRelay, isAutomatedSenderEmail } from "./contact-identifiers.js";
+import { isMoonSleepInternalEmail } from "./loop-attributes.js";
+import { sha256 } from "./mail-evidence.js";
+
+export type MoonSleepCommunicationRuntimeRecord = {
+  id?: unknown;
+  platform?: unknown;
+  source_record_type?: unknown;
+  content?: unknown;
+  recipients?: unknown;
+  sender_contact_id?: unknown;
+  receiver_contact_id?: unknown;
+  timestamp?: unknown;
+  received_at?: unknown;
+  connection_id?: unknown;
+  thread_id?: unknown;
+  sender_entity_id?: unknown;
+  payload?: unknown;
+  metadata?: unknown;
+};
+
+type RuntimeRecord = MoonSleepCommunicationRuntimeRecord;
+
+function asObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normalizeEmail(value: string): string | null {
+  const candidate = value.trim().toLowerCase();
+  return /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u.test(candidate)
+    ? candidate
+    : null;
+}
+
+function addressesFromValue(value: unknown): string[] {
+  const texts: string[] = [];
+  const visit = (item: unknown): void => {
+    if (typeof item === "string") {
+      texts.push(item);
+      return;
+    }
+    if (Array.isArray(item)) {
+      item.forEach(visit);
+      return;
+    }
+    if (item && typeof item === "object") {
+      Object.values(item as Record<string, unknown>).forEach(visit);
+    }
+  };
+  visit(value);
+  const found = new Set<string>();
+  for (const text of texts) {
+    for (const match of text.matchAll(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+/giu)) {
+      const normalized = normalizeEmail(match[0]);
+      if (normalized) {
+        found.add(normalized);
+      }
+    }
+  }
+  return [...found].toSorted();
+}
+
+function isMoonSleepOperatorAddress(email: string): boolean {
+  return email.endsWith("@moonsleep.co") || email === "tyler@intent-systems.com";
+}
+
+function normalizeMessageId(value: unknown): string | null {
+  const candidate = asString(value).replace(/[\r\n\t ]+/gu, "");
+  if (!candidate) {
+    return null;
+  }
+  const inner =
+    candidate.startsWith("<") && candidate.endsWith(">") ? candidate.slice(1, -1) : candidate;
+  if (!inner || /[<>\s]/u.test(inner)) {
+    return null;
+  }
+  return `<${inner}>`;
+}
+
+function referenceMessageIds(value: unknown): string[] {
+  const text = asString(value);
+  if (!text) {
+    return [];
+  }
+  const bracketed = text.match(/<[^<>\s]+>/gu) ?? [];
+  const values = bracketed.length > 0 ? bracketed : text.split(/\s+/u);
+  return values.map(normalizeMessageId).filter((row): row is string => Boolean(row));
+}
+
+function metadataValue(record: RuntimeRecord, field: string): unknown {
+  const metadata = asObject(record.metadata);
+  const headers = asObject(metadata.headers);
+  const payload = asObject(record.payload);
+  return metadata[field] ?? headers[field] ?? payload[field];
+}
+
+/** Every address a message went to: its recipients and its to and cc headers. */
+export function moonSleepMessageRecipients(record: RuntimeRecord): string[] {
+  return addressesFromValue({
+    recipients: record.recipients,
+    to: metadataValue(record, "to"),
+    cc: metadataValue(record, "cc"),
+  });
+}
+
+export function moonSleepMessageDirection(
+  record: RuntimeRecord,
+): "inbound" | "outbound" | "unknown" {
+  const direction = asString(metadataValue(record, "direction"));
+  if (direction === "inbound" || direction === "outbound") {
+    return direction;
+  }
+
+  const sender = normalizeEmail(asString(record.sender_contact_id));
+  const receiver = normalizeEmail(asString(record.receiver_contact_id));
+  const recipients = moonSleepMessageRecipients(record);
+  if (
+    sender &&
+    !isMoonSleepOperatorAddress(sender) &&
+    ((receiver && isMoonSleepOperatorAddress(receiver)) ||
+      recipients.some(isMoonSleepOperatorAddress))
+  ) {
+    return "inbound";
+  }
+  if (
+    sender &&
+    isMoonSleepOperatorAddress(sender) &&
+    recipients.some((email) => !isMoonSleepOperatorAddress(email))
+  ) {
+    return "outbound";
+  }
+  return "unknown";
+}
+
+// workers/contact-form writes the first three fields. Never search the free text or
+// quoted mail for a customer. A submitted address is a transport anchor only.
+function websiteFormParticipant(
+  record: RuntimeRecord,
+  relay: NonNullable<ReturnType<typeof contactFormRelay>>,
+): string | null {
+  function submittedAddress(text: string) {
+    const [name, email, topic, blank] = text.split(/\r?\n/u, 4);
+    const expected =
+      relay === "moonsleep"
+        ? /^topic:[ \t]*\S/iu.test(topic ?? "") && blank === ""
+        : /^message[ \t]*:/iu.test(topic ?? "");
+    if (!expected || !/^name[ \t]*:[ \t]*\S/iu.test(name ?? "")) {
+      return null;
+    }
+    return normalizeEmail(email?.match(/^email[ \t]*:(.*)$/iu)?.[1] ?? "");
+  }
+  const body = asString(metadataValue(record, "body_text"));
+  const content = asString(record.content).replace(/^Subject:[^\r\n]*\r?\n\r?\n/iu, "");
+  const address = submittedAddress(body || content);
+  if (
+    !address ||
+    address.length > 254 ||
+    address.startsWith(".") ||
+    address.includes(".@") ||
+    address.includes("..") ||
+    !address.split("@")[1]?.includes(".") ||
+    /(?:@-|[.]-|-[.])/u.test(address) ||
+    isMoonSleepInternalEmail(address) ||
+    isAutomatedSenderEmail(address)
+  ) {
+    return null;
+  }
+  // The rendered Record may also contain the generated fields. A discrepancy
+  // is evidence to review, never a reason to choose one of two addresses.
+  if (body && /^name[ \t]*:/iu.test(content) && submittedAddress(content) !== address) {
+    return null;
+  }
+  // Older captures omit Reply-To. Check every saved copy, including original
+  // header casing. One whole mailbox must agree with the submitted field.
+  const metadata = asObject(record.metadata);
+  const payload = asObject(record.payload);
+  for (const fields of [metadata, asObject(metadata.headers), payload, asObject(payload.headers)]) {
+    for (const [key, header] of Object.entries(fields)) {
+      if (!/^reply[-_]?to$/iu.test(key) || header == null || header === "") {
+        continue;
+      }
+      const value = asString(header);
+      const mailbox = value.match(/^[^<>@\r\n]*<([^<>]+)>$/u)?.[1] ?? value;
+      if (normalizeEmail(mailbox) !== address) {
+        return null;
+      }
+    }
+  }
+  return address;
+}
+
+export function moonSleepExternalParticipantEmail(record: RuntimeRecord): string | null {
+  const direction = moonSleepMessageDirection(record);
+  const sender = normalizeEmail(asString(record.sender_contact_id));
+  const relay = contactFormRelay(sender);
+  if (relay) {
+    return direction === "inbound" ? websiteFormParticipant(record, relay) : null;
+  }
+  if (direction === "inbound" && sender && !isMoonSleepOperatorAddress(sender)) {
+    return sender;
+  }
+  const recipients = addressesFromValue(record.recipients).filter(
+    (email) => !isMoonSleepOperatorAddress(email),
+  );
+  if (direction === "outbound" && recipients.length === 1) {
+    return recipients[0] ?? null;
+  }
+  const metadataRecipients = addressesFromValue({
+    to: metadataValue(record, "to"),
+    cc: metadataValue(record, "cc"),
+  }).filter((email) => !isMoonSleepOperatorAddress(email));
+  return metadataRecipients.length === 1 ? (metadataRecipients[0] ?? null) : null;
+}
+
+export function isMoonSleepGmailDraft(record: RuntimeRecord): boolean {
+  const labelIds = metadataValue(record, "label_ids");
+  return (
+    metadataValue(record, "gmail_draft_label") === true ||
+    asString(metadataValue(record, "direction")) === "draft" ||
+    (Array.isArray(labelIds) && labelIds.some((value) => asString(value) === "DRAFT"))
+  );
+}
+
+export function moonSleepCommunicationProjectionIds(
+  record: RuntimeRecord,
+  sourceRecordId: string,
+): Record<string, unknown> {
+  const rfcMessageId = normalizeMessageId(
+    metadataValue(record, "rfc_message_id") ?? metadataValue(record, "message_id"),
+  );
+  const references = referenceMessageIds(metadataValue(record, "references"));
+  const inReplyTo = normalizeMessageId(metadataValue(record, "in_reply_to"));
+  const rootMessageId = references[0] ?? inReplyTo ?? rfcMessageId;
+  const gmailThreadId = asString(metadataValue(record, "thread_id"));
+  const direction = moonSleepMessageDirection(record);
+  const sender = normalizeEmail(asString(record.sender_contact_id));
+  const receiver = normalizeEmail(asString(record.receiver_contact_id));
+  const mailbox = direction === "outbound" ? sender : receiver;
+  const logicalBasis = rfcMessageId
+    ? `rfc-message-id:${rfcMessageId}`
+    : `source-record:${sourceRecordId}`;
+  const conversationBasis = rootMessageId
+    ? `rfc-root:${rootMessageId}`
+    : gmailThreadId && mailbox
+      ? `gmail-thread:${mailbox}:${gmailThreadId}`
+      : logicalBasis;
+  const participantEmail = moonSleepExternalParticipantEmail(record);
+  return {
+    logical_message_id: `logical_email_${sha256(logicalBasis)}`,
+    logical_message_basis: rfcMessageId ? "rfc_message_id" : "source_record",
+    rfc_message_id: rfcMessageId,
+    reply_root_message_id: rootMessageId,
+    provider_thread_id: gmailThreadId || null,
+    conversation_id: `email_conversation_${sha256(conversationBasis)}`,
+    conversation_basis: rootMessageId
+      ? "rfc_reply_root"
+      : gmailThreadId && mailbox
+        ? "mailbox_provider_thread"
+        : "logical_message",
+    communication_stream_id: participantEmail
+      ? `email_stream_${sha256(`email:${participantEmail}`)}`
+      : `email_stream_unresolved_${sha256(logicalBasis)}`,
+    stream_basis: participantEmail ? "exact_email_transport_anchor" : "unresolved_message",
+    external_participant_email: participantEmail,
+    canonical_customer_identity: false,
+  };
+}

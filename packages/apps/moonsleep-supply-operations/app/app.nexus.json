@@ -1,0 +1,125 @@
+{
+  "id": "moonsleep-supply-operations",
+  "version": "0.1.0",
+  "displayName": "MoonSleep Supply Operations",
+  "description": "Inert Supply Operations workflows for offline replay. No registrations or provider authority.",
+  "skill": "./SKILL.md",
+  "handler": "./methods/index.ts",
+  "hooks": {
+    "onInstall": "./hooks/install.ts",
+    "onActivate": "./hooks/activate.ts",
+    "onDeactivate": "./hooks/deactivate.ts",
+    "onUpgrade": "./hooks/upgrade.ts",
+    "onUninstall": "./hooks/uninstall.ts"
+  },
+  "hosting": {
+    "required_server_class": "standard",
+    "deployment_class": "customer_server"
+  },
+  "methods": {
+    "moonsleep-supply-operations.healthcheck": {
+      "description": "Report the static package contract without reading or changing installed work.",
+      "action": "read",
+      "access": "authenticated",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object"
+      }
+    }
+  },
+  "definitions": {
+    "moonsleep.supply_operations.intake_v1": {
+      "script": "./jobs/intake.ts",
+      "status": "inactive",
+      "runtime_method_allowlist": [
+        "contacts.observe",
+        "facets.attachments.create",
+        "facets.attachments.get",
+        "facets.attachments.revise",
+        "facets.definitions.create",
+        "facets.definitions.get",
+        "graph.configurations.register",
+        "graph.relationships.assert",
+        "jobs.invoke",
+        "loops.create",
+        "loops.get",
+        "memory.evidence.foundation.create",
+        "memory.evidence.observations.commit",
+        "memory.evidence.observations.head.get",
+        "records.get",
+        "records.list"
+      ]
+    },
+    "moonsleep.supply_operations.build_situation_v1": {
+      "script": "./jobs/build-situation.ts",
+      "status": "inactive",
+      "runtime_method_allowlist": [
+        "facets.attachments.get",
+        "jobs.invoke",
+        "moonsleep.supply_operations.inspect",
+        "records.get",
+        "records.list"
+      ]
+    },
+    "moonsleep.supply_operations.turn_v1": {
+      "script": "./jobs/turn.ts",
+      "status": "inactive",
+      "runtime_method_allowlist": [
+        "agents.sessions.history",
+        "agents.sessions.send",
+        "agents.wait",
+        "facets.attachments.get",
+        "facets.attachments.revise",
+        "graph.configurations.register",
+        "jobs.list",
+        "jobs.runs.get",
+        "jobs.runs.list",
+        "moonsleep.supply_operations.inspect",
+        "moonsleep.supply_operations.sessions.bind",
+        "moonsleep.supply_operations.sessions.list",
+        "moonsleep.supply_operations.sessions.roles"
+      ]
+    },
+    "moonsleep.supply_operations.agent_turn_v1": {
+      "script": "./jobs/agent-turn.ts",
+      "status": "inactive",
+      "runtime_method_allowlist": [
+        "agents.sessions.history",
+        "agents.sessions.send",
+        "agents.wait",
+        "jobs.invoke",
+        "jobs.list",
+        "jobs.runs.get",
+        "jobs.runs.list",
+        "moonsleep.supply_operations.inspect",
+        "moonsleep.supply_operations.sessions.bind",
+        "moonsleep.supply_operations.sessions.list",
+        "moonsleep.supply_operations.workspace.inputs",
+        "moonsleep.supply_operations.workspace.outbox",
+        "moonsleep.supply_operations.workspace.prepare"
+      ]
+    },
+    "moonsleep.supply_operations.agent_events_v1": {
+      "script": "./jobs/agent-events.ts",
+      "status": "inactive",
+      "runtime_method_allowlist": [
+        "jobs.invoke",
+        "jobs.runs.get",
+        "jobs.runs.list"
+      ]
+    },
+    "moonsleep.supply_operations.agent_decision_v1": {
+      "script": "./jobs/agent-decision.ts",
+      "status": "inactive",
+      "runtime_method_allowlist": [
+        "facets.attachments.get",
+        "facets.attachments.revise",
+        "graph.configurations.register"
+      ]
+    }
+  }
+}
