@@ -1,0 +1,60 @@
+{
+  "id": "moonsleep-claims",
+  "version": "0.1.0",
+  "displayName": "MoonSleep Claims",
+  "description": "Inert Claims job modules for reviewed handoff. No runtime registrations or grants.",
+  "skill": "./SKILL.md",
+  "hooks": {
+    "onInstall": "./hooks/install.ts",
+    "onActivate": "./hooks/activate.ts",
+    "onDeactivate": "./hooks/deactivate.ts",
+    "onUpgrade": "./hooks/upgrade.ts",
+    "onUninstall": "./hooks/uninstall.ts"
+  },
+  "hosting": {
+    "required_server_class": "standard",
+    "deployment_class": "customer_server"
+  },
+  "product": {
+    "visibility": "operator",
+    "plans": [
+      { "id": "moonsleep-claims-internal", "displayName": "MoonSleep Claims Internal", "priceMonthly": 0, "isDefault": true }
+    ]
+  },
+  "x-claims": {
+    "schedules": [],
+    "subscriptions": [],
+    "jobs": {
+      "moonsleep.claims.gmail_relevance_classifier_v1": {
+        "module": "./jobs/relevance-classifier.ts",
+        "status": "inactive",
+        "runtime_method_allowlist": ["jobs.invoke", "records.get"],
+        "services": ["derivedRecords.lookup", "derivedRecords.commit", "models.generateStructured"]
+      },
+      "moonsleep.claims.gmail_relevance_backfill_v1": {
+        "module": "./jobs/relevance-backfill.ts",
+        "status": "inactive",
+        "runtime_method_allowlist": ["jobs.invoke", "jobs.runs.list", "records.list"],
+        "services": ["derivedRecords.lookup"]
+      },
+      "moonsleep.claims.persistent_investigator_v1": {
+        "module": "./jobs/investigator.ts",
+        "status": "inactive",
+        "runtime_method_allowlist": ["agents.sessions.send", "records.get", "records.list"],
+        "services": []
+      },
+      "moonsleep.claims.investigator_backfill_v1": {
+        "module": "./jobs/investigator-backfill.ts",
+        "status": "inactive",
+        "runtime_method_allowlist": ["jobs.invoke", "jobs.runs.list", "records.list"],
+        "services": []
+      },
+      "moonsleep.claims.workflow_health_v1": {
+        "module": "./jobs/workflow-health.ts",
+        "status": "inactive",
+        "runtime_method_allowlist": ["jobs.idempotency.list", "jobs.runs.list", "records.get"],
+        "services": ["derivedRecords.commit"]
+      }
+    }
+  }
+}
