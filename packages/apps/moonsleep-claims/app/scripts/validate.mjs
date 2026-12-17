@@ -1,12 +1,12 @@
 // Read the reference implementation from Git objects, never the caller's working files.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createJiti } from "jiti";
 import { replay } from "./replay.mjs";
 
-const revision = "9c36fb02f7dcf6f77cf5d4ffec1fdc9719bcbb96";
+const revision = "a5458aeebd9d5dd9ade558b89d457b3ae6c471b4";
 const nex = resolve(process.argv[2] ?? "../../../../nex");
 const root = process.cwd();
 const scratch = mkdtempSync(join(root, "node_modules/claims-reference-"));
@@ -19,7 +19,7 @@ try {
   for (const file of [
     ...["manifest", "store-naming", "hooks"].map(name => `${apps}/${name}`),
     "storage/job-acceptance-contract", "support/data/canonical-json",
-    ...["mail-evidence", "moonsleep-gmail-classifier", "moonsleep-gmail-classifier-contract",
+    ...["operations-values", "mail-evidence", "moonsleep-gmail-classifier", "moonsleep-gmail-classifier-contract",
       "moonsleep-communication-projector-contract"].map(name => `${jobs}/${name}`),
     ...["internal-handler", "logical-email", "source-scope", ...names,
       ...names.map(name => name + "-contract")].map(name => `${jobs}/moonsleep-claims-${name}`),
@@ -46,24 +46,72 @@ try {
 
   const { resolveInternalMoonSleepClaimsHandler } =
     load(join(scratch, jobs, "moonsleep-claims-internal-handler.ts"));
+  assert.equal(resolveInternalMoonSleepClaimsHandler("internal://moonsleep-claims-stale-v1"), null);
+  const staged = manifest["x-claims"];
+  assert.deepEqual(staged.schedules, []);
+  assert.deepEqual(staged.subscriptions, []);
+  assert.equal(Object.keys(staged.jobs).length, names.length);
+
+  // No local dispatcher, factory, route predicates or obsolete parser copies.
+  const files = readdirSync("jobs").filter(f => f.endsWith(".ts") && !/\.test(-fixture)?\.ts$/.test(f));
+  assert.deepEqual(files.sort(), [
+    "admission", "context", "gmail-message", "logical-email", "mail-evidence", "source-scope",
+    ...names, ...names.map(name => name + "-contract"),
+  ].map(name => name + ".ts").sort());
+  for (const file of files) {
+    const source = readFileSync(join("jobs", file), "utf8");
+    assert.doesNotMatch(source, /createInternalMoonSleepClaims|isMoonSleepClaims\w+ScriptPath/);
+    if (file !== "mail-evidence.ts") assert.doesNotMatch(source, /function (asObject|asString|asInteger|boundedInteger|nonRetryable)\(/);
+  }
+
+  // Inventory the owning Git tree, including the tests that need coverage
+  // transferred before retirement. Never infer dead code from inactivity.
+  const prefix = "moonsleep-claims-";
+  const inventory = execFileSync("git", ["-C", nex, "ls-tree", "--name-only", revision + ":src/" + jobs],
+    { encoding: "utf8" }).split("\n").filter(file => file.startsWith(prefix));
+  assert.deepEqual(inventory.sort(), [
+    "internal-handler", "internal-handler.test", "logical-email", "source-scope", "source-scope.test",
+    ...names.flatMap(name => [name, name + "-contract", name + ".test"]),
+  ].map(name => prefix + name + ".ts").sort());
+
+  const references = {};
+  const candidates = {};
   for (const name of names) {
     const key = "INTERNAL_MOONSLEEP_CLAIMS_" + name.toUpperCase().replaceAll("-", "_");
     const contract = load(join(scratch, jobs, `moonsleep-claims-${name}-contract.ts`));
     const packaged = load(join(root, "jobs", name + "-contract.ts"));
-    for (const suffix of ["_JOB_ID", "_JOB_NAME", "_SCRIPT_PATH"]) {
-      assert.equal(packaged[key + suffix], contract[key + suffix]);
-    }
-    const job = { id: contract[key + "_JOB_ID"], name: contract[key + "_JOB_NAME"] };
-    const spec = manifest["x-claims"].jobs[job.name];
+    // Nex retired its unused labels. Pin the installed identity separately
+    // and compare every remaining export, including versions and limits.
+    const stem = name.replaceAll("-", "_");
+    const label = name === "investigator" ? "persistent_investigator" :
+      name.startsWith("relevance-") ? "gmail_" + stem : stem;
+    const job = { id: `jobdef_moonsleep_claims_${stem}_v1`, name: `moonsleep.claims.${label}_v1` };
+    assert.deepEqual({ ...packaged }, {
+      ...contract, [key + "_JOB_ID"]: job.id, [key + "_JOB_NAME"]: job.name,
+    });
+    const spec = staged.jobs[job.name];
     assert.equal(spec.module, `./jobs/${name}.ts`);
-    const reference = resolveInternalMoonSleepClaimsHandler(contract[key + "_SCRIPT_PATH"]);
-    const candidate = load(resolve(root, spec.module)).default;
-    const expected = await replay(reference, job, name);
-    const actual = await replay(candidate, job, name);
-    assert.deepEqual(actual, expected, job.name);
-    const used = [...new Set(actual.calls.map(([method]) => method))].sort();
-    assert.deepEqual(used, [...spec.runtime_method_allowlist, ...spec.services].sort());
-    console.log(job.name, "matched output and", actual.calls.length, "attempted calls");
+    assert.equal(spec.status, "inactive");
+    references[name] = { ...job, handler: resolveInternalMoonSleepClaimsHandler(contract[key + "_SCRIPT_PATH"]) };
+    candidates[name] = { ...job, handler: load(resolve(root, spec.module)).default };
+  }
+
+  const { finalAdmissionRefusal } = load(join(root, "jobs/job-admission-refusal.test-fixture.ts"));
+  for (const scenario of ["empty", "partial", "full", "duplicate", "retryable", "non-retryable",
+    "no-effect", "refused", "unreadable-holder", "unhealthy"]) {
+    const expected = await replay(references, scenario, finalAdmissionRefusal);
+    const actual = await replay(candidates, scenario, finalAdmissionRefusal);
+    assert.deepEqual(actual, expected, scenario);
+    for (const [name, job] of Object.entries(candidates)) {
+      const spec = staged.jobs[job.name];
+      const calls = actual.filter(r => r.name === name).flatMap(r => r.calls);
+      for (const [service, allowed] of [[false, spec.runtime_method_allowlist], [true, spec.services]]) {
+        const used = new Set(calls.filter(call => call[2] === service).map(([method]) => method));
+        for (const method of used) assert.ok(allowed.includes(method), job.name + " " + method);
+        if (scenario === "full") assert.deepEqual([...used].sort(), [...allowed].sort());
+      }
+    }
+    console.log(scenario, "matched", actual.length, "attempts and", actual.flatMap(r => r.calls).length, "calls");
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
