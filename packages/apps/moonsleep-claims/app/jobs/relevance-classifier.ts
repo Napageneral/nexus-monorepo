@@ -1,6 +1,6 @@
 import type { JobScriptContext } from "./context.js";
 import { isIdempotencyPayloadMismatch } from "./admission.js";
-import { canonicalJson, sha256 } from "./mail-evidence.js";
+import { canonicalJson, sha256, truncateUtf8 } from "./mail-evidence.js";
 import {
   MOONSLEEP_CLAIMS_INVESTIGATOR_PROMPT_VERSION,
   MOONSLEEP_CLAIMS_INVESTIGATOR_TRIGGER,
@@ -160,17 +160,6 @@ async function enqueueDeepReview(
   return asString(invoked.run?.id) || null;
 }
 
-function truncateUtf8(value: string, maximumBytes: number): string {
-  const bytes = Buffer.from(value, "utf8");
-  if (bytes.byteLength <= maximumBytes) {
-    return value;
-  }
-  return bytes
-    .subarray(0, maximumBytes)
-    .toString("utf8")
-    .replace(/\uFFFD$/u, "");
-}
-
 function classifierSchema(): Record<string, unknown> {
   return {
     type: "object",
@@ -198,7 +187,7 @@ function classifierSystemPrompt(): string {
   ].join("\n");
 }
 
-function classifierPrompt(record: GmailRecord): string {
+export function classifierPrompt(record: GmailRecord): string {
   const metadata = asObject(record.metadata);
   const reviewText = asString(metadata.body_text) || asString(record.content);
   const attachments = Array.isArray(record.attachments)

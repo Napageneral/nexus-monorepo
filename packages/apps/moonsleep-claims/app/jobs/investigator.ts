@@ -1,5 +1,5 @@
 import type { JobScriptContext } from "./context.js";
-import { canonicalJson, sha256 } from "./mail-evidence.js";
+import { canonicalJson, sha256, truncateUtf8 } from "./mail-evidence.js";
 import {
   MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_CONTEXT_BYTES,
   MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_MESSAGE_TEXT_BYTES,
@@ -47,18 +47,7 @@ function nonRetryable(message: string): Error & { retryable: false } {
   return error;
 }
 
-function truncateUtf8(value: string, maximumBytes: number): string {
-  const bytes = Buffer.from(value, "utf8");
-  if (bytes.byteLength <= maximumBytes) {
-    return value;
-  }
-  return bytes
-    .subarray(0, maximumBytes)
-    .toString("utf8")
-    .replace(/\uFFFD$/u, "");
-}
-
-function evidenceRecord(record: RuntimeRecord): Record<string, unknown> {
+export function evidenceRecord(record: RuntimeRecord): Record<string, unknown> {
   const metadata = asObject(record.metadata);
   const attachments = Array.isArray(record.attachments)
     ? record.attachments.slice(0, 32).map((value) => {

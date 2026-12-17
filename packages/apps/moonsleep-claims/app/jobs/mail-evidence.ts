@@ -4,6 +4,17 @@ export function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+export function truncateUtf8(value: string, maximumBytes: number): string {
+  const bytes = Buffer.from(value, "utf8");
+  if (bytes.byteLength <= maximumBytes) {
+    return value;
+  }
+  return bytes
+    .subarray(0, maximumBytes)
+    .toString("utf8")
+    .replace(/\uFFFD$/u, "");
+}
+
 // Mail evidence and retry keys already use localeCompare. Changing to the
 // general canonical JSON ordering would give existing messages new identities.
 function canonicalize(value: unknown): unknown {
