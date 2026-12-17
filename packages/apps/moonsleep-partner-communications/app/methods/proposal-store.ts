@@ -77,14 +77,14 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function unwrap(value: unknown): Row {
+export function unwrap(value: unknown): Row {
   const valueRow = row(value);
   if (valueRow.ok === false) throw new Error(text(row(valueRow.error).message) || "Nex operation failed");
   const nested = row(valueRow.payload);
   return Object.keys(nested).length > 0 ? nested : valueRow;
 }
 
-function requireText(value: unknown, field: string, maximum: number): string {
+export function requireText(value: unknown, field: string, maximum: number): string {
   const parsed = text(value);
   if (value !== parsed || !parsed || Buffer.byteLength(parsed, "utf8") > maximum) {
     throw new Error(`${field} is invalid`);
