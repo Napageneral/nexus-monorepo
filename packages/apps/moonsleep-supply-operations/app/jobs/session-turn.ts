@@ -1,5 +1,7 @@
 import type { JobScriptContext } from "./runtime.js";
 import { isIdempotencyPayloadMismatch } from "./job-acceptance-contract.js";
+import { asObject, asString } from "./operations-values.js";
+
 const TURN_RUN_SCAN_LIMIT = 25;
 /** Completed agent-turn runs are ~30 an hour; this covers over an hour of them. Each row carries its
  * input (the prompt), so the scan runs every other poll. */
@@ -61,16 +63,6 @@ function boundedInvoke(ctx: JobScriptContext, timeoutMs: number) {
       }
     }
   };
-}
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 
 type SessionHistoryMessage = Record<string, unknown> & {

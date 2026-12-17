@@ -1,7 +1,7 @@
 import { mockInvoke } from "./test-runtime.js";
 import { describe, expect, it, vi } from "vitest";
 import type { JobScriptContext } from "./runtime.js";
-import { shopifyOrderEvents } from "./moonsleep-customer-shopify-poll.js";
+import { shopifyOrderEvents, shopifyOrderRow } from "./moonsleep-customer-shopify-poll.js";
 import execute from "./index.js";
 
 const ACTOR = `entity_observed_${"b".repeat(40)}`;
@@ -189,6 +189,48 @@ function context(
 }
 
 describe("MoonSleep customer Shopify poll", () => {
+  it("keeps the original order row and accepts only finite timestamps, including zero", () => {
+    const row = { ...INVOICE_PAID.metadata.row, order_id: " 3 ", name: 42, customer_email: null };
+    const record = {
+      ...INVOICE_PAID,
+      metadata: { row: [null, row] },
+      payload: { source_metadata: { payload_metadata: { row } } },
+      timestamp: 17,
+    };
+    expect(shopifyOrderRow(record)).toBe(row);
+    for (const source_timestamp of [0, NaN, Infinity, -Infinity, "0", null]) {
+      const at = source_timestamp === 0 ? 0 : 17;
+      expect(shopifyOrderEvents({ ...record, source_timestamp })).toMatchObject([
+        { key: "invoice_paid:3", order_reference: "3", customer_email: null, occurred_at: at, event_at: at },
+      ]);
+    }
+  });
+
+  it.each([new Error("offline"), "offline"])(
+    "counts malformed scan entries and parks the same event for a thrown %s",
+    async (failure) => {
+      const fake = shopifyFake({ records: () => [] });
+      const ctx = context(mockInvoke(async (method, params) => {
+        if (method === "records.scan") {
+          return { records: [null, [CANCELLED], 0, CANCELLED], next_scan_sequence: 11 };
+        }
+        if (method === "contacts.observe") throw failure;
+        return fake.invoke(method, params);
+      }));
+      expect(await execute(ctx)).toMatchObject({
+        records_scanned: 4,
+        after_scan_sequence: 11,
+        pending_retries: 1,
+        errors: ["#2 cancellation: offline (attempt 1)"],
+      });
+      const cursor = fake.attachments.get(`${ACTOR}:input_cursor:shopify`)!;
+      expect(cursor).toMatchObject({ idempotency_key: `${ACTOR}:shopify:${ctx.now.getTime()}` });
+      expect(JSON.parse(String(cursor.values.summary_json)).pending).toMatchObject([
+        { event: { key: "cancellation:2" }, attempts: 1, last_error: "offline" },
+      ]);
+    },
+  );
+
   it("keeps only cancellations and paid draft-order invoices, once per order", () => {
     expect(shopifyOrderEvents(PLAIN)).toEqual([]);
     expect(shopifyOrderEvents(CANCELLED)).toMatchObject([

@@ -1,6 +1,7 @@
 import { contactFormRelay, isAutomatedSenderEmail } from "./contact-identifiers.js";
 import { isMoonSleepInternalEmail } from "./loop-attributes.js";
 import { sha256 } from "./mail-evidence.js";
+import { asObject, asString } from "./operations-values.js";
 
 export type MoonSleepCommunicationRuntimeRecord = {
   id?: unknown;
@@ -20,16 +21,6 @@ export type MoonSleepCommunicationRuntimeRecord = {
 };
 
 type RuntimeRecord = MoonSleepCommunicationRuntimeRecord;
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function normalizeEmail(value: string): string | null {
   const candidate = value.trim().toLowerCase();

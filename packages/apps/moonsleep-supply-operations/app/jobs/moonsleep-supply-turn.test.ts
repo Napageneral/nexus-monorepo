@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionAccess } from "./runtime.js";
+import { runMoonSleepMainSessionTurn } from "./session-turn.js";
 import type { JobScriptContext } from "./runtime.js";
 import { INTERNAL_MOONSLEEP_SUPPLY_TURN_JOB_NAME } from "./moonsleep-supply-turn-contract.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
@@ -303,6 +304,40 @@ function turnContext(
 }
 
 describe("MoonSleep supply turn", () => {
+  it("resends once after worker loss and binds the reply to the original marker", async () => {
+    const { ctx, invoke } = turnContext({}, {
+      runs: { failed: [{ status: " failed ", input: { request_id: " child " }, error: " lease_lost " }] },
+    });
+    const message = {
+      role: " assistant ",
+      __nexus: { turn_id: " turn-2 " },
+      content: [null, [], { text: 42 }, { text: "  ready " }, { text: " now  " }],
+    };
+    const history = vi.fn().mockResolvedValueOnce({ messages: [null, []] }).mockResolvedValue({
+      messages: [{ role: "user", text: "Run child.", turn_id: "turn-2" }, message],
+    });
+    ctx.invoke = (method, params) =>
+      method === "agents.sessions.history" ? history() : invoke(method, params);
+    const result = await runMoonSleepMainSessionTurn(ctx, {
+      sessionId: "supply",
+      turnKey: "child",
+      prompt: "Run child.",
+      workflow: "supply",
+      runContext: {},
+      replyWaitMs: 10_000,
+      deps: { wait: async () => {} },
+    });
+    const sends = invoke.mock.calls.filter(([method]) => method === "agents.sessions.send");
+    expect(sends.map(([, params]) => params.idempotency_key)).toEqual(["child", "child:resend1"]);
+    expect(result).toMatchObject({
+      requestId: "child:resend1",
+      resends: 1,
+      polls: 2,
+      reply: { turnId: "turn-2", text: "ready \n now" },
+    });
+    expect(result.reply.message).toBe(message);
+  });
+
   it("preserves job names and rejects missing input as a permanent error", async () => {
     expect(INTERNAL_MOONSLEEP_SUPPLY_TURN_JOB_NAME).toBe("moonsleep.supply_operations.turn_v1");
     const { ctx } = turnContext({});
