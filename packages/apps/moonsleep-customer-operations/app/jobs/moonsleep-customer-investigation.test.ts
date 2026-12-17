@@ -1042,7 +1042,7 @@ describe("packaged worker bridge", () => {
         case "agents.sessions.bound.ensure":
           return { session_id: params.session_id };
         case "agents.sessions.bound.get":
-          return { id: params.session_id };
+          return { cli_resume_id: null, compactions: 0 };
         case "agents.sessions.workspace.check":
           return { ready: true };
         case "agents.sessions.workspace.prepare":

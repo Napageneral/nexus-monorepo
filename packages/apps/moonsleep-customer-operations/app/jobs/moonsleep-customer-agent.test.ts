@@ -1,7 +1,7 @@
 import execute from "./index.js";
 import { mockInvoke } from "./test-runtime.js";
 import { describe, expect, it, vi } from "vitest";
-import type { JobScriptContext } from "./runtime.js";
+import type { BoundResume, JobScriptContext, Row } from "./runtime.js";
 import {
   ensureMoonSleepCustomerAgentDaySession,
   executeMoonSleepCustomerAgentTurn,
@@ -29,10 +29,9 @@ function context(input: Record<string, unknown>, invoke = vi.fn()): JobScriptCon
   } as unknown as JobScriptContext;
 }
 
-function fakeStore(
-  existing: Array<Record<string, unknown>> = [],
-  routing: Record<string, unknown> = {},
-) {
+const emptyResume: BoundResume = { cli_resume_id: null, compactions: 0 };
+
+function fakeStore(existing: Array<Row & { id: string }> = []) {
   const upserts: Array<Record<string, unknown>> = [];
   return {
     upserts,
@@ -40,10 +39,9 @@ function fakeStore(
       listAgentSessions: vi.fn(async () => existing),
       upsertAgentSession: vi.fn(async (row: Record<string, unknown>) => {
         upserts.push(row);
-        return row;
       }),
-      getAgentSession: vi.fn(async (id: string) => ({ id, routing_key: JSON.stringify(routing) })),
-    } as never,
+      getBoundResume: vi.fn(async () => emptyResume),
+    },
   };
 }
 
@@ -99,6 +97,115 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
       ),
     ).rejects.toThrow(/no current policy.*retired on 2026-11-30/);
     expect(runTurn).not.toHaveBeenCalled();
+  });
+
+  const binding = {
+    session_id: "session:moonsleep-customer-operations:claude:2026-09-23",
+    workspace_id: CONFIG.workspace_id,
+    entity_id: CONFIG.agent_entity_id,
+    role_config_id: CONFIG.role_config_id,
+    model_config_id: CONFIG.model_config_id,
+  };
+  const resumed: BoundResume = { cli_resume_id: "cli-123", compactions: 3 };
+
+  function boundTurn(response: unknown, stored = binding) {
+    const readResume = vi.fn(() => response);
+    const invoke = mockInvoke(async (method, params) => {
+      switch (method) {
+        case "agents.sessions.workspace.check":
+          return { ready: true };
+        case "agents.sessions.bound.list":
+          return { sessions: [] };
+        case "agents.sessions.bound.ensure":
+          return { session_id: params.session_id };
+        case "agents.sessions.workspace.prepare":
+          return { policy: { commit: "current" }, compactions: 1, lastRead: { compactions: 1 } };
+        case "agents.sessions.bound.get":
+          // Only the host sees the stored binding. Recheck it at the moment of disclosure.
+          if (
+            params.session_id !== stored.session_id ||
+            stored.session_id !== binding.session_id ||
+            stored.workspace_id !== binding.workspace_id ||
+            stored.entity_id !== binding.entity_id ||
+            stored.role_config_id !== binding.role_config_id ||
+            stored.model_config_id !== binding.model_config_id
+          ) throw new Error("foreign session binding");
+          return readResume();
+        case "agents.sessions.workspace.read_marker":
+          return {};
+        case "agents.sessions.workspace.outbox":
+          return { text: "" };
+        default:
+          throw new Error("unexpected " + method);
+      }
+    });
+    const runTurn = vi.fn().mockResolvedValue({ sessionId: binding.session_id, reply: {} });
+    const ctx = context({ mode: "message", message: "Anything new?" }, invoke);
+    const run = () => executeMoonSleepCustomerAgentTurn(ctx, { runTurn });
+    return { run, invoke, runTurn, readResume };
+  }
+
+  it.each(["workspace_id", "role_config_id", "model_config_id", "entity_id", "session_id"])(
+    "refuses a foreign %s before reading resume state",
+    async (field) => {
+      const host = boundTurn(resumed, { ...binding, [field]: "foreign" });
+      await expect(host.run()).rejects.toThrow("foreign session binding");
+      expect(host.readResume).not.toHaveBeenCalled();
+      expect(host.runTurn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    null,
+    {},
+    { compactions: 0 },
+    { cli_resume_id: null },
+    { ...resumed, cli_resume_id: 123 },
+    { ...resumed, cli_resume_id: "" },
+    { ...resumed, cli_resume_id: " " },
+    { ...resumed, cli_resume_id: '{"cliSessionIds":{}}' },
+    { ...resumed, compactions: "3" },
+    { ...resumed, compactions: -1 },
+    { ...resumed, compactions: 0.5 },
+    { ...resumed, compactions: Number.MAX_SAFE_INTEGER + 1 },
+    { routing_key: '{"claudeCliSessionId":"foreign"}' },
+    { ...resumed, routing_key: '{"compactionCount":4}' },
+    { ...emptyResume, cliSessionIds: { "claude-cli": "foreign" } },
+  ])("rejects malformed or overbroad resume state %j", async (response) => {
+    const host = boundTurn(response);
+    await expect(host.run()).rejects.toThrow("invalid bound session resume state");
+    expect(host.runTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [resumed, true, 3, "compacted"],
+    [emptyResume, false, 1, "start of today's conversation"],
+  ] as const)("uses only authorized resume state %j", async (resume, continues, count, reason) => {
+    const host = boundTurn(resume);
+    const result = await host.run();
+    expect(result).toMatchObject({ continues_conversation: continues });
+    expect(JSON.stringify(result)).not.toContain("cli-123");
+    expect(host.invoke).toHaveBeenCalledWith("agents.sessions.bound.get", {
+      session_id: binding.session_id,
+    });
+    expect(host.readResume).toHaveBeenCalledTimes(1);
+    expect(host.invoke).toHaveBeenCalledWith(
+      "agents.sessions.workspace.read_marker",
+      expect.objectContaining({ compactions: count }),
+    );
+    expect(host.runTurn).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sessionId: binding.session_id, prompt: expect.stringContaining(reason) }),
+    );
+    expect(host.invoke.mock.calls.map(([method]) => method)).toEqual([
+      "agents.sessions.workspace.check",
+      "agents.sessions.bound.list",
+      "agents.sessions.bound.ensure",
+      "agents.sessions.workspace.prepare",
+      "agents.sessions.bound.get",
+      "agents.sessions.workspace.read_marker",
+      "agents.sessions.workspace.outbox",
+    ]);
   });
 
   it("reads the policy into the conversation at the start of the day, after a compaction and when files change, and not otherwise", () => {
