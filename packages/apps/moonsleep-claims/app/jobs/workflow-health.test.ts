@@ -1,7 +1,13 @@
+import { readFileSync } from "node:fs";
 import { mockInvoke } from "./context.test-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import type { JobScriptContext } from "./context.js";
 import executeMoonSleepClaimsWorkflowHealth from "./workflow-health.js";
+
+const manifest = JSON.parse(readFileSync(new URL("../app.nexus.json", import.meta.url), "utf8"));
+const staged = manifest["x-claims"];
+const healthName = "moonsleep.claims.workflow_health_v1";
+const health = staged.jobs[healthName];
 
 function record(id: string, timestamp: number) {
   return {
@@ -25,7 +31,9 @@ function run(id: string, sourceRecordId: string, completedAt = "2026-08-11T12:00
 
 function context(
   params: {
-    admissionOutputs?: unknown[];
+    admissionOutputs?: readonly unknown[];
+    observedVersion?: string;
+    revoked?: boolean;
     rawTimestamp?: number;
     classifiedTimestamp?: number | null;
     investigatorTimestamp?: number | null;
@@ -42,51 +50,63 @@ function context(
     params.investigatorTimestamp === null
       ? null
       : record("gmail:message:investigated", params.investigatorTimestamp ?? 900_000);
+  const older = record("gmail:message:older", 700_000);
   const records = new Map(
-    [raw, classified, investigator]
+    [raw, older, classified, investigator]
       .filter((value): value is ReturnType<typeof record> => value !== null)
       .map((value) => [value.id, value]),
   );
+  const admissions = params.admissionOutputs ?? [
+    { latest_admitted_source_record_id: raw.id },
+  ];
+  const completed = new Map([
+    ["admission", admissions.map((output_json, index) => ({
+      ...run(`admission-${index}`, raw.id), output_json,
+    }))],
+    ["classifier", classified ? [run("classifier-run", classified.id)] : []],
+    ["investigator", investigator ? [run("investigator-run", investigator.id)] : []],
+  ]);
+  const counts = new Map([
+    ["classifier", { queued: 2, running: 1, failed: params.classifierFailures ?? 0 }],
+    ["investigator", { queued: 1, running: 0, failed: params.investigatorFailures ?? 0 }],
+  ]);
+  // This version belongs to the synthetic caller, never to a schedule or a completed run.
+  const observedVersion = params.observedVersion ?? "0.1.0";
   const invoke = vi.fn(async (method: string, request: Record<string, unknown>) => {
+    if (ctx.job.id !== "jobdef_moonsleep_claims_workflow_health_v1" ||
+        ctx.job.name !== healthName || !health.runtime_method_allowlist.includes(method)) {
+      throw new Error("unexpected health caller or method");
+    }
+    if (observedVersion !== manifest.version) throw new Error("stale Claims manifest");
     if (method === "records.get") {
-      return { record: records.get(String(request.id)) };
+      const id = String(request.id);
+      expect(request).toStrictEqual({ id });
+      if (!records.has(id)) throw new Error("record outside grant");
+      return { record: params.revoked && id === raw.id ? null : records.get(id) };
     }
-    if (method === "jobs.runs.list") {
-      const jobId = String(request.job_definition_id);
-      const status = String(request.status);
-      if (status === "completed") {
-        if (jobId === "admission") {
-          return {
-            runs: params.admissionOutputs?.map((output_json) => ({ output_json })) ?? [
-              {
-                ...run("admission-run", raw.id),
-                output_json: JSON.stringify({ latest_admitted_source_record_id: raw.id }),
-              },
-            ],
-          };
-        }
-        if (jobId === "classifier") {
-          return { runs: classified ? [run("classifier-run", classified.id)] : [] };
-        }
-        return { runs: investigator ? [run("investigator-run", investigator.id)] : [] };
-      }
-      return { runs: [] };
+    const job = String(request.job_definition_id);
+    const status = request.status;
+    if (method === "jobs.runs.list" && status === "completed" && completed.has(job)) {
+      expect(request).toStrictEqual({ job_definition_id: job, status, limit: 100, offset: 0 });
+      return { runs: completed.get(job) };
     }
-    if (method === "jobs.idempotency.list") {
-      const count =
-        String(request.job_definition_id) === "classifier"
-          ? (params.classifierFailures ?? 0)
-          : (params.investigatorFailures ?? 0);
+    const count = counts.get(job);
+    if (!count) throw new Error("job outside health scope");
+    expect(request).toStrictEqual({ job_definition_id: job, status, limit: 1_000, offset: 0 });
+    if (method === "jobs.runs.list" && (status === "queued" || status === "running")) {
+      return { runs: Array.from({ length: count[status] }, () => ({ status })) };
+    }
+    if (method === "jobs.idempotency.list" && status === "failed") {
       return {
-        idempotency: Array.from({ length: count }, (_, index) => ({ id: `failed-${index}` })),
+        idempotency: Array.from({ length: count.failed }, (_, index) => ({ id: `${job}-${index}` })),
       };
     }
-    throw new Error(`unexpected method ${method}`);
+    throw new Error(`unexpected health request ${method} ${status}`);
   });
-  return {
+  const ctx: JobScriptContext = {
     job: {
-      id: "claims-health",
-      name: "claims-health",
+      id: "jobdef_moonsleep_claims_workflow_health_v1",
+      name: healthName,
       description: null,
       config: {
         classifier_job_id: "classifier",
@@ -100,23 +120,109 @@ function context(
     models: { generateStructured: vi.fn() },
     derivedRecords: {
       lookup: vi.fn(),
-      commit: vi.fn().mockResolvedValue({ record_id: "derived-health" }),
+      commit: vi.fn<JobScriptContext["derivedRecords"]["commit"]>(async (request) => {
+        expect(health.services).toStrictEqual(["derivedRecords.commit"]);
+        expect(request).toMatchObject({
+          producer_id: "moonsleep.claims.workflow_health",
+          producer_version: "2026-08-11.1",
+          assertion_id: expect.stringMatching(/^[a-f0-9]{64}$/),
+          assertion: { admitted_claims_evidence: { source_record_id: request.source_record_id } },
+        });
+        const source = records.get(request.source_record_id);
+        if (!source || (params.revoked && source === raw)) throw new Error("unauthorized coverage");
+        return { record_id: "derived-health" };
+      }),
     },
     log: { info: vi.fn(), warn: vi.fn() },
     now: new Date("2026-08-11T12:05:00Z"),
   };
+  return ctx;
 }
 
 describe("MoonSleep Claims workflow health", () => {
-  it("skips malformed outputs and accepts an already decoded admission", async () => {
+  it("keeps five inactive declarations without a schedule, subscription or observed run", async () => {
+    expect(manifest.version).toBe("0.1.0");
+    expect(Object.keys(staged.jobs)).toHaveLength(5);
+    for (const job of Object.values(staged.jobs)) expect(job).toMatchObject({ status: "inactive" });
+    expect(staged.schedules).toEqual([]);
+    expect(staged.subscriptions).toEqual([]);
+    const ctx = context({ admissionOutputs: [] });
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow("no admitted Gmail");
+    expect(ctx.derivedRecords.commit).not.toHaveBeenCalled();
+  });
+
+  it("skips malformed outputs and binds the first valid admission to its own source and run", async () => {
     const ctx = context({
       admissionOutputs: [
         [], null, "", "  ", "{", "[]", { latest_admitted_source_record_id: ["gmail:message:raw"] },
         { latest_admitted_source_record_id: " gmail:message:raw " },
+        JSON.stringify({ latest_admitted_source_record_id: "gmail:message:older" }),
       ],
     });
+    const selected = {
+      source_record_id: "gmail:message:raw", source_timestamp_ms: 1_000_000,
+      completed_scope_run_id: "admission-7", completed_at: "2026-08-11T12:00:00Z",
+    };
     await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).resolves.toMatchObject({
-      admitted_claims_evidence: { source_record_id: "gmail:message:raw" },
+      admitted_claims_evidence: selected,
+      relevance_classification: {
+        completed_run_id: "classifier-run", lag_ms: 50_000, queued_count: 2, running_count: 1,
+      },
+      investigator_dispatch: {
+        completed_run_id: "investigator-run", queued_count: 1, running_count: 0,
+      },
+    });
+    expect(ctx.derivedRecords.commit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(ctx.derivedRecords.commit).mock.calls[0][0]).toMatchObject({
+      source_record_id: selected.source_record_id,
+      assertion: { admitted_claims_evidence: selected },
+    });
+  });
+
+  it("skips a revoked admission without lending its timestamp or run to the next source", async () => {
+    const ctx = context({
+      revoked: true,
+      admissionOutputs: [
+        { latest_admitted_source_record_id: "gmail:message:raw" },
+        JSON.stringify({ latest_admitted_source_record_id: "gmail:message:older" }),
+      ],
+      investigatorTimestamp: null,
+    });
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).resolves.toMatchObject({
+      admitted_claims_evidence: {
+        source_record_id: "gmail:message:older", source_timestamp_ms: 700_000,
+        completed_scope_run_id: "admission-1",
+      },
+      relevance_classification: { lag_ms: 0 },
+      investigator_dispatch: { completed_run_id: null, completed_at: null },
+    });
+  });
+
+  it.each([
+    [{ revoked: true }, "no admitted Gmail"],
+    [{ observedVersion: "0.0.9" }, "stale Claims manifest"],
+    [{ admissionOutputs: [{ latest_admitted_source_record_id: "gmail:message:foreign" }] },
+      "record outside grant"],
+  ] as const)("commits no coverage on %s", async (options, reason) => {
+    const ctx = context(options);
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow(reason);
+    expect(ctx.derivedRecords.commit).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unlisted job instead of reusing investigator runs", async () => {
+    const ctx = context();
+    ctx.job.config.admission_job_id = "foreign";
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow("outside health scope");
+    expect(ctx.derivedRecords.commit).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing classifier run separately from investigator activity", async () => {
+    const ctx = context({ classifiedTimestamp: null });
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow("classification_watermark_missing");
+    expect(vi.mocked(ctx.derivedRecords.commit).mock.calls[0][0].assertion).toMatchObject({
+      healthy: false,
+      relevance_classification: { completed_run_id: null, completed_at: null },
+      investigator_dispatch: { completed_run_id: "investigator-run" },
     });
   });
 
@@ -146,7 +252,7 @@ describe("MoonSleep Claims workflow health", () => {
     expect(ctx.invoke).not.toHaveBeenCalled();
   });
 
-  it("commits evidence and fails the scheduled run when classification is stale", async () => {
+  it("commits evidence and fails the health check when classification is stale", async () => {
     const ctx = context({ classifiedTimestamp: 800_000 });
     await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow(
       "classification_watermark_stale",
@@ -166,5 +272,9 @@ describe("MoonSleep Claims workflow health", () => {
     await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow(
       "classifier_failures_present,investigator_failures_present",
     );
+    expect(vi.mocked(ctx.derivedRecords.commit).mock.calls[0][0].assertion).toMatchObject({
+      relevance_classification: { failed_count: 1 },
+      investigator_dispatch: { failed_count: 2 },
+    });
   });
 });

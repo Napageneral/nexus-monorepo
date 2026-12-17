@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { JobScriptContext } from "./context.js";
 import { MOONSLEEP_CLAIMS_INVESTIGATOR_PROMPT_VERSION } from "./investigator-contract.js";
 import executeMoonSleepClaimsInvestigator, { evidenceRecord } from "./investigator.js";
-import { canonicalJson, truncateUtf8 } from "./mail-evidence.js";
+import { canonicalJson, sha256, truncateUtf8 } from "./mail-evidence.js";
 import { classifierPrompt } from "./relevance-classifier.js";
 import {
   MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_ID,
@@ -15,8 +15,8 @@ import {
 function context(overrides: Overrides = {}): JobScriptContext {
   return {
     job: {
-      id: "claims-investigator",
-      name: "claims-investigator",
+      id: "jobdef_moonsleep_claims_investigator_v1",
+      name: "moonsleep.claims.persistent_investigator_v1",
       description: null,
       config: { investigator_session_id: "session:claims-investigator" },
     },
@@ -111,30 +111,100 @@ describe("Claims mail evidence byte boundaries", () => {
   });
 });
 
+// A synthetic session boundary, scoped to this caller and these exact two message revisions.
+// The job has no grant or revision lookup of its own. Never learn a pin from the first send.
+const sourceId = "gmail:message:message-1";
+const classifierId = "derived-classifier-1";
+const sessionId = "session:claims-investigator";
+const evidencePin = "0cad740e897e82d7680253729441bf49223119ed2cbc6ab2657e65f563ca3e8a";
+const proposalKey = "moonsleep:claims-investigator:2026-08-11.1:" +
+  "d3f776c60ecc78d19def208d23dc94a8dc7758c97a80bcd304d0cddb39be96b4";
+
+type Scenario =
+  | "normal" | "truncated" | "revoked" | "foreign source" | "old classifier"
+  | "changed revision" | "duplicate sample" | "refused" | "lost acknowledgement";
+
+function rehearsal(scenario: Scenario = "normal") {
+  const classifier = classifierRecord("candidate");
+  expect(classifier.payload.derivation).toStrictEqual({
+    producer_id: "moonsleep.claims.gmail_relevance_classifier",
+    producer_version: "2026-08-11.2.2026-08-11.2",
+    source_record_id: sourceId,
+  });
+  if (scenario === "old classifier") classifier.payload.derivation.producer_version = "2026-08-11.1";
+  if (scenario === "foreign source") classifier.payload.derivation.source_record_id = "gmail:message:other";
+
+  const first = sourceRecord("gmail:message:message-0", 10, "First update");
+  const second = sourceRecord(sourceId, 20, "Second update");
+  const manifest = JSON.parse(readFileSync(new URL("../app.nexus.json", import.meta.url), "utf8"));
+  const accepted = new Set<string>();
+  const invoke = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if (ctx.job.id !== "jobdef_moonsleep_claims_investigator_v1" ||
+        ctx.job.name !== "moonsleep.claims.persistent_investigator_v1") {
+      throw new Error("foreign caller");
+    }
+    expect(manifest["x-claims"].jobs[ctx.job.name].runtime_method_allowlist).toContain(method);
+    if (method === "records.get") {
+      if (params.id === classifierId) {
+        expect(params).toStrictEqual({ id: classifierId });
+        return { record: structuredClone(classifier) };
+      }
+      if (params.id !== sourceId) throw new Error("source outside grant");
+      expect(params).toStrictEqual({ id: sourceId });
+      return { record: scenario === "revoked" ? null : structuredClone(second) };
+    }
+    if (method === "records.list") {
+      expect(params).toStrictEqual({
+        platform: "gmail", thread_id: "gmail-thread-1", limit: 100, offset: 0,
+      });
+      if (scenario === "truncated") return { records: [first], has_more: true };
+      if (scenario === "changed revision") {
+        return { records: [sourceRecord(sourceId, 20, "Corrected update"), first] };
+      }
+      if (scenario === "duplicate sample") return { records: [second, first, first] };
+      return { records: [second, first] };
+    }
+    if (method !== "agents.sessions.send") throw new Error(`unexpected method ${method}`);
+    const evidence = String(params.message).split("Evidence records (chronological):\n")[1];
+    const ids = JSON.parse(evidence).map((row: { source_record_id: string }) => row.source_record_id);
+    if (new Set(ids).size !== ids.length) throw new Error("duplicate sample");
+    expect(ids).toStrictEqual(["gmail:message:message-0", sourceId]);
+    if (sha256(evidence) !== evidencePin) throw new Error("changed evidence revision");
+    expect(params).toStrictEqual({
+      sessionId, deliver: false, lane: "workflow", timeout_ms: 0,
+      message: expect.stringContaining("Classifier record: derived-classifier-1\n" +
+        "Candidate source: gmail:message:message-1\nFast-router decision: candidate"),
+      runContext: {
+        workflow: "moonsleep_claims_investigator_v1",
+        prompt_version: "2026-08-11.1",
+        source_record_id: sourceId,
+        classifier_record_id: classifierId,
+        gmail_thread_id: "gmail-thread-1",
+        evidence_context_sha256: evidencePin,
+      },
+      idempotency_key: proposalKey,
+    });
+    if (scenario === "refused") throw new Error("session refused");
+    if (accepted.has(proposalKey)) throw new Error("duplicate proposal");
+    accepted.add(proposalKey);
+    if (scenario === "lost acknowledgement") throw new Error("lost acknowledgement");
+    return { status: "queued", session_id: sessionId };
+  });
+  const ctx = context({ invoke });
+  return { ctx, invoke, accepted };
+}
+
 describe("MoonSleep persistent Claims investigator", () => {
   it("sends a proposal-only chronological thread review into one persistent session", async () => {
-    const invoke = vi.fn(async (method: string, params: Record<string, unknown>) => {
-      if (method === "records.get" && params.id === "derived-classifier-1") {
-        return { record: classifierRecord("candidate") };
-      }
-      if (method === "records.get" && params.id === "gmail:message:message-1") {
-        return { record: sourceRecord("gmail:message:message-1", 20, "Second update") };
-      }
-      if (method === "records.list") {
-        return {
-          records: [
-            sourceRecord("gmail:message:message-1", 20, "Second update"),
-            sourceRecord("gmail:message:message-0", 10, "First update"),
-          ],
-        };
-      }
-      if (method === "agents.sessions.send") {
-        return { status: "queued", session_id: params.sessionId };
-      }
-      throw new Error(`unexpected method ${method}`);
-    });
-
-    const result = await executeMoonSleepClaimsInvestigator(context({ invoke }));
+    const { ctx, invoke, accepted } = rehearsal();
+    const result = await executeMoonSleepClaimsInvestigator(ctx);
+    expect(invoke.mock.calls).toEqual([
+      ["records.get", { id: classifierId }],
+      ["records.get", { id: sourceId }],
+      ["records.list", expect.any(Object)],
+      ["agents.sessions.send", expect.any(Object)],
+    ]);
+    expect(accepted.size).toBe(1);
     expect(result).toMatchObject({
       ok: true,
       investigator_session_id: "session:claims-investigator",
@@ -158,6 +228,48 @@ describe("MoonSleep persistent Claims investigator", () => {
     expect(message).toContain("Do not send messages");
     expect(message.indexOf("First update")).toBeLessThan(message.indexOf("Second update"));
     expect(message).toContain("Reason from the evidence and adapt to unfamiliar providers");
+  });
+
+  it("denies a foreign caller before returning classifier evidence", async () => {
+    const { ctx, invoke, accepted } = rehearsal();
+    ctx.job.id = "jobdef_moonsleep_claims_workflow_health_v1";
+    await expect(executeMoonSleepClaimsInvestigator(ctx)).rejects.toThrow("foreign caller");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(accepted.size).toBe(0);
+  });
+
+  it("restores the selected source omitted by a truncated thread page", async () => {
+    const { ctx, accepted } = rehearsal("truncated");
+    await expect(executeMoonSleepClaimsInvestigator(ctx)).resolves.toMatchObject({
+      classifier_record_id: classifierId, source_record_id: sourceId,
+      evidence_record_count: 2, evidence_context_sha256: evidencePin,
+    });
+    expect(accepted.size).toBe(1);
+  });
+
+  it.each([
+    ["revoked", "source record is unavailable", 2],
+    ["foreign source", "source outside grant", 2],
+    ["old classifier", "incompatible classifier", 1],
+    ["changed revision", "changed evidence revision", 4],
+    ["duplicate sample", "duplicate sample", 4],
+    ["refused", "session refused", 4],
+  ] as const)("has no accepted proposal after %s", async (scenario, reason, calls) => {
+    const { ctx, invoke, accepted } = rehearsal(scenario);
+    await expect(executeMoonSleepClaimsInvestigator(ctx)).rejects.toThrow(reason);
+    expect(invoke).toHaveBeenCalledTimes(calls);
+    expect(accepted.size).toBe(0);
+    expect(ctx.log.info).not.toHaveBeenCalled();
+  });
+
+  it("retries the same proposal after a lost acknowledgement without a second acceptance", async () => {
+    const { ctx, invoke, accepted } = rehearsal("lost acknowledgement");
+    await expect(executeMoonSleepClaimsInvestigator(ctx)).rejects.toThrow("lost acknowledgement");
+    await expect(executeMoonSleepClaimsInvestigator(ctx)).rejects.toThrow("duplicate proposal");
+    const sends = invoke.mock.calls.filter(([method]) => method === "agents.sessions.send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toStrictEqual(sends[0]);
+    expect(accepted.size).toBe(1);
   });
 
   it("does not enqueue a negative router decision", async () => {
