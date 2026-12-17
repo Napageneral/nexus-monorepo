@@ -1,6 +1,14 @@
 # MoonSleep Customer Operations handoff remains blocked
 
-Require durable intake deduplication independent of Situation dispatch.
+The staged intake now deduplicates with a create-only cursor independent of
+Situation dispatch. Offline replay covers the [dispatch settings and claim
+order](../../../../INDEX.md#staged-intake-parity). Only the original intake run
+can resume its claim.
+
+Customer returns `customer_entity_id` for admitted form relays in either mode.
+Legacy dispatch without a loop actor still relies on job acceptance alone.
+Verify the actor binding before retiring the builder.
+
 Verify the [shared cutover prerequisites](../../../../INDEX.md#wave-3-cutover-prerequisites)
 and [replay checks](../validation/replay.md) before transferring ownership.
 

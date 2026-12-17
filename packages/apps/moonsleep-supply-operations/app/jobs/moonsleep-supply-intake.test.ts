@@ -74,6 +74,77 @@ describe("MoonSleep supply intake", () => {
     expect(events[0]).toMatchObject({ wake: false, supplier: "surewal" });
   });
 
+  it("keeps Alibaba record keys, loops and input events when dispatch is disabled", async () => {
+    const record = alibabaRecord("rebecca", "SWRC26013 deposit is due this week.");
+    const normal = intakeContext(record, "alibaba", { skip_inactive_situation_dispatch: false });
+    const baseline = await executeMoonSleepSupplyIntake(normal.ctx);
+    const { ctx, invoke } = intakeContext(record, "alibaba", {
+      skip_inactive_situation_dispatch: true,
+    });
+    delete ctx.job.config.situation_job_id;
+    const key = `moonsleep:supply-situation:2026-09-17.1:${record.id}`;
+    expect(normal.invoke).toHaveBeenCalledWith(
+      "jobs.invoke",
+      expect.objectContaining({ idempotency_key: key }),
+    );
+    expect(await executeMoonSleepSupplyIntake(ctx)).toEqual({
+      ...baseline,
+      situation_job_run_id: null,
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "facets.attachments.create",
+      expect.objectContaining({ id: key, idempotency_key: key }),
+    );
+    ctx.run.id = "copy";
+    await expect(executeMoonSleepSupplyIntake(ctx)).resolves.toMatchObject({
+      admitted: false,
+      skip_reason: "already_admitted",
+      input_events: baseline.input_events,
+      loop: { replayed: true },
+    });
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
+  it("deduplicates Place mail without opening a loop", async () => {
+    const { ctx, invoke } = intakeContext(
+      gmailRecord({
+        from: "jjp@bordentextile.com",
+        to: "tyler@moonsleep.co",
+        subject: "Re: PO6 count",
+        content: "114 of 117 cartons delivered.",
+      }),
+      "gmail",
+      { skip_inactive_situation_dispatch: true },
+    );
+    delete ctx.job.config.situation_job_id;
+    await expect(executeMoonSleepSupplyIntake(ctx)).resolves.toMatchObject({
+      admitted: true,
+      loop: { loop_id: null, skipped: "place_mail_opens_no_supply_loop" },
+      input_events: [{ change: "message_admitted", wake: true }],
+    });
+    ctx.run.id = "other-mailbox";
+    await expect(executeMoonSleepSupplyIntake(ctx)).resolves.toMatchObject({
+      admitted: false,
+      skip_reason: "already_admitted",
+    });
+    expect(invoke).not.toHaveBeenCalledWith("loops.create", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
+  it.each([undefined, false, "true"])("still requires a builder when skip is %s", async (flag) => {
+    const { ctx } = intakeContext(
+      alibabaRecord("rebecca", "SWRC26013 deposit is due."),
+      "alibaba",
+      {
+        skip_inactive_situation_dispatch: flag,
+      },
+    );
+    delete ctx.job.config.situation_job_id;
+    await expect(executeMoonSleepSupplyIntake(ctx)).rejects.toThrow(
+      "supply intake requires situation_job_id",
+    );
+  });
+
   it("queues one Situation and one loop for one email captured in two mailboxes", async () => {
     const make = (id: string, to: string) =>
       gmailRecord({
@@ -85,14 +156,17 @@ describe("MoonSleep supply intake", () => {
       });
     const first = intakeContext(make(recordId, "tyler@moonsleep.co"), "gmail");
     const second = intakeContext(make(`record_${"b".repeat(64)}`, "casey@moonsleep.co"), "gmail");
+    second.loopState.attachments = first.loopState.attachments;
+    second.loopState.loops = first.loopState.loops;
+    second.ctx.run.id = "other-mailbox";
     const a = await executeMoonSleepSupplyIntake(first.ctx);
     const b = await executeMoonSleepSupplyIntake(second.ctx);
-    const keyOf = (invoke: ReturnType<typeof vi.fn>) => {
-      const call = invoke.mock.calls.find(([m]) => m === "jobs.invoke");
-      return call ? (call[1] as Record<string, unknown>).idempotency_key : null;
-    };
-    expect(keyOf(first.invoke)).toBe(keyOf(second.invoke));
-    expect(String(keyOf(first.invoke))).toMatch(/:logical_email_[0-9a-f]+$/u);
+    expect(a.admitted).toBe(true);
+    expect(b).toMatchObject({ admitted: false, skip_reason: "already_admitted" });
+    const key = first.invoke.mock.calls.find(([m]) => m === "jobs.invoke")?.[1].idempotency_key;
+    expect(key).toMatch(/:logical_email_[0-9a-f]+$/u);
+    expect(second.invoke).toHaveBeenCalledWith("jobs.runs.list", { idempotency_key: key, limit: 1 });
+    expect(second.invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
     expect((a.loop as Record<string, unknown>).loop_id).toBe(
       (b.loop as Record<string, unknown>).loop_id,
     );
@@ -685,12 +759,14 @@ it("passes a disabled Situation refusal through unchanged, without enabling or b
   ctx.job.name = "moonsleep.supply_operations.intake_v1";
   ctx.invoke = dispatch as JobScriptContext["invoke"];
   await expect(intake(ctx)).rejects.toBe(refusal);
+  const key = `moonsleep:supply-situation:2026-09-17.1:${recordId}`;
   expect(dispatch.mock.calls.filter(([method]) => method.startsWith("jobs."))).toEqual([
+    ["jobs.runs.list", { idempotency_key: key, limit: 1 }],
     [
       "jobs.invoke",
       expect.objectContaining({
         job_id: INTERNAL_MOONSLEEP_SUPPLY_SITUATION_JOB_ID,
-        idempotency_key: `moonsleep:supply-situation:2026-09-17.1:${recordId}`,
+        idempotency_key: key,
         max_attempts: 4,
       }),
     ],

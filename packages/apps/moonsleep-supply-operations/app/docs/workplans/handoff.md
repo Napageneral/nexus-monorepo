@@ -1,6 +1,14 @@
 # MoonSleep Supply Operations handoff remains blocked
 
-Require durable intake deduplication independent of Situation dispatch.
+The staged intake now deduplicates with a create-only cursor independent of
+Situation dispatch. Offline replay covers the [dispatch settings and claim
+order](../../../../INDEX.md#staged-intake-parity). Only the original intake run
+can resume its claim.
+
+Verify the worker permits `jobs.runs.list` for exact acceptance keys, including
+historical runs. Check Gmail logical message keys, Alibaba record keys and Place
+mail that opens no loop.
+
 Verify the [shared cutover prerequisites](../../../../INDEX.md#wave-3-cutover-prerequisites)
 and [replay checks](../validation/replay.md) before transferring ownership.
 

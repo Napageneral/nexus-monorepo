@@ -107,7 +107,9 @@ function loopRuntimeAnswers(
         values: params.values,
         lifecycle_state: "active",
       };
-      state.attachments.set(String(params.subject_id), row);
+      const key = String(params.attachment_slot === "cursor" ? params.id : params.subject_id);
+      if (state.attachments.has(key)) throw new Error("already_exists");
+      state.attachments.set(key, row);
       return { attachment: row, replayed: false };
     }
     case "facets.attachments.revise": {
@@ -125,10 +127,13 @@ function loopRuntimeAnswers(
   }
 }
 
-function intakeContext(record = gmailRecord()): JobScriptContext {
+function intakeContext(
+  record = gmailRecord(),
+  attachments = new Map<string, Record<string, unknown>>(),
+): JobScriptContext {
   const loopState = {
     loops: new Map<string, number>(),
-    attachments: new Map<string, Record<string, unknown>>(),
+    attachments,
   };
   const invoke = mockInvoke(async (method: string, params: Record<string, unknown>) => {
     const loopAnswer = loopRuntimeAnswers(loopState, method, params);
@@ -136,7 +141,7 @@ function intakeContext(record = gmailRecord()): JobScriptContext {
       return loopAnswer;
     }
     if (method === "records.get") {
-      if (params.id === recordId) {
+      if (params.id === record.id) {
         return { record };
       }
       if (params.id === projectionRecordId) {
@@ -169,6 +174,9 @@ function intakeContext(record = gmailRecord()): JobScriptContext {
     if (method === "contacts.observe") {
       return { canonical_entity_id: "entity-customer-1", replayed: false };
     }
+    if (method === "jobs.runs.list") {
+      return { runs: [] };
+    }
     if (method === "jobs.invoke") {
       return { run: { id: "jobrun-situation-1" }, replayed: false };
     }
@@ -195,7 +203,7 @@ function intakeContext(record = gmailRecord()): JobScriptContext {
         {
           id: "event-1",
           type: "record.ingested",
-          properties: { platform: "gmail", record_id: recordId },
+          properties: { platform: "gmail", record_id: record.id },
         },
       ],
     },
@@ -315,7 +323,19 @@ describe("MoonSleep continuous customer intake", () => {
     await expect(execute(ctx)).resolves.toMatchObject({
       ok: true,
       admitted: true,
+      customer_entity_id: "entity-customer-1",
     });
+    const withoutBuilder = intakeContext(record);
+    withoutBuilder.job.config = {
+      loop_actor_entity_id: "entity-agent",
+      skip_situation_dispatch: true,
+    };
+    await expect(execute(withoutBuilder)).resolves.toMatchObject({
+      admitted: true,
+      customer_entity_id: "entity-customer-1",
+      situation_job_run_id: null,
+    });
+    expect(withoutBuilder.invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
     expect(ctx.invoke).toHaveBeenCalledWith(
       "contacts.observe",
       expect.objectContaining({ contact_id: "leomi.customer@example.com" }),
@@ -452,6 +472,109 @@ describe("MoonSleep continuous customer intake", () => {
     );
   });
 
+  it("observes both mailbox copies and admits one logical message without a builder", async () => {
+    const copy = gmailRecord();
+    copy.id = `record_${"c".repeat(64)}`;
+    copy.receiver_contact_id = "hello@moonsleep.co";
+    const attachments = new Map<string, Record<string, unknown>>();
+    const first = intakeContext(gmailRecord(), attachments);
+    const second = intakeContext(copy, attachments);
+    second.run.id = "another-run";
+    for (const ctx of [first, second]) {
+      ctx.job.config = {
+        loop_actor_entity_id: "entity-agent",
+        skip_inactive_situation_dispatch: true,
+      };
+    }
+    const results = await Promise.all([first, second].map(execute));
+    expect(results[0].logical_message_id).toMatch(/^logical_email_/);
+    expect(results[1].logical_message_id).toBe(results[0].logical_message_id);
+    expect(results.filter((row) => row.admitted)).toHaveLength(1);
+    for (const row of results) {
+      expect(row.customer_entity_id).toBe("entity-customer-1");
+    }
+    const loop = [...attachments.values()].find((row) => row.subject_class === "nex.loop");
+    expect(loop?.values).toMatchObject({ inbound_count: 2 });
+    expect(results.find((row) => !row.admitted)).toMatchObject({ skip_reason: "already_admitted" });
+    expect(results.find((row) => row.admitted)).toMatchObject({
+      situation_job_run_id: null,
+      counterparty_class: "customer",
+    });
+    for (const [invoke, id] of [
+      [first.invoke, recordId],
+      [second.invoke, copy.id],
+    ] as const) {
+      expect(invoke).toHaveBeenCalledWith(
+        "communications.messages.observe",
+        expect.objectContaining({ source_record_id: id }),
+      );
+      expect(invoke).toHaveBeenCalledWith("memory.evidence.observations.commit", expect.anything());
+      expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+    }
+  });
+
+  it("recovers after observation and after loop write without counting the record twice", async () => {
+    const ctx = intakeContext();
+    ctx.job.config = {
+      loop_actor_entity_id: "entity-agent",
+      skip_inactive_situation_dispatch: true,
+    };
+    const invoke = vi.mocked(ctx.invoke);
+    const original = invoke.getMockImplementation()!;
+    let crash = "contacts.observe";
+    invoke.mockImplementation(async (method, params) => {
+      if (method === crash) {
+        throw new Error("crash");
+      }
+      return original(method, params);
+    });
+    await expect(execute(ctx)).rejects.toThrow("crash");
+    expect(invoke).toHaveBeenCalledWith("communications.messages.observe", expect.anything());
+    const records = vi.mocked(ctx.derivedRecords);
+    const saved = records.commit.mock.calls[0][0];
+    records.lookup.mockResolvedValue({
+      assertion: saved.assertion,
+      record_id: projectionRecordId,
+    });
+    crash = "jobs.runs.list";
+    await expect(execute(ctx)).rejects.toThrow("crash");
+    crash = "";
+    await expect(execute(ctx)).resolves.toMatchObject({
+      admitted: true,
+      loop: { replayed: true },
+    });
+    expect(records.commit.mock.calls).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([method]) => method === "memory.evidence.observations.commit"),
+    ).toHaveLength(1);
+    ctx.run.id = "duplicate";
+    await expect(execute(ctx)).resolves.toMatchObject({
+      admitted: false,
+      skip_reason: "already_admitted",
+    });
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
+  it("looks up the historic exact key with no builder configured", async () => {
+    const ctx = intakeContext();
+    ctx.job.config = { skip_inactive_situation_dispatch: true };
+    const original = vi.mocked(ctx.invoke).getMockImplementation()!;
+    vi.mocked(ctx.invoke).mockImplementation(async (method, params) =>
+      method === "jobs.runs.list" ? { runs: [{ id: "old-child" }] } : original(method, params),
+    );
+    const result = await execute(ctx);
+    expect(result).toMatchObject({
+      admitted: false,
+      skip_reason: "already_admitted",
+      existing_situation_run_id: "old-child",
+    });
+    expect(ctx.invoke).toHaveBeenCalledWith("jobs.runs.list", {
+      idempotency_key: `moonsleep:customer-situation:2026-09-01.1:${String(result.logical_message_id)}`,
+      limit: 1,
+    });
+    expect(ctx.invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
   it.each(["jobrun-situation-prev", null])(
     "looks up a replay by exact acceptance key and reports %s without scanning payloads",
     async (previousId) => {
@@ -465,7 +588,7 @@ describe("MoonSleep continuous customer intake", () => {
             throw new Error("jobs.invoke failed: Error: idempotency_key_payload_mismatch");
           }
           if (method === "jobs.runs.list") {
-            return { runs: previousId ? [{ id: previousId }] : [] };
+            return { runs: admissionKey && previousId ? [{ id: previousId }] : [] };
           }
           return await original(method, params);
         },
@@ -479,7 +602,6 @@ describe("MoonSleep continuous customer intake", () => {
       });
       expect(admissionKey).toMatch(/^moonsleep:customer-situation:.*:logical_email_/);
       expect(ctx.invoke).toHaveBeenCalledWith("jobs.runs.list", {
-        job_definition_id: INTERNAL_MOONSLEEP_CUSTOMER_SITUATION_JOB_ID,
         idempotency_key: admissionKey,
         limit: 1,
       });
@@ -881,4 +1003,70 @@ describe("MoonSleep continuous customer intake", () => {
     expect(attemptCalls[1]?.idempotency_key).toBe(`${runKey}:attempt-situation-2`);
     expect(attemptCalls[1]).not.toHaveProperty("serialization_key");
   });
+});
+
+it("resumes only the cursor owner after a lost dispatch acknowledgement", async () => {
+  const ctx = intakeContext();
+  ctx.job.config.loop_actor_entity_id = "agent-a";
+  ctx.job.config.skip_inactive_situation_dispatch = false;
+  ctx.job.config.skip_situation_dispatch = true;
+  const invoke = vi.mocked(ctx.invoke);
+  const original = invoke.getMockImplementation()!;
+  let accepted: unknown;
+  invoke.mockImplementation(async (method, params) => {
+    if (method === "jobs.invoke") {
+      accepted = params.idempotency_key;
+      throw new Error("lost response");
+    }
+    if (method === "jobs.runs.list" && accepted && params.idempotency_key === accepted) {
+      return { runs: [{ id: "accepted" }] };
+    }
+    return original(method, params);
+  });
+  await expect(execute(ctx)).rejects.toThrow("lost response");
+  await expect(execute(ctx)).resolves.toMatchObject({
+    admitted: true,
+    customer_entity_id: "entity-customer-1",
+    situation_job_run_id: "accepted",
+    situation_job_replayed: true,
+  });
+  ctx.run.id = "another-run";
+  ctx.job.config = { loop_actor_entity_id: "agent-b", skip_situation_dispatch: true };
+  await expect(execute(ctx)).resolves.toMatchObject({
+    admitted: false,
+    existing_situation_run_id: "accepted",
+  });
+  expect(invoke.mock.calls.filter(([method]) => method === "jobs.invoke")).toHaveLength(1);
+});
+
+it("refuses to skip dispatch without a durable actor", async () => {
+  const ctx = intakeContext();
+  ctx.job.config = { skip_situation_dispatch: true };
+  await expect(execute(ctx)).rejects.toThrow("requires a loop actor");
+  expect(ctx.invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+});
+
+it("reads back a committed cursor after losing the create response", async () => {
+  const ctx = intakeContext();
+  ctx.job.config = { loop_actor_entity_id: "agent-a", skip_situation_dispatch: true };
+  const invoke = vi.mocked(ctx.invoke);
+  const original = invoke.getMockImplementation()!;
+  let creates = 0;
+  invoke.mockImplementation(async (method, params) => {
+    const result = await original(method, params);
+    if (method === "facets.attachments.create" && params.attachment_slot === "cursor") {
+      creates++;
+      throw new Error("lost create response");
+    }
+    return result;
+  });
+  await expect(execute(ctx)).resolves.toMatchObject({ admitted: true });
+  ctx.run.id = "copy";
+  ctx.job.config.loop_actor_entity_id = "agent-b";
+  await expect(execute(ctx)).resolves.toMatchObject({
+    admitted: false,
+    skip_reason: "already_admitted",
+  });
+  expect(creates).toBe(1);
+  expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
 });

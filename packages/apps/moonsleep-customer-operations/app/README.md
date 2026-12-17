@@ -16,9 +16,10 @@ The only exposed app method reads the local contract.
 
 The December 16 Lane 28 snapshot found one active incumbent intake and eight
 subscriptions, eleven inactive definitions and six disabled schedules. It also
-found 236 dead-lettered Customer situation runs in 24 hours. The intake still
-targets the disabled situation builder. This package neither repairs nor
-redrives those runs. Reconcile each against its intended desk result first.
+found 236 dead-lettered Customer situation runs in 24 hours. The staged intake
+claims a cursor when an actor is bound and dispatches by default. See the
+[skip settings](../../INDEX.md#staged-intake-parity). This package does not
+redrive those runs. Reconcile each against its intended desk result first.
 
 - [Runtime boundaries and proposed host methods](docs/specs/runtime.md)
 - [Offline tests](TESTING.md) and [replay coverage](docs/validation/replay.md)

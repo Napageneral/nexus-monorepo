@@ -4,6 +4,8 @@ import {
   isAutomatedSenderEmail,
   isWeb3FormsRelayAddress,
 } from "./contact-identifiers.js";
+import { MOONSLEEP_CUSTOMER_INPUTS_PROFILE } from "./moonsleep-customer-input-cursor.js";
+import { admitMoonSleepInput } from "./moonsleep-intake-admission.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import {
   isMoonSleepGmailDraft,
@@ -477,49 +479,34 @@ async function processIntakeEvent(
     });
   }
 
-  const situationJobId = asString(asObject(ctx.job.config).situation_job_id);
-  if (!situationJobId) {
-    throw nonRetryable("customer intake requires situation_job_id in job configuration");
-  }
-  const admissionKey = `moonsleep:customer-situation:${MOONSLEEP_CUSTOMER_INTAKE_POLICY_VERSION}:${logicalMessageId}`;
-  let invoked: { run?: { id?: unknown }; replayed?: unknown };
-  try {
-    invoked = await ctx.invoke<{ run?: { id?: unknown }; replayed?: unknown }>("jobs.invoke", {
-      job_id: situationJobId,
-      trigger_source: "moonsleep_logical_message_admitted",
-      input: {
-        logical_message_id: logicalMessageId,
-        communication_stream_id: communicationStreamId,
-        customer_entity_id: customerEntityId,
+  const admission = await admitMoonSleepInput(ctx, {
+    key: `moonsleep:customer-situation:${MOONSLEEP_CUSTOMER_INTAKE_POLICY_VERSION}:${logicalMessageId}`,
+    actor: agentEntityId,
+    profile: MOONSLEEP_CUSTOMER_LOOP_PROFILE,
+    inputs: MOONSLEEP_CUSTOMER_INPUTS_PROFILE,
+    trigger: "moonsleep_logical_message_admitted",
+    input: {
+      logical_message_id: logicalMessageId,
+      communication_stream_id: communicationStreamId,
+      customer_entity_id: customerEntityId,
+      counterparty_class: counterpartyClass,
+      loop_id: asString(loop.loop_id) || null,
+      // What the investigation's turn Observation replays: the same message evidence.
+      loop_evidence: {
+        record_id: sourceRecordId,
+        payload_sha256: payloadSha256,
+        platform,
+        direction: "inbound",
+        mailbox,
+        thread_id: threadId,
+        counterparty_email: externalParticipantEmail,
         counterparty_class: counterpartyClass,
-        loop_id: asString(loop.loop_id) || null,
-        // What the investigation's turn Observation replays: the same message evidence.
-        loop_evidence: {
-          record_id: sourceRecordId,
-          payload_sha256: payloadSha256,
-          platform,
-          direction: "inbound",
-          mailbox,
-          thread_id: threadId,
-          counterparty_email: externalParticipantEmail,
-          counterparty_class: counterpartyClass,
-          subject: (subject || "(no subject)").slice(0, 200),
-          occurred_at: occurredAt,
-        },
+        subject: (subject || "(no subject)").slice(0, 200),
+        occurred_at: occurredAt,
       },
-      max_attempts: 4,
-      idempotency_key: admissionKey,
-    });
-  } catch (error) {
-    if (!isIdempotencyPayloadMismatch(error)) {
-      throw error;
-    }
-    // Match the acceptance receipt even if the run is old or its input is unavailable.
-    const { runs } = await ctx.invoke<{ runs: { id: string }[] }>("jobs.runs.list", {
-      job_definition_id: situationJobId,
-      idempotency_key: admissionKey,
-      limit: 1,
-    });
+    },
+  });
+  if (!admission.admitted) {
     return {
       ok: true,
       source_record_id: sourceRecordId,
@@ -531,7 +518,7 @@ async function processIntakeEvent(
       admitted: false,
       skip_reason: "already_admitted",
       loop,
-      existing_situation_run_id: asString(runs[0]?.id) || null,
+      existing_situation_run_id: admission.situationRunId,
     };
   }
   return {
@@ -540,11 +527,12 @@ async function processIntakeEvent(
     projection_record_id: projectionRecordId,
     logical_message_id: logicalMessageId,
     communication_stream_id: communicationStreamId,
+    customer_entity_id: customerEntityId,
     counterparty_class: counterpartyClass,
     loop,
     admitted: true,
-    situation_job_run_id: asString(invoked.run?.id) || null,
-    situation_job_replayed: invoked.replayed === true,
+    situation_job_run_id: admission.situationRunId,
+    situation_job_replayed: admission.replayed,
   };
 }
 
