@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { moonSleepCommunicationProjectionIds } from "./communication-identity.js";
 import type { JobScriptContext } from "./runtime.js";
 import { finalAdmissionRefusal } from "./job-admission-refusal.test-fixture.js";
 import {
@@ -15,6 +16,40 @@ import { MOONSLEEP_SUPPLY_LOOP_PROFILE } from "./moonsleep-supply-loops-contract
 import { recordId, intakeContext, gmailRecord, alibabaRecord } from "./intake.test-fixture.js";
 
 describe("MoonSleep supply intake", () => {
+  it("keeps relay message keys stable but rejects a non-string Reply-To as an anchor", async () => {
+    const record = gmailRecord({
+      from: "contact@mail.moonsleep.co",
+      to: "tyler@moonsleep.co",
+      subject: "Delivery",
+      content: "",
+      headers: {
+        body_text: "  Name: Jim\nEmail: JJP@bordentextile.com\nTopic: Delivery\n\nCount",
+        "Reply-To": " Jim <jjp@bordentextile.com> ",
+        message_id: "  <relay@example.com>  ",
+      },
+    });
+    const ids = moonSleepCommunicationProjectionIds(record, record.id);
+    expect(ids).toMatchObject({
+      rfc_message_id: "<relay@example.com>",
+      external_participant_email: "jjp@bordentextile.com",
+      stream_basis: "exact_email_transport_anchor",
+    });
+    const unresolved = { ...record, payload: { headers: { reply_to: ["jjp@bordentextile.com"] } } };
+    expect(moonSleepCommunicationProjectionIds(unresolved, record.id)).toMatchObject({
+      logical_message_id: ids.logical_message_id,
+      conversation_id: ids.conversation_id,
+      external_participant_email: null,
+      stream_basis: "unresolved_message",
+    });
+    const { ctx, invoke } = intakeContext(record, "gmail");
+    await expect(executeMoonSleepSupplyIntake(ctx)).resolves.toMatchObject({
+      counterparty_contact: "jjp@bordentextile.com",
+      admitted: false,
+      skip_reason: "internal_mail",
+    });
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
   it("preserves job names and rejects missing input as a permanent error", async () => {
     expect(INTERNAL_MOONSLEEP_SUPPLY_INTAKE_JOB_NAME).toBe("moonsleep.supply_operations.intake_v1");
     expect(INTERNAL_MOONSLEEP_SUPPLY_SITUATION_JOB_NAME).toBe("moonsleep.supply_operations.build_situation_v1");

@@ -14,6 +14,7 @@ import {
   MOONSLEEP_LOOP_RUNTIME_METHODS,
   recordMoonSleepLoopEvent,
 } from "./moonsleep-customer-loops.js";
+import { asNumber, asObject, asString, errorMessage } from "./operations-values.js";
 
 /**
  * The conditional Shopify feed (Tyler, 2026-09-15: cancellations and paid checkout links or
@@ -38,22 +39,8 @@ const MAX_PENDING_ATTEMPTS = 20;
 const DEFAULT_SOFT_DEADLINE_MS = 150_000;
 const MAX_EVENTS_ON_OUTPUT = 200;
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 function asList(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map((entry) => asObject(entry)) : [];
-}
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-function asNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export type MoonSleepShopifyOrderEvent = {
