@@ -84,7 +84,7 @@ function fixture() {
   writeFileSync(
     canonicalManifestPath,
     readFileSync(
-      "packages/apps/moonsleep-partner-communications/app/contracts/partner-canonical-profiles.v1.json",
+      new URL("../contracts/partner-canonical-profiles.v1.json", import.meta.url),
     ),
     { mode: 0o400 },
   );

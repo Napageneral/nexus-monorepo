@@ -82,7 +82,7 @@ Do not claim an app is production-ready until all four are green.
 
 ## Current App Packages
 
-### MoonSleep job families
+### Staged MoonSleep job families
 
 All 27 workflows are inactive manifest entries. Lifecycle hooks register no work.
 The incumbent owners retain their jobs, triggers and approval desks. Use synthetic
@@ -90,10 +90,59 @@ fixtures only. Run each command from the linked package root with Node 24 and np
 
 | Package root under `packages/apps/` | Workflows | Offline test command | Current state | Additional cutover prerequisites |
 | --- | ---: | --- | --- | --- |
-| [moonsleep-claims/app](moonsleep-claims/app/) | 5 | `npm install --ignore-scripts --no-package-lock && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Keep relevance backfill inactive and investigator opt-in explicit](moonsleep-claims/app/docs/workplans/handoff.md) |
-| [moonsleep-mail/app](moonsleep-mail/app/) | 4 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Verify the mailbox registry and cursors, keep the classifier subscription off](moonsleep-mail/app/docs/workplans/ownership.md) |
-| [moonsleep-supply-operations/app](moonsleep-supply-operations/app/) | 6 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Verify six scoped host calls and worker grants](moonsleep-supply-operations/app/docs/workplans/handoff.md) |
-| [moonsleep-customer-operations/app](moonsleep-customer-operations/app/) | 12 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Verify bound sessions and workspace access](moonsleep-customer-operations/app/docs/workplans/handoff.md) |
+| [moonsleep-claims/app](moonsleep-claims/app/) | 5 | `npm install --ignore-scripts --no-package-lock && npm test` | inactive, replay only | [Keep relevance backfill inactive and investigator opt-in explicit](moonsleep-claims/app/docs/workplans/handoff.md) |
+| [moonsleep-mail/app](moonsleep-mail/app/) | 4 | `npm ci --ignore-scripts && npm test` | inactive, replay only | [Verify the mailbox registry and cursors, keep the classifier subscription off](moonsleep-mail/app/docs/workplans/ownership.md) |
+| [moonsleep-supply-operations/app](moonsleep-supply-operations/app/) | 6 | `npm ci --ignore-scripts && npm test` | inactive, replay only | [Verify six scoped host calls and worker grants](moonsleep-supply-operations/app/docs/workplans/handoff.md) |
+| [moonsleep-customer-operations/app](moonsleep-customer-operations/app/) | 12 | `npm ci --ignore-scripts && npm test` | inactive, replay only | [Verify bound sessions and workspace access](moonsleep-customer-operations/app/docs/workplans/handoff.md) |
+
+#### Core independence at [Nex 720391489c](https://github.com/Napageneral/nex/tree/720391489c01180d8dd9a27577dce4806b936dfc)
+
+The four packages above pair 27 names with 26 MoonSleep dispatch routes.
+Cohort timing and node counts share the Customer digest poll. Mail uses local
+modules only. The other internal paths identify incumbent handlers for replay.
+Only the MoonSleep host (`moonsleep-postgres-v1`) loads these handlers and the
+Customer and Supply operation catalogs. Registry 4.3.0 has eight Core entries
+and 33 MoonSleep additions. No package selects the host profile.
+
+- Both intakes use `job_profile_adapter_projection_r1`. Customer investigation and
+  Supply turn use `job_profile_agent_r1`. These four tenant bindings grant no work.
+- The apps use Customer `inspect` and `inbox.list` and Supply `inspect`. The seven
+  Customer `agents.sessions.bound.*` and `agents.sessions.workspace.*` methods and
+  [six Supply session and workspace calls](moonsleep-supply-operations/app/docs/specs/runtime.md)
+  remain proposed dependencies. **Ownership transfer is blocked** until those
+  host bindings and worker grants exist. The replay allowlists convey no authority.
+- Mail, Customer and Supply recognize form relays locally for MoonSleep replay.
+  None of the six apps registers aliases, requests the guarded Shopify merge,
+  or supplies a server-issued decision or authority Fact profile.
+
+Run the [offline contract suite](moonsleep-core-independence.test.mjs) with
+Node 24 from the umbrella root. Set `NEX_REPO` to an existing Nex Git repository.
+Export the pinned source into an empty scratch directory to leave the gitlink alone.
+
+```sh
+NEX_SOURCE_ROOT="$(mktemp -d)" || exit 1
+export NEX_SOURCE_ROOT
+git -C "$NEX_REPO" archive 720391489c01180d8dd9a27577dce4806b936dfc \
+  src/api src/capabilities src/runtime src/storage/job-execution-profiles.ts \
+  src/storage/job-execution-profile-bindings.ts | tar -xf - -C "$NEX_SOURCE_ROOT"
+node --test packages/apps/moonsleep-core-independence.test.mjs
+```
+
+The suite checks static declarations and literal calls, exercises relay helpers
+and runs the registry self-test. It does not prove live grants or installation.
+Claims, Mail and Customer keep their separate Nex `9c36fb02f7` replay baselines.
+
+#### Other MoonSleep packages outside the 27
+
+- [Commerce](moonsleep-commerce/app/TESTING.md) (`moonsleep-commerce`, 0.3.39)
+  has real lifecycle hooks. New installs define two inactive projectors, twelve
+  active Shopify source jobs with disabled schedules and an active paid-order
+  shadow job that reserves intents only. Upgrades can preserve live settings.
+- [Partner Desk](moonsleep-partner-communications/app/TESTING.md)
+  (`moonsleep-partner-desk`, 0.3.2) registers evidence profiles, one inactive
+  projector and two disabled subscriptions for Alibaba and Gmail. Its historical
+  shadow and calibration tests use retired SQLite APIs and require separate
+  fixtures. Neither package is a no-op install. These are source defaults only.
 
 #### Staged intake parity
 
@@ -109,7 +158,7 @@ Dispatch remains on by default. Only boolean `true` skips it. The Nex setting
 `skip_situation_dispatch` when set. Skipping requires a loop actor for new claims.
 No manifest sets either flag.
 
-#### Wave 3 cutover prerequisites
+#### Ownership transfer prerequisites
 
 - Verify Nex PostgreSQL steps 81–83 on the target database. Offline validation cannot confirm site state.
 - On the target worker, verify each app admits a key only once across retries and mailbox

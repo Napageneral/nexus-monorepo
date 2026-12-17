@@ -1,14 +1,10 @@
 # MoonSleep Commerce Testing
 
-Run the focused tests with the Nex workspace toolchain:
+Run the full offline suite from this package root with Node 24.
 
-```bash
-/Users/tyler/nexus/home/projects/nexus/nex/node_modules/.bin/vitest run \
-  jobs/shopify-paid-order-effects.test.ts \
-  jobs/shopify-customer-identity.test.ts \
-  jobs/shopify-order-commerce.test.ts \
-  hooks/runtime-work.test.ts \
-  methods/index.test.ts
+```sh
+npm install --ignore-scripts --no-package-lock
+npx --no-install vitest run
 ```
 
 Validate the package:
