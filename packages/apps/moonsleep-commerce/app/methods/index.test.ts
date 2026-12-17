@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import shopifyCustomerIdentityJob from "../jobs/shopify-customer-identity.js";
+import shopifyOrderCommerceJob from "../jobs/shopify-order-commerce.js";
 import { SHOPIFY_SOURCE_SCHEDULES } from "../jobs/shopify-source-schedules.js";
 import {
   buildShopifySourceIdentityObservations,
@@ -1186,5 +1188,60 @@ describe("Shopify customer cohort projector", () => {
       ).rejects.toThrow();
     }
     expect(ctx.observe).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  {
+    name: "customer identity",
+    run: shopifyCustomerIdentityJob,
+    success: { completed: 1 },
+    missing: "Shopify customer identity batch did not load every immutable Record",
+  },
+  {
+    name: "order commerce",
+    run: shopifyOrderCommerceJob,
+    success: { ignored: 1 },
+    missing: "Shopify commerce batch did not load every immutable Record",
+  },
+  {
+    name: "customer cohort",
+    run: projectShopifyCustomerCohort,
+    success: { records_projected: 1 },
+    missing: "Shopify customer cohort did not load immutable Record record-1",
+  },
+])("$name records.get_many envelopes", ({ run, success, missing }) => {
+  const records = [customerRecord("record-1", "gid://shopify/Customer/1")];
+
+  function project(reply: unknown) {
+    const ctx = context({ "record-1": records[0]! });
+    return run({
+      params: ctx.params,
+      input: { events: [{ properties: { record_id: " record-1 " } }] },
+      nex: { ...ctx.nex, records: { get_many: async () => reply } },
+    } as never);
+  }
+
+  it("prefers a populated payload over top-level records", async () => {
+    await expect(project({ records: [], payload: { records } })).resolves.toMatchObject(success);
+  });
+
+  it.for([{}, null, ["ignored"], "  "])("keeps top-level records for payload %j", async (payload) => {
+    await expect(project({ records, payload })).resolves.toMatchObject(success);
+  });
+
+  it.for([null, [], "  "])("treats a malformed reply %j as missing records", async (reply) => {
+    await expect(project(reply)).rejects.toThrow(new Error(missing));
+  });
+
+  it.each([
+    [{ message: "  access denied  " }, "access denied"],
+    [{ message: "  " }, "Nex operation failed"],
+    [{ message: 42 }, "Nex operation failed"],
+    [null, "Nex operation failed"],
+  ] as const)("rejects ok false before reading records for error %j", async (error, message) => {
+    await expect(project({ ok: false, error, payload: { records } })).rejects.toThrow(
+      new Error(message),
+    );
   });
 });

@@ -3,7 +3,7 @@ import type {
   NexAppMethodContext,
   NexAppMethodHandler,
 } from "../../../../../nex/src/runtime/domains/apps/context.js";
-import { listEveryPage } from "../jobs/nex-runtime-lists.js";
+import { asRecord, asString, listEveryPage, unwrapPayload } from "../jobs/nex-runtime-lists.js";
 import {
   buildShopifyCustomerObservation,
   projectShopifyCustomerIdentities,
@@ -77,14 +77,6 @@ type ShopifySourceIdentityObservation = {
   entity_type: "store" | "integration";
   tags: string[];
 };
-function asRecord(value: unknown): RuntimeRow {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as RuntimeRow) : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function requireExactObservationString(row: RuntimeRow, field: string, maximum = 512): string {
   const value = asString(row[field]);
   if (!value || row[field] !== value || Buffer.byteLength(value, "utf8") > maximum) {
@@ -165,16 +157,6 @@ function requireShopifyObservation(value: unknown, family: string): RuntimeRow |
     immutable_facts_sha256: digests.immutable_facts_sha256,
     immutable_facts: immutableFacts,
   };
-}
-
-function unwrapPayload(value: unknown): RuntimeRow {
-  const row = asRecord(value);
-  if (row.ok === false) {
-    const error = asRecord(row.error);
-    throw new Error(asString(error.message) || "Nex operation failed");
-  }
-  const payload = asRecord(row.payload);
-  return Object.keys(payload).length > 0 ? payload : row;
 }
 
 function listJobs(ctx: NexAppMethodContext): Promise<RuntimeRow[]> {
