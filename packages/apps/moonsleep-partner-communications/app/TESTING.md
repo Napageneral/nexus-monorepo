@@ -1,19 +1,39 @@
 # Testing
 
-Run the focused contract suite:
+From this package root with Node 24, run the methods, hooks and UI checks
+without a Nex checkout.
 
-```bash
+```sh
+npm ci --ignore-scripts
+npx --no-install vitest run methods/*.test.ts hooks/*.test.ts ui/src/*.test.ts
+```
+
+### Historical shadow and migration proofs
+
+Use a disposable umbrella tree with this package at its normal path. At the
+umbrella root, extract `src`, `roles` and `package.json` from Nex
+`cabe3d83ed00e4390f2dae654b48f3d70448077e` into an empty `nex/` directory.
+This is the gitlink from the calibration change. Install the fixture dependencies
+at the disposable root, then run the package commands.
+
+```sh
+npm install --ignore-scripts --no-package-lock --no-save ajv@8 ajv-formats@3 pg zod@4 json5 yaml @sinclair/typebox@0.34.48 croner
+cd packages/apps/moonsleep-partner-communications/app
+npm ci --ignore-scripts
 npm test
+npm run test:semantic-calibration
+npm run test:canonical-prep
 ```
 
-Run the dependency-free canonical preparation cleanroom:
-
-```bash
-./scripts/test-canonical-prep-cleanroom.sh
-```
+The Node tests include a historical schema assertion. Vitest runs the bounded
+shadow specs, methods, hooks and UI. Nex `720391489c` has no SQLite migration
+initializer, memory migration helpers, ledger `DatabaseSync` type or semantic
+calibration modules. Its memory operations use PostgreSQL stores. These
+historical tests cannot establish compatibility of the old shadow scripts with
+that runtime. Do not use them to authorize a release.
 
 The canonical preparation cleanroom copies only the Partner package contracts,
-fixtures, scripts, and TypeScript source into a private temporary directory.
+fixtures, scripts, TypeScript source and the historical schema helper into a private temporary directory.
 It runs the complete Node contract suite, prepares the sanitized Surewal
 cross-channel migration plan twice, requires byte-identical plans and receipts,
 and verifies that provider write, identity merge, external-domain write, and

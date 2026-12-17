@@ -35,11 +35,8 @@ The coverage inbox and proposal ledger add a separate pre-review layer:
 - model or deterministic output never enters the operational queue until an
   authenticated operator commits a separate reviewed revision.
 
-Run the focused proof with:
-
-```bash
-npm test
-```
+See [Testing](TESTING.md) for the current package checks and the historical
+Nex fixture required for SQLite shadow and calibration proofs.
 
 The canonical product and delivery plan is
 [`docs/workplans/moonsleep-partner-desk.html`](../../../../docs/workplans/moonsleep-partner-desk.html).

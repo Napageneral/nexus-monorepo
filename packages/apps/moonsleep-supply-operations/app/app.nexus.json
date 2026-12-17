@@ -34,6 +34,7 @@
   "definitions": {
     "moonsleep.supply_operations.intake_v1": {
       "script": "./jobs/intake.ts",
+      "execution_profile_revision_id": "job_profile_adapter_projection_r1",
       "status": "inactive",
       "runtime_method_allowlist": [
         "contacts.observe",
@@ -68,6 +69,7 @@
     },
     "moonsleep.supply_operations.turn_v1": {
       "script": "./jobs/turn.ts",
+      "execution_profile_revision_id": "job_profile_agent_r1",
       "status": "inactive",
       "runtime_method_allowlist": [
         "agents.sessions.history",
