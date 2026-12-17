@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
 
+export { asObject, asString } from "./operations-values.js";
+
+export function nonRetryable(message: string): Error & { retryable: false } {
+  const error = new Error(message) as Error & { retryable: false };
+  error.retryable = false;
+  return error;
+}
+
 export function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }

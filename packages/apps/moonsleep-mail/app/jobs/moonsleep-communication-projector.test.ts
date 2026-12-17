@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { asObject, asString, nonRetryable } from "./mail-evidence.js";
 import type { MailWorker } from "./runtime.js";
 import executeMoonSleepCommunicationProjector, {
   moonSleepCommunicationProjectionIds,
@@ -98,6 +99,18 @@ function sourceRecord(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 describe("MoonSleep communication projector", () => {
+  it("keeps object identity, trims only strings and marks invalid input as permanent", () => {
+    const record = { id: "  mail-1  " };
+    expect(asObject(record)).toBe(record);
+    expect(asString(record.id)).toBe("mail-1");
+    for (const value of [null, ["mail-1"], 42]) {
+      expect(asObject(value)).toEqual({});
+      expect(asString(value)).toBe("");
+    }
+    expect(asString(record)).toBe("");
+    expect(nonRetryable("bad input")).toMatchObject({ message: "bad input", retryable: false });
+  });
+
   it("deduplicates mailbox copies by RFC Message-ID and groups exact transport contacts", async () => {
     const first = context({ [classifierId]: classifierRecord(), [sourceId]: sourceRecord() });
     const secondSourceId = "gmail:message-observation:provider-2:observation-2";
@@ -123,7 +136,7 @@ describe("MoonSleep communication projector", () => {
     second.input = {
       event: {
         type: "record.ingested",
-        properties: { platform: "nex-derived", record_id: secondClassifierId },
+        properties: { platform: "nex-derived", record_id: `  ${secondClassifierId}  ` },
       },
     };
     const assertions: Array<Record<string, unknown>> = [];
@@ -139,6 +152,12 @@ describe("MoonSleep communication projector", () => {
     await executeMoonSleepCommunicationProjector(second);
     const left = assertions[0]?.projection as Record<string, unknown>;
     const right = assertions[1]?.projection as Record<string, unknown>;
+    expect(left.logical_message_id).toBe(
+      "logical_email_b4a06aa4c6b258ebf8d3e9ff8acea86da909ed4416970fefba0811cd8dfaa777",
+    );
+    expect(left.conversation_id).toBe(
+      "email_conversation_3b541005146620924aa75686a695ef46cb37558b3e83e1fd10ec2a7a70f6d0f6",
+    );
     expect(right.logical_message_id).toBe(left.logical_message_id);
     expect(right.conversation_id).toBe(left.conversation_id);
     expect(right.communication_stream_id).toBe(left.communication_stream_id);
@@ -675,6 +694,7 @@ describe("MoonSleep communication projector", () => {
     });
     ctx.input = { ...ctx.input, correction_record_ids: ["correction-wrong"] };
     await expect(executeMoonSleepCommunicationProjector(ctx)).rejects.toMatchObject({
+      message: "invalid MoonSleep tag correction record: correction-wrong",
       retryable: false,
     });
   });

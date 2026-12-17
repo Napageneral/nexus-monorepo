@@ -331,7 +331,10 @@ describe("MoonSleep no-effect customer investigation", () => {
         }),
         {},
       ),
-    ).rejects.toThrow("reference evidence, not inline");
+    ).rejects.toMatchObject({
+      message: "customer investigation Situation must reference evidence, not inline Records or history",
+      retryable: false,
+    });
   });
 
   it("refuses to seal a Situation before customer resolution or trigger coverage", () => {

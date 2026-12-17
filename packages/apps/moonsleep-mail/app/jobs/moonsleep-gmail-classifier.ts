@@ -1,5 +1,5 @@
 import { mailHandler, isIdempotencyPayloadMismatch, type JobScriptContext } from "./runtime.js";
-import { canonicalJson, sha256 } from "./mail-evidence.js";
+import { asObject, canonicalJson, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   MOONSLEEP_COMMUNICATION_PROJECTOR_PRODUCER_VERSION,
   MOONSLEEP_COMMUNICATION_PROJECTOR_TRIGGER,
@@ -90,20 +90,8 @@ type ClassifierSkippedResult = {
   tags: [];
 };
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 function asTrimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
 }
 
 async function enqueueCommunicationProjection(

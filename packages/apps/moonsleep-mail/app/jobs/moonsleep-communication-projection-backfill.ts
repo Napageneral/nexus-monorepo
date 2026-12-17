@@ -1,5 +1,5 @@
 import { mailHandler, isIdempotencyPayloadMismatch, type JobScriptContext } from "./runtime.js";
-import { sha256 } from "./mail-evidence.js";
+import { asObject, asString, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_JOB_NAME,
   MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_MAX_ENQUEUE_BUDGET,
@@ -47,28 +47,12 @@ type ProjectionBackfillInput = {
   continueAutomatically: boolean;
 };
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function asInteger(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
 }
 
 function asBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
 }
 
 function boundedInteger(params: {

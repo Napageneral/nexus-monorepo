@@ -6,6 +6,7 @@ import {
 } from "./contact-identifiers.js";
 import { MOONSLEEP_CUSTOMER_INPUTS_PROFILE } from "./moonsleep-customer-input-cursor.js";
 import { admitMoonSleepInput } from "./moonsleep-intake-admission.js";
+import { nonRetryable } from "./mail-evidence.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import {
   isMoonSleepGmailDraft,
@@ -82,12 +83,6 @@ type CommunicationStreamMessage = {
   external_participant_email?: unknown;
   effective_tags?: unknown;
 };
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
-}
 
 function emailAddress(value: unknown): string | null {
   const text = asString(value).toLowerCase();

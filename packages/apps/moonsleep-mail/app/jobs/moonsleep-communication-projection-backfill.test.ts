@@ -146,6 +146,7 @@ describe("MoonSleep communication projection backfill", () => {
     });
     ctx.input = {
       ...ctx.input,
+      run_token: "  projection-backfill-test  ",
       page_size: 2,
       remaining_enqueue_budget: 10,
       max_outstanding: 1,
@@ -169,6 +170,8 @@ describe("MoonSleep communication projection backfill", () => {
         ([method, request]) => method === "jobs.invoke" && request.job_id === "job-backfill",
       );
     expect(continuationCall?.[1]).toMatchObject({
+      idempotency_key:
+        "moonsleep:communication-projection-backfill:2026-07-23.8:588246e7849e7f49e275dbb6c7405d4b1f62c16c8a4142155c99bc0a05607c71:1",
       input: {
         scan_before_timestamp: 3_000,
         scan_before_received_at: 3_100,
@@ -179,8 +182,9 @@ describe("MoonSleep communication projection backfill", () => {
 
   it("rejects an unbounded or missing operator token without running", async () => {
     const ctx = context({});
-    ctx.input = { run_token: "" };
+    ctx.input = { run_token: "   " };
     await expect(executeMoonSleepCommunicationProjectionBackfill(ctx)).rejects.toMatchObject({
+      message: "run_token must be a stable 1-128 character operator token",
       retryable: false,
     });
     expect(ctx.invoke).not.toHaveBeenCalled();

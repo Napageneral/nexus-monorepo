@@ -4,7 +4,7 @@ import {
   contactFormRelay,
   isAutomatedSenderEmail,
 } from "./contact-identifiers.js";
-import { sha256 } from "./mail-evidence.js";
+import { asObject, asString, nonRetryable, sha256 } from "./mail-evidence.js";
 import { isMoonSleepInternalEmail } from "./moonsleep-customer-loops-contract.js";
 export type MoonSleepCommunicationRuntimeRecord = {
   id?: unknown;
@@ -31,22 +31,6 @@ type CommunicationObservationResult = {
   became_current?: unknown;
   observation_id?: unknown;
 };
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
-}
 
 function normalizeEmail(value: string): string | null {
   const candidate = value.trim().toLowerCase();

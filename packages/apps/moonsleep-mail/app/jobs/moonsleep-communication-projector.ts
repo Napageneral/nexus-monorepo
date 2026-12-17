@@ -5,7 +5,7 @@ import {
   isAutomatedSenderEmail,
   isWeb3FormsRelayAddress,
 } from "./mail-addresses.js";
-import { sha256 } from "./mail-evidence.js";
+import { asObject, asString, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   MOONSLEEP_COMMUNICATION_PROJECTOR_JOB_NAME,
   MOONSLEEP_COMMUNICATION_CORRECTION_PLATFORM,
@@ -66,16 +66,6 @@ type TagCorrection = {
   observedAt: string;
 };
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 export function moonSleepCommunicationProjectionAssertionIdentity(params: {
   sourceRecordId: string;
   classifierRecordId: string;
@@ -91,12 +81,6 @@ export function moonSleepCommunicationProjectionAssertionIdentity(params: {
       correctionDigest,
     ].join("\n"),
   );
-}
-
-function nonRetryable(message: string): Error & { retryable: false } {
-  const error = new Error(message) as Error & { retryable: false };
-  error.retryable = false;
-  return error;
 }
 
 function normalizeEmail(value: string): string | null {
