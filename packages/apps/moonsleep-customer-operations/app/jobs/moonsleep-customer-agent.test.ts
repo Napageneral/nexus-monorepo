@@ -1,18 +1,19 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { sessions } from "./runtime.js";
+import { buildMoonSleepCustomerInvestigationInput } from "./moonsleep-customer-investigation.js";
 import execute from "./index.js";
 import { mockInvoke } from "./test-runtime.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { BoundResume, JobScriptContext, Row } from "./runtime.js";
-import {
-  ensureMoonSleepCustomerAgentDaySession,
-  executeMoonSleepCustomerAgentTurn,
-  MOONSLEEP_AGENT_POLICY_FILES,
-  moonSleepAgentPolicyRead,
-} from "./moonsleep-customer-agent.js";
+import { MOONSLEEP_AGENT_POLICY_FILES, moonSleepAgentPolicyRead } from "./moonsleep-customer-agent.js";
 
 const CONFIG = {
   agent_entity_id: "entity-agent",
   workspace_id: "workspace-claude",
-  workspace_dir: "/var/lib/nex/state/workspaces/moonsleep-customer-operations-claude",
   role_config_id: "role-claude",
   model_config_id: "model-opus",
   draft_job_id: "jobdef-draft",
@@ -23,137 +24,23 @@ function context(input: Record<string, unknown>, invoke = vi.fn()): JobScriptCon
     job: { id: "job-turn", name: "turn", description: null, config: CONFIG },
     run: { id: "jobrun-turn-1", trigger_source: "manual", created_at: new Date(0).toISOString() },
     input,
+    abortSignal: new AbortController().signal,
     now: new Date("2026-09-23T20:30:00Z"),
     invoke,
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as unknown as JobScriptContext;
 }
 
+const resumed: BoundResume = { cli_resume_id: "cli-123", compactions: 3 };
 const emptyResume: BoundResume = { cli_resume_id: null, compactions: 0 };
 
-function fakeStore(existing: Array<Row & { id: string }> = []) {
-  const upserts: Array<Record<string, unknown>> = [];
-  return {
-    upserts,
-    store: {
-      listAgentSessions: vi.fn(async () => existing),
-      upsertAgentSession: vi.fn(async (row: Record<string, unknown>) => {
-        upserts.push(row);
-      }),
-      getBoundResume: vi.fn(async () => emptyResume),
-    },
-  };
-}
-
 describe("MoonSleep dedicated Customer Operations agent", () => {
-  it("creates today's session bound to the role, model and workspace, and rebinds a drifted one", async () => {
-    const fresh = fakeStore();
-    const id = await ensureMoonSleepCustomerAgentDaySession({
-      store: fresh.store,
-      agentEntityId: "entity-agent",
-      workspaceId: "workspace-claude",
-      roleConfigId: "role-claude",
-      modelConfigId: "model-opus",
-      now: new Date("2026-09-23T20:00:00Z"),
-    });
-    expect(id).toBe("session:moonsleep-customer-operations:claude:2026-09-23");
-    expect(fresh.upserts[0]).toMatchObject({
-      id,
-      workspace_id: "workspace-claude",
-      role_config_id: "role-claude",
-      model_config_id: "model-opus",
-      status: "active",
-    });
-    const drifted = fakeStore([
-      { id, status: "active", role_config_id: "role-old", model_config_id: "model-opus" },
-    ]);
-    await ensureMoonSleepCustomerAgentDaySession({
-      store: drifted.store,
-      agentEntityId: "entity-agent",
-      workspaceId: "workspace-claude",
-      roleConfigId: "role-claude",
-      modelConfigId: "model-opus",
-      now: new Date("2026-09-23T21:00:00Z"),
-    });
-    expect(drifted.upserts[0]).toMatchObject({ id, role_config_id: "role-claude" });
-  });
-
-  it("stops before the turn when the policy has no current commit (the retired copy)", async () => {
-    const { store } = fakeStore();
-
-    const invoke = mockInvoke(async (method: string) =>
-      method.endsWith(".prepare")
-        ? { policy: { commit: null, error: "retired on 2026-11-30" } }
-        : { ready: true },
+  it("refuses a host acknowledgement for another session", async () => {
+    const invoke = mockInvoke(async () => ({ session_id: "foreign" }));
+    await expect(sessions(invoke).upsertAgentSession({ ...binding, id: day })).rejects.toThrow(
+      "session binding not confirmed",
     );
-    const runTurn = vi.fn();
-    await expect(
-      executeMoonSleepCustomerAgentTurn(
-        context({ mode: "message", message: "Anything new?" }, invoke),
-        {
-          store,
-          runTurn: runTurn as never,
-        },
-      ),
-    ).rejects.toThrow(/no current policy.*retired on 2026-11-30/);
-    expect(runTurn).not.toHaveBeenCalled();
   });
-
-  const binding = {
-    session_id: "session:moonsleep-customer-operations:claude:2026-09-23",
-    workspace_id: CONFIG.workspace_id,
-    entity_id: CONFIG.agent_entity_id,
-    role_config_id: CONFIG.role_config_id,
-    model_config_id: CONFIG.model_config_id,
-  };
-  const resumed: BoundResume = { cli_resume_id: "cli-123", compactions: 3 };
-
-  function boundTurn(response: unknown, stored = binding) {
-    const readResume = vi.fn(() => response);
-    const invoke = mockInvoke(async (method, params) => {
-      switch (method) {
-        case "agents.sessions.workspace.check":
-          return { ready: true };
-        case "agents.sessions.bound.list":
-          return { sessions: [] };
-        case "agents.sessions.bound.ensure":
-          return { session_id: params.session_id };
-        case "agents.sessions.workspace.prepare":
-          return { policy: { commit: "current" }, compactions: 1, lastRead: { compactions: 1 } };
-        case "agents.sessions.bound.get":
-          // Only the host sees the stored binding. Recheck it at the moment of disclosure.
-          if (
-            params.session_id !== stored.session_id ||
-            stored.session_id !== binding.session_id ||
-            stored.workspace_id !== binding.workspace_id ||
-            stored.entity_id !== binding.entity_id ||
-            stored.role_config_id !== binding.role_config_id ||
-            stored.model_config_id !== binding.model_config_id
-          ) throw new Error("foreign session binding");
-          return readResume();
-        case "agents.sessions.workspace.read_marker":
-          return {};
-        case "agents.sessions.workspace.outbox":
-          return { text: "" };
-        default:
-          throw new Error("unexpected " + method);
-      }
-    });
-    const runTurn = vi.fn().mockResolvedValue({ sessionId: binding.session_id, reply: {} });
-    const ctx = context({ mode: "message", message: "Anything new?" }, invoke);
-    const run = () => executeMoonSleepCustomerAgentTurn(ctx, { runTurn });
-    return { run, invoke, runTurn, readResume };
-  }
-
-  it.each(["workspace_id", "role_config_id", "model_config_id", "entity_id", "session_id"])(
-    "refuses a foreign %s before reading resume state",
-    async (field) => {
-      const host = boundTurn(resumed, { ...binding, [field]: "foreign" });
-      await expect(host.run()).rejects.toThrow("foreign session binding");
-      expect(host.readResume).not.toHaveBeenCalled();
-      expect(host.runTurn).not.toHaveBeenCalled();
-    },
-  );
 
   it.each([
     null,
@@ -172,40 +59,11 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
     { ...resumed, routing_key: '{"compactionCount":4}' },
     { ...emptyResume, cliSessionIds: { "claude-cli": "foreign" } },
   ])("rejects malformed or overbroad resume state %j", async (response) => {
-    const host = boundTurn(response);
-    await expect(host.run()).rejects.toThrow("invalid bound session resume state");
-    expect(host.runTurn).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [resumed, true, 3, "compacted"],
-    [emptyResume, false, 1, "start of today's conversation"],
-  ] as const)("uses only authorized resume state %j", async (resume, continues, count, reason) => {
-    const host = boundTurn(resume);
-    const result = await host.run();
-    expect(result).toMatchObject({ continues_conversation: continues });
-    expect(JSON.stringify(result)).not.toContain("cli-123");
-    expect(host.invoke).toHaveBeenCalledWith("agents.sessions.bound.get", {
-      session_id: binding.session_id,
-    });
-    expect(host.readResume).toHaveBeenCalledTimes(1);
-    expect(host.invoke).toHaveBeenCalledWith(
-      "agents.sessions.workspace.read_marker",
-      expect.objectContaining({ compactions: count }),
+    const invoke = mockInvoke(async () => response);
+    await expect(sessions(invoke).getBoundResume("session")).rejects.toThrow(
+      "invalid bound session resume state",
     );
-    expect(host.runTurn).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ sessionId: binding.session_id, prompt: expect.stringContaining(reason) }),
-    );
-    expect(host.invoke.mock.calls.map(([method]) => method)).toEqual([
-      "agents.sessions.workspace.check",
-      "agents.sessions.bound.list",
-      "agents.sessions.bound.ensure",
-      "agents.sessions.workspace.prepare",
-      "agents.sessions.bound.get",
-      "agents.sessions.workspace.read_marker",
-      "agents.sessions.workspace.outbox",
-    ]);
+    expect(invoke).toHaveBeenCalledWith("agents.sessions.bound.get", { session_id: "session" });
   });
 
   it("reads the policy into the conversation at the start of the day, after a compaction and when files change, and not otherwise", () => {
@@ -452,4 +310,743 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
       roundup_ms: threePm,
     });
   });
+});
+
+// Opt in with NEX_SOURCE=/path/to/nex (Git objects and locked dev dependencies).
+// Never execute the working tree. A missing pin or broken loader in a paired run is fatal.
+const revision = "1484794c74af3d823d6eb831efa312eed5b50e1f";
+const source = process.env.NEX_SOURCE;
+const turn = "moonsleep.customer_operations.agent_turn_v1";
+const review = "moonsleep.customer_operations.daily_review_v1";
+const investigation = "moonsleep.customer_operations.investigate_no_effect_v1";
+const day = "session:moonsleep-customer-operations:claude:2026-09-23";
+const main = "session:moonsleep-customer-operations:main";
+const binding = {
+  workspace_id: CONFIG.workspace_id,
+  entity_id: CONFIG.agent_entity_id,
+  role_config_id: CONFIG.role_config_id,
+  model_config_id: CONFIG.model_config_id,
+};
+const reader = { workspace_id: binding.workspace_id, entity_id: binding.entity_id, limit: 1000 };
+const record = "record_" + "a".repeat(64);
+const message = "logical_email_" + "b".repeat(64);
+const sessionMethods = [
+  "workspace.check",
+  "bound.list",
+  "bound.ensure",
+  "workspace.prepare",
+  "bound.get",
+  "workspace.read_marker",
+  "workspace.outbox",
+].map((id) => "agents.sessions." + id);
+
+type SessionJob = typeof turn | typeof review | typeof investigation;
+type Incumbent = (ctx: JobScriptContext, deps: Row) => Promise<Row>;
+type Handler = (options: Row) => Promise<void>;
+
+if (!source) console.warn("Customer paired rehearsal UNPROVED: set NEX_SOURCE to run against " + revision);
+describe.skipIf(!source)("paired Customer session owner at " + revision, () => {
+  let root: string;
+  let handlers: Record<string, Handler>;
+  let operators: Record<string, Handler>;
+  let operations: Record<string, Row>;
+  let authority: (worker: Row) => string;
+  let incumbent: Record<string, Incumbent>;
+  let retiredPolicy: (query: Row) => Row;
+  let unregister: (() => Promise<void>) | undefined;
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "customer-replay-"));
+    vi.stubEnv("NEXUS_STATE_DIR", join(root, "state"));
+    vi.stubEnv("NEXUS_CLI_AGENT_HOME", join(root, "state", "cli"));
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", source!, ...args], {
+        maxBuffer: 256 * 1024 * 1024,
+      });
+    const src = join(root, "src");
+    mkdirSync(src);
+    execFileSync("tar", ["xf", "-", "-C", src], { input: git("archive", revision + ":src") });
+    const pkg = join(root, "package.json");
+    writeFileSync(pkg, git("show", revision + ":package.json"));
+    symlinkSync(resolve(source!, "node_modules"), join(root, "node_modules"), "dir");
+    const loader = createRequire(pkg)("tsx/esm/api").register({ namespace: root });
+    unregister = loader.unregister;
+    const load = (file: string) => loader.import("./src/" + file + ".ts", pkg);
+    const server = await load("api/server-methods/moonsleep-customer-operations");
+    handlers = server.moonSleepCustomerSessionHandlers;
+    operators = server.moonSleepCustomerOperationsHandlers;
+    const capabilities = await load("capabilities/moonsleep-customer-operations");
+    operations = capabilities.MOONSLEEP_CUSTOMER_OPERATIONS_RUNTIME_OPERATION_TAXONOMY;
+    retiredPolicy = server.inspectPolicy;
+    authority = (await load("api/worker-runtime-bridge")).workerAuthorityScope;
+    const job = (name: string) => load("api/internal-jobs/moonsleep-customer-" + name);
+    incumbent = {
+      [turn]: (await job("agent")).executeMoonSleepCustomerAgentTurn,
+      [review]: (await job("daily-review")).executeMoonSleepCustomerDailyReview,
+      [investigation]: (await job("investigation")).executeMoonSleepCustomerInvestigation,
+      "moonsleep.customer_operations.intake_v1": (await job("intake")).executeMoonSleepCustomerIntake,
+    };
+    expect(Object.keys(handlers).sort()).toEqual(sessionMethods.toSorted());
+  }, 60_000);
+
+  afterAll(async () => {
+    try {
+      await unregister?.();
+    } finally {
+      vi.unstubAllEnvs();
+      if (root) rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the worker descriptors separate from all four operator handlers", () => {
+    const ids = ["approve", "brief.publish", "inbox.list", "inspect"].map(
+      (id) => "moonsleep.customer_operations." + id,
+    );
+    expect(Object.keys(operators).sort()).toEqual(ids);
+    expect(Object.keys(operations).sort()).toEqual([...ids, ...sessionMethods].sort());
+    for (const method of sessionMethods) expect(operations[method].agent_visible).toBe(false);
+  });
+
+  function host(name: SessionJob, resume?: BoundResume) {
+    const ctx = context({ mode: "message", message: "Anything new?" });
+    ctx.job.id = "job-" + name;
+    ctx.run.id = "run-" + name;
+    const dir = join(root, "state", "workspace");
+    rmSync(join(root, "state"), { recursive: true, force: true });
+    for (const folder of ["casebook", "cases", "outbox", "memory"]) {
+      mkdirSync(join(dir, folder), { recursive: true });
+    }
+    writeFileSync(join(dir, "queue.md"), "");
+    const outbox = JSON.stringify([{ logical_message_id: message, draft: "Draft only." }]);
+    writeFileSync(join(dir, "outbox", ctx.run.id + ".json"), outbox);
+    ctx.job = { ...ctx.job, name, config: { ...CONFIG, workspace_dir: dir } };
+    const worker = {
+      run_id: ctx.run.id,
+      job_run_id: ctx.run.id,
+      attempt_id: "attempt",
+      queue_entry_id: "entry",
+      fencing_token: 1,
+      worker_label: "customer",
+      lane_id: "lane",
+      worker_generation: "owner",
+    };
+    const auth = {
+      ok: true,
+      entity_id: "svc:nex-worker/customer",
+      scopes: [authority(worker), ...sessionMethods.map((method) => "method:" + method)],
+    };
+    const job = {
+      id: ctx.job.id,
+      name,
+      default_revision_id: "revision",
+      workspace_id: CONFIG.workspace_id,
+      execution_profile_revision_id: "job_profile_agent_r1",
+      script_path: "/app/jobs/index.ts",
+      config_json: JSON.stringify(ctx.job.config),
+    };
+    const run = {
+      id: ctx.run.id,
+      job_definition_id: job.id,
+      job_revision_id: "revision",
+      started_at: ctx.now.toISOString(),
+    };
+    // Force ensure on a drifted conversation and preserve its private routing state.
+    let row: Row | null =
+      name === turn && resume
+        ? {
+            ...binding,
+            id: day,
+            role_config_id: "old",
+            origin: "moonsleep_customer_operations",
+            status: "active",
+            routing_key: JSON.stringify({
+              claudeCliSessionId: resume.cli_resume_id,
+              compactionCount: resume.compactions,
+            }),
+          }
+        : null;
+    const writes: Row[] = [];
+    function save(change: Row) {
+      row = { ...row, ...change };
+      writes.push(row);
+      return row;
+    }
+    const store = {
+      hasCurrentJobAttemptAuthority: vi.fn(async () => true),
+      getJobRun: async () => run,
+      getJobDefinitionForRun: async () => job,
+      getJobDefinition: async () => job,
+      getRoleConfig: async () => ({ id: binding.role_config_id }),
+      getModelConfig: async () => ({ id: binding.model_config_id }),
+      getAgentSession: async () => row,
+      listAgentSessions: async () => (row ? [row] : []),
+      listAgentSessionMessages: async () => [],
+      createAgentSession: save,
+      patchAgentSession: save,
+      upsertAgentSession: save,
+    };
+    const pool = {
+      query: async ({ text, values }: { text: string; values: string[] }) => {
+        if (text !== 'SELECT * FROM "owner"."workspaces" WHERE id=$1' || values[0] !== CONFIG.workspace_id)
+          throw new Error("only the registered workspace can be read");
+        return { rows: [{ id: CONFIG.workspace_id, path: dir }] };
+      },
+    };
+    const api = {
+      getAppRegistry: () => ({ get: () => ({ state: "active", packageDir: "/app" }) }),
+      getNexRuntime: () => ({
+        nex: {
+          getPostgresOperationalStore: () => store,
+          requirePostgres: () => ({ pool, schema: "owner" }),
+        },
+      }),
+    };
+    const calls: Array<{ method: string; params: Row; ok: boolean; result: Row; error?: Row }> = [];
+    async function call(method: string, params: Row) {
+      const respond = vi.fn();
+      await handlers[method]({
+        req: { type: "req", id: "replay", method },
+        params,
+        client: { auth, worker },
+        context: api,
+        respond,
+      });
+      expect(respond).toHaveBeenCalledTimes(1);
+      const [ok, result, error] = respond.mock.calls[0];
+      calls.push(structuredClone({ method, params, ok, result, error }));
+      if (!ok) throw new Error(error.message);
+      return result;
+    }
+    return { ctx, store, run, row, writes, call, calls, outbox };
+  }
+
+  it.each([
+    "workspace_id",
+    "role_config_id",
+    "model_config_id",
+    "entity_id",
+    "id",
+    "origin",
+    "parent_session_id",
+  ])("denies a foreign stored %s without disclosing resume state", async (field) => {
+    const h = host(turn, resumed);
+    Object.assign(h.row!, binding, { [field]: "foreign" });
+    await expect(h.call("agents.sessions.bound.get", { session_id: day })).rejects.toThrow(/unavailable/);
+    expect(h.calls[0].result).toBeUndefined();
+    expect(JSON.stringify(h.calls)).not.toContain("cli-123");
+    expect(h.writes).toEqual([]);
+  });
+
+  it.each(["workspace_id", "entity_id", "role_config_id", "model_config_id", "session_id"])(
+    "refuses a substituted %s before creating a session",
+    async (field) => {
+      const h = host(turn);
+      await expect(
+        h.call("agents.sessions.bound.ensure", {
+          ...binding,
+          session_id: day,
+          [field]: "foreign",
+        }),
+      ).rejects.toThrow(/unavailable/);
+      expect(h.writes).toEqual([]);
+    },
+  );
+
+  it("denies foreign outbox runs and caller-supplied workspace or policy paths", async () => {
+    const h = host(turn, resumed);
+    Object.assign(h.row!, binding);
+    const session = { session_id: day };
+    await expect(h.call("agents.sessions.workspace.outbox", { ...session, run_id: "other" }))
+      .rejects.toThrow(/unavailable/);
+    await expect(h.call("agents.sessions.workspace.check", {
+      workspace_id: CONFIG.workspace_id, workspace_dir: "/foreign",
+    })).rejects.toThrow(/unavailable/);
+    await expect(h.call("agents.sessions.workspace.prepare", {
+      ...session, workspace_id: CONFIG.workspace_id, policy_files: ["../other"],
+    })).rejects.toThrow(/unavailable/);
+    expect(h.writes).toEqual([]);
+  });
+
+  it("rejects stale attempts and revisions before binding", async () => {
+    const h = host(turn);
+    const ensure = () => h.call("agents.sessions.bound.ensure", { ...binding, session_id: day });
+    h.store.hasCurrentJobAttemptAuthority.mockResolvedValueOnce(false);
+    await expect(ensure()).rejects.toThrow(/unavailable/);
+    h.run.job_revision_id = "old";
+    await expect(ensure()).rejects.toThrow(/unavailable/);
+    expect(h.writes).toEqual([]);
+  });
+
+  // The production reader is retired. Exercise the unreachable continuation separately
+  // with the same synthetic policy on both sides, never mint a successful marker.
+  async function replay(
+    name: SessionJob,
+    staged: boolean,
+    continuation?: BoundResume,
+    changedPolicy = false,
+  ) {
+    const h = host(name, continuation);
+    const { ctx } = h;
+    if (name === review) ctx.input = {};
+    if (name === investigation)
+      ctx.input = buildMoonSleepCustomerInvestigationInput({
+        customer: { entity_id: "customer" },
+        logical_message_id: message,
+        triggering_record_id: record,
+        source_record_ids: [record],
+        thread_source_record_ids: [record],
+        communication_stream_id: "stream",
+        channel: { platform: "gmail", connection_id: null, thread_id: null },
+        previous_agent_run_id: null,
+        operating_brief: { status: "unavailable", reason: "none" },
+        evidence_cutoff: ctx.now.toISOString(),
+      });
+    const policy = {
+      commit: "fixture",
+      copied: 0,
+      missing: [],
+      changed: changedPolicy,
+      ...(changedPolicy && { changedFiles: ["docs/systems/customer-service/policy.md"] }),
+    };
+    const lastRead = { commit: changedPolicy ? "previous" : policy.commit, compactions: 1 };
+    const transcript: Row[] = [];
+    const trace: Row[] = [];
+    const jobs = [{ name: investigation, id: "investigation" }];
+    const runs = [
+      {
+        id: "prior",
+        completed_at: ctx.now.toISOString(),
+        output: { proposal: { envelope: { triage: "where_is_my_order" } } },
+      },
+    ];
+    const reply =
+      name === review
+        ? { patterns: ["Delivery"] }
+        : {
+            triage: "where_is_my_order",
+            customer_need: "Replacement",
+            commitments: [{ statement: "Proposed replacement" }],
+            proposed_response: { send: false, draft: "Draft only." },
+          };
+    function transport(method: string, params: Row) {
+      switch (method) {
+        case "jobs.list":
+          return { jobs };
+        case "jobs.runs.list":
+          return { runs };
+        case "moonsleep.customer_operations.inbox.list":
+          return { pending_count: 1 };
+        case "moonsleep.customer_operations.inspect":
+          return { status: "unavailable" };
+        case "agents.sessions.history":
+          return { messages: [...transcript] };
+        case "agents.sessions.send": {
+          expect(params).toMatchObject({
+            deliver: false,
+            idempotency_key: ctx.run.id,
+            runContext: { no_effect: true },
+          });
+          const text = "```json\n" + JSON.stringify(reply) + "\n```";
+          for (const [role, body] of [
+            ["user", params.message],
+            ["assistant", text],
+          ]) {
+            transcript.push({
+              role,
+              content: [{ type: "text", text: body }],
+              timestamp: transcript.length + 1,
+              __nexus: { turn_id: "answer", message_id: role },
+            });
+          }
+          return { status: "queued", request_id: params.idempotency_key };
+        }
+        case "jobs.invoke":
+          return { run: { id: "draft" } };
+        default:
+          throw new Error("transport denied: " + method);
+      }
+    }
+    const invoke = mockInvoke(async (method: string, params: Row) => {
+      if (staged && Object.hasOwn(handlers, method)) {
+        const result = await h.call(method, params);
+        if (continuation && method === "agents.sessions.workspace.prepare") {
+          expect(result.policy.commit).toBeNull();
+          return { ...result, policy, lastRead };
+        }
+        return result;
+      }
+      if (!staged && method === "moonsleep.customer_operations.inspect" && params.focus === "policy") {
+        return retiredPolicy({ customerEntityId: params.customer_entity_id, now: ctx.now });
+      }
+      const result = transport(method, params);
+      trace.push(structuredClone({ method, params, result }));
+      return result;
+    });
+    ctx.invoke = invoke;
+    const deps = {
+      store: {
+        ...h.store,
+        listJobDefinitions: async (params: Row) => (await invoke("jobs.list", params)).jobs,
+        listJobRuns: async (params: Row) => (await invoke("jobs.runs.list", params)).runs,
+      },
+      ...(continuation && {
+        syncPolicy: async (_invoke: unknown, dir: string) => {
+          mkdirSync(join(dir, "policy"), { recursive: true });
+          writeFileSync(join(dir, "policy", "READ.json"), JSON.stringify(lastRead));
+          return policy;
+        },
+      }),
+    };
+    const run = staged ? execute(ctx) : incumbent[name](ctx, deps);
+    const result: Row = await run.catch((error: Error) => {
+      if (name !== turn || continuation) throw error;
+      expect(error.message).toMatch(/no current policy.*retired on 2026-11-30/);
+      return { denial: error.message };
+    });
+    // The incumbent upsert spells nullable columns explicitly. The packaged
+    // investigation makes the absence of commitments explicit even without a loop.
+    const effects = h.writes.map((row) => ({
+      conversation_id: null,
+      parent_session_id: null,
+      origin_session_id: null,
+      ...row,
+    }));
+    const comparison = { trace, effects, result: structuredClone(result) };
+    expect(invoke.mock.calls).toHaveLength(
+      trace.length + h.calls.length + Number(!staged && name === turn && !continuation),
+    );
+    if (!staged) {
+      // Only translate the incumbent's old approval vocabulary. The prompt and
+      // its history echo must agree, including the two extra bytes in "vector".
+      if (name === investigation) {
+        comparison.result.loop = { commitment_ids: [], ...(result.loop as Row) };
+        comparison.result.prompt_bytes = Number(result.prompt_bytes) + 2;
+      }
+      if (name === review) {
+        const proposal = comparison.result.proposal as Row;
+        proposal.review_type = proposal.kind;
+        delete proposal.kind;
+        for (const item of proposal.approval_items as Row[]) {
+          item.vector = item.kind;
+          delete item.kind;
+        }
+      }
+      const wire = JSON.stringify(trace, (_, value) =>
+        typeof value === "string"
+          ? value
+              .replace("approval_items[{kind:", "approval_items[{vector:")
+              .replace('"approval_items": [{"kind":', '"approval_items": [{"vector":')
+          : value,
+      );
+      comparison.trace = JSON.parse(wire);
+    }
+    return { ...h, result, comparison };
+  }
+
+  it("stops only the retired-policy turn before requesting a model or draft", async () => {
+    const before = await replay(turn, false);
+    const after = await replay(turn, true);
+    expect(after.comparison).toEqual(before.comparison);
+    expect(after.comparison.trace).toEqual([]);
+    expect(after.writes).toMatchObject([{ ...binding, id: day, status: "active" }]);
+    expect(after.calls[1].result).toEqual({ sessions: [] });
+    expect(after.calls.map((c) => c.method)).toEqual(sessionMethods.slice(0, 4));
+    expect(after.calls[3].result.policy).toMatchObject({
+      commit: null,
+      error: expect.stringContaining("retired"),
+    });
+  });
+
+  it.each([resumed, emptyResume])(
+    "rehearses seven real owner calls with fixture policy and %j",
+    async (resume) => {
+      const before = await replay(turn, false, resume);
+      const after = await replay(turn, true, resume);
+      expect(after.comparison).toEqual(before.comparison);
+      expect(after.result).toMatchObject({
+        no_effect: true,
+        errors: [],
+        continues_conversation: !!resume.cli_resume_id,
+      });
+      expect(JSON.stringify(after.result)).not.toContain("cli-123");
+      expect(after.calls.map((c) => c.method)).toEqual(sessionMethods);
+      const session = { session_id: day };
+      expect(after.calls.map((c) => c.params)).toEqual([
+        { workspace_id: CONFIG.workspace_id },
+        reader,
+        { ...binding, ...session },
+        {
+          ...session,
+          workspace_id: CONFIG.workspace_id,
+          policy_files: MOONSLEEP_AGENT_POLICY_FILES,
+        },
+        session,
+        {
+          ...session,
+          commit: "fixture",
+          at: after.ctx.now.toISOString(),
+          compactions: resume.compactions,
+        },
+        { ...session, run_id: after.ctx.run.id },
+      ]);
+      expect(after.calls.map((c) => c.ok)).toEqual([true, true, true, true, true, false, true]);
+      expect(after.calls[0].result).toEqual({ ready: true });
+      expect(after.calls[1].result).toEqual({
+        sessions: [{ ...binding, id: day, role_config_id: null, status: "active" }],
+      });
+      expect(after.calls[2].result).toEqual(session);
+      expect(after.calls[4].result).toEqual(resume);
+      expect(after.writes).toMatchObject([{ ...binding, id: day, status: "active" }]);
+      expect(after.calls[5].error).toMatchObject({
+        code: "INVALID_REQUEST",
+        message: "Customer session operation unavailable",
+      });
+      expect(after.calls[6].result).toEqual({ text: after.outbox });
+      expect(after.ctx.invoke).toHaveBeenCalledWith(
+        "agents.sessions.send",
+        expect.objectContaining({
+          message: expect.stringContaining(
+            resume.cli_resume_id ? "compacted" : "start of today's conversation",
+          ),
+        }),
+      );
+      expect(after.ctx.invoke).toHaveBeenCalledWith(
+        "jobs.invoke",
+        expect.objectContaining({
+          job_id: CONFIG.draft_job_id,
+          idempotency_key: "moonsleep:customer-agent-draft:" + after.ctx.run.id + ":" + message,
+        }),
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "reuses a conversation and marks only changed policy (changed=%s)",
+    async (changed) => {
+      const existing = { ...resumed, compactions: 1 };
+      const before = await replay(turn, false, existing, changed);
+      const after = await replay(turn, true, existing, changed);
+      expect(after.comparison).toEqual(before.comparison);
+      expect(after.result).toMatchObject({
+        continues_conversation: true,
+        policy_read: changed ? { files: ["policy/docs/systems/customer-service/policy.md"] } : null,
+      });
+      expect(
+        after.calls.filter((call) => call.method === "agents.sessions.workspace.read_marker"),
+      ).toHaveLength(changed ? 1 : 0);
+    },
+  );
+
+  it.each([review, investigation] as const)(
+    "%s binds only the main session and leaves a proposal",
+    async (name) => {
+      const full = await replay(turn, true, resumed);
+      const before = await replay(name, false);
+      const after = await replay(name, true);
+      expect(after.comparison).toEqual(before.comparison);
+      expect(after.result).toMatchObject({
+        no_effect: true,
+        effects_allowed: false,
+        proposal: { status: "pending_review" },
+        ...(name === investigation && { loop: { commitment_ids: [] } }),
+      });
+      expect(after.calls).toEqual([
+        {
+          method: "agents.sessions.bound.list",
+          params: reader,
+          ok: true,
+          result: { sessions: [] },
+        },
+        {
+          method: "agents.sessions.bound.ensure",
+          params: { ...binding, session_id: main },
+          ok: true,
+          result: { session_id: main },
+        },
+      ]);
+      // Even with all seven scopes, the host checks the job independently.
+      for (const { method, params } of full.calls) {
+        if (method === "agents.sessions.bound.list" || method === "agents.sessions.bound.ensure") continue;
+        await expect(after.call(method, params)).rejects.toThrow(/unavailable/);
+      }
+      expect(after.writes).toHaveLength(1);
+    },
+  );
+
+  // A claim or a failed run in acceptance history is never proof of a
+  // successful Situation. Handoff still needs separate reconciliation (NX-P21).
+  async function intakeReplay(staged: boolean, skip: boolean) {
+    const name = "moonsleep.customer_operations.intake_v1";
+    const projection = { id: "record_" + "c".repeat(64), platform: "nex-derived", received_at: 3 };
+    const relay = "contact@mail.moonsleep.co";
+    const form = {
+      id: record,
+      platform: "gmail",
+      source_record_type: "gmail.message",
+      timestamp: 1,
+      received_at: 2,
+      content: "Name: Jo\nEmail: Jo@example.com\nTopic: Help\n\nWrong colour.",
+      connection_id: "gmail",
+      thread_id: "thread",
+      sender_entity_id: relay,
+      sender_contact_id: relay,
+      receiver_contact_id: "tyler@moonsleep.co",
+      recipients: ["hello@moonsleep.co"],
+      metadata: { direction: "inbound", headers: { message_id: "<form@example.com>" } },
+    };
+    let cursor: Row | undefined;
+    let saved: { record_id: string; assertion: Row } | null = null;
+    const history: Row[] = [];
+    const attempts: Row[] = [];
+    const trace: Row[] = [];
+    const dispatches: Row[] = [];
+    function answer(method: string, params: Row) {
+      switch (method) {
+        case "records.get":
+          return { record: params.id === record ? form : projection };
+        case "communications.messages.observe":
+          return { replayed: !!cursor };
+        case "contacts.observe":
+          return { canonical_entity_id: "jo" };
+        case "graph.configurations.register":
+          return {};
+        case "facets.definitions.get":
+          return { definition: { id: params.id } };
+        case "loops.get":
+          throw new Error("offline loop store");
+        case "jobs.runs.list":
+          return { runs: history.slice() };
+        case "facets.attachments.get":
+          return { attachment: cursor };
+        case "facets.attachments.create":
+          if (cursor) throw new Error("duplicate claim");
+          cursor = { ...params, revision: 1, lifecycle_state: "active" };
+          return { attachment: cursor };
+        case "jobs.invoke":
+          dispatches.push(params);
+          throw new Error("Situation dispatch failed");
+        default:
+          throw new Error("transport denied: " + method);
+      }
+    }
+    const invoke = mockInvoke(async (method: string, params: Row) => {
+      const call: Row = { method, params: structuredClone(params) };
+      trace.push(call);
+      try {
+        call.result = structuredClone(answer(method, params));
+        return call.result;
+      } catch (error) {
+        call.denial = String(error);
+        throw error;
+      }
+    });
+    const ctx = context(
+      { event: { type: "record.ingested", properties: { platform: "gmail", record_id: record } } },
+      invoke,
+    );
+    ctx.job = {
+      ...ctx.job,
+      name,
+      id: "intake",
+      config: {
+        agent_entity_id: "session-agent",
+        loop_actor_entity_id: "actor",
+        situation_job_id: "situation",
+        skip_inactive_situation_dispatch: skip,
+      },
+    };
+    ctx.derivedRecords = {
+      lookup: async () => saved,
+      commit: async ({ assertion }) => (saved = { record_id: projection.id, assertion }),
+    };
+    const run = (id: string) => {
+      ctx.run.id = id;
+      return (staged ? execute(ctx) : incumbent[name](ctx, {})).then((result) => {
+        attempts.push({ id, result });
+        return result;
+      });
+    };
+    if (skip) {
+      await expect(run("original")).resolves.toMatchObject({
+        customer_entity_id: "jo",
+        admitted: true,
+        situation_job_run_id: null,
+      });
+      expect(dispatches).toEqual([]);
+    } else {
+      await expect(run("original")).rejects.toThrow("Situation dispatch failed");
+      await expect(run("copy")).resolves.toMatchObject({
+        admitted: false,
+        existing_situation_run_id: null,
+      });
+      expect(dispatches).toHaveLength(1);
+      await expect(run("original")).rejects.toThrow("Situation dispatch failed");
+      expect(dispatches).toHaveLength(2);
+      expect(dispatches[1]).toEqual(dispatches[0]);
+      const key = dispatches[0].idempotency_key;
+      expect(dispatches[0]).toMatchObject({
+        job_id: "situation",
+        input: {
+          customer_entity_id: "jo",
+          loop_evidence: { counterparty_email: "jo@example.com" },
+        },
+        idempotency_key: expect.stringMatching(/^moonsleep:customer-situation:2026-09-01\.1:logical_email_/),
+      });
+      history.push({ id: "failed", status: "failed" });
+      await expect(run("original")).resolves.toMatchObject({
+        admitted: true,
+        customer_entity_id: "jo",
+        situation_job_run_id: "failed",
+        situation_job_replayed: true,
+      });
+      expect(dispatches).toHaveLength(2);
+      expect(invoke.mock.calls.filter(([m]) => m === "jobs.runs.list").map(([, p]) => p)).toEqual(
+        Array(4).fill({ idempotency_key: key, limit: 1 }),
+      );
+      expect(cursor?.id).toBe(key);
+      expect(
+        trace
+          .filter((c) =>
+            ["jobs.runs.list", "facets.attachments.get", "facets.attachments.create", "jobs.invoke"].includes(
+              String(c.method),
+            ),
+          )
+          .map((c) => c.method),
+      ).toEqual([
+        "jobs.runs.list",
+        "facets.attachments.get",
+        "facets.attachments.create",
+        "jobs.invoke",
+        "jobs.runs.list",
+        "facets.attachments.get",
+        "jobs.runs.list",
+        "facets.attachments.get",
+        "jobs.invoke",
+        "jobs.runs.list",
+        "facets.attachments.get",
+      ]);
+    }
+    expect(
+      trace
+        .filter((c) => c.denial && c.method !== "jobs.invoke")
+        .every((c) => c.method === "loops.get" && c.denial === "Error: offline loop store"),
+    ).toBe(true);
+    expect(cursor).toMatchObject({
+      subject_id: "actor",
+      basis: { actor_entity_id: "actor" },
+      values: { cursor_json: JSON.stringify({ intake_run_id: "original" }) },
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "contacts.observe",
+      expect.objectContaining({ contact_id: "jo@example.com" }),
+    );
+    return { trace, saved, cursor, attempts };
+  }
+
+  it.each([true, false])(
+    "preserves form identity, actor and claim order (skip dispatch=%s)",
+    async (skip) => {
+      expect(await intakeReplay(true, skip)).toEqual(await intakeReplay(false, skip));
+    },
+  );
 });

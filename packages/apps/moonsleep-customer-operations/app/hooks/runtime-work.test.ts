@@ -164,3 +164,137 @@ describe("worker and operator authority", () => {
     }
   });
 });
+
+const turn = "moonsleep.customer_operations.agent_turn_v1";
+const review = "moonsleep.customer_operations.daily_review_v1";
+const watch = "moonsleep.customer_operations.watch_open_loops_v1";
+const inspect = "moonsleep.customer_operations.inspect";
+const approve = "moonsleep.customer_operations.approve";
+const binding = ["agents.sessions.bound.ensure", "agents.sessions.bound.list"];
+const ownerMethods = [
+  ...binding,
+  "agents.sessions.bound.get",
+  "agents.sessions.workspace.check",
+  "agents.sessions.workspace.outbox",
+  "agents.sessions.workspace.prepare",
+  "agents.sessions.workspace.read_marker",
+].sort();
+const scheduled: JobName[] = [
+  watch,
+  review,
+  "moonsleep.customer_operations.cohort_timing_poll_v1",
+  "moonsleep.customer_operations.node_counts_poll_v1",
+  "moonsleep.customer_operations.shopify_poll_v1",
+  "moonsleep.customer_operations.agent_events_v1",
+];
+const names: JobName[] = [
+  ...scheduled,
+  intake,
+  investigation,
+  turn,
+  "moonsleep.customer_operations.build_situation_v1",
+  "moonsleep.customer_operations.close_loops_v1",
+  "moonsleep.customer_operations.agent_draft_v1",
+];
+
+describe("inactive Customer worker boundaries", () => {
+  it("pins every route, scheduled owner and empty subscription set", () => {
+    expect(Object.keys(work.jobs).sort()).toEqual(names.toSorted());
+    expect(names.filter((name) => "schedule" in work.jobs[name])).toEqual(scheduled);
+    expect(work.subscriptions).toEqual([]);
+    const plan = structuredClone(work);
+    Object.assign(plan, { subscriptions: [{ job: intake }] });
+    expect(() => validateRuntimeWork(plan)).toThrow(/unexpected runtime work/);
+    plan.subscriptions = [];
+    plan.paired_intake_subscription_count = 0;
+    expect(() => validateRuntimeWork(plan)).toThrow(/unexpected runtime work/);
+  });
+
+  it("leaves the incumbent untouched when an upgrade attempts to grant approval", async () => {
+    const invoke = vi.fn(() => { throw new Error("unexpected lifecycle write"); });
+    const ctx = {
+      app: { id: manifest.id },
+      abortSignal: new AbortController().signal,
+      invoke,
+      nex: new Proxy({}, { get: invoke }),
+    };
+    const before = structuredClone(work);
+    const grants = work.jobs[turn].runtime_method_allowlist;
+    work.jobs[turn].runtime_method_allowlist = [...grants, approve].sort();
+    try {
+      await expect(upgrade(ctx)).rejects.toThrow(/unsafe worker grant/);
+    } finally {
+      work.jobs[turn].runtime_method_allowlist = grants;
+    }
+    await deactivate(ctx);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(work).toEqual(before);
+  });
+
+  it.each(names)("%s refuses approval grants, injected decisions and excess host scope", async (name) => {
+    const expected = name === turn ? ownerMethods : name === review || name === investigation ? binding : [];
+    const job = work.jobs[name];
+    expect("required_host_methods" in job ? job.required_host_methods : []).toEqual(expected);
+    const plan = structuredClone(work);
+    plan.jobs[name].runtime_method_allowlist = [...job.runtime_method_allowlist, approve].sort();
+    expect(() => validateRuntimeWork(plan)).toThrow(/unsafe worker grant/);
+    plan.jobs[name].runtime_method_allowlist = [...job.runtime_method_allowlist];
+    Object.assign(plan.jobs[name], { required_host_methods: [...expected, approve].sort() });
+    expect(() => validateRuntimeWork(plan)).toThrow(/unsafe worker grant/);
+
+    const invoke = vi.fn();
+    const ctx = {
+      job: { name, id: name, config: { role_config_id: "inspect" } },
+      abortSignal: new AbortController().signal,
+      invoke,
+    } as unknown as JobScriptContext;
+    for (const key of ["approved_by", "decided_by", "approval", "approve", "vector"]) {
+      await expect(execute({ ...ctx, input: { [key]: false } })).rejects.toThrow(/cannot approve/);
+    }
+    const call = scopedInvoke(name, ctx);
+    for (const method of ownerMethods.filter((id) => !expected.includes(id))) {
+      await expect(call(method, {})).rejects.toThrow(/refused runtime method/);
+    }
+    if (name !== investigation) {
+      await expect(
+        call("agents.dispatch", { role_config_id: "inspect", tool_allowlist: [inspect] }),
+      ).rejects.toThrow(/refused runtime method/);
+    }
+    for (const deliver of [undefined, true, "false", 0]) {
+      await expect(call("agents.sessions.send", { deliver })).rejects.toThrow(/refused/);
+    }
+    for (const job_id of ["other", "", null, 42]) {
+      await expect(call("jobs.invoke", { job_id })).rejects.toThrow(/refused|unbound/);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("permits exactly one inspect tool on the configured investigator role", async () => {
+    const invoke = vi.fn();
+    const ctx = {
+      job: { config: { role_config_id: "inspect" } },
+      invoke,
+    } as unknown as JobScriptContext;
+    const call = scopedInvoke(investigation, ctx);
+    for (const tool_allowlist of [
+      undefined,
+      inspect,
+      [],
+      [approve],
+      [inspect, inspect],
+      [inspect, approve],
+    ]) {
+      await expect(call("agents.dispatch", { role_config_id: "inspect", tool_allowlist })).rejects.toThrow(
+        /inspect-only/,
+      );
+    }
+    await expect(call("agents.dispatch", { tool_allowlist: [inspect] })).rejects.toThrow(/inspect-only/);
+    for (const method of ["jobs.invoke", "jobs.runs.get"]) {
+      await expect(scopedInvoke(watch, ctx)(method, { job_id: "situation" })).rejects.toThrow(/refused/);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+    const allowed = { role_config_id: "inspect", tool_allowlist: [inspect] };
+    await call("agents.dispatch", allowed);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("agents.dispatch", allowed);
+  });
+});
