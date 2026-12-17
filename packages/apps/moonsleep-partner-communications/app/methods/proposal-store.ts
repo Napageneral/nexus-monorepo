@@ -108,7 +108,7 @@ function optionalText(value: unknown, field: string, maximum: number): string | 
   return requireText(value, field, maximum);
 }
 
-function canonicalize(value: unknown): unknown {
+export function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize);
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(
@@ -124,7 +124,7 @@ function digest(value: unknown): string {
     .digest("hex");
 }
 
-function recordIds(value: unknown): string[] {
+export function recordIds(value: unknown): string[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 50) {
     throw new Error("record_ids must contain between 1 and 50 entries");
   }

@@ -7,6 +7,7 @@ import {
   type SourceCoverageAssertion,
   type WorkspaceAssertion,
 } from "../src/projection.js";
+import { canonicalize, recordIds } from "./proposal-store.js";
 
 type Row = Record<string, unknown>;
 
@@ -77,16 +78,6 @@ function optionalText(value: unknown, field: string, maximum: number): string | 
   return requireText(value, field, maximum);
 }
 
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value as Row)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, canonicalize(nested)]),
-  );
-}
-
 function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalize(value));
 }
@@ -100,15 +91,6 @@ function objectArray<T>(value: unknown, field: string, maximum: number): T[] {
     throw new Error(`${field} must be an array of at most ${maximum} objects`);
   }
   return value as T[];
-}
-
-function recordIds(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 50) {
-    throw new Error("record_ids must contain between 1 and 50 entries");
-  }
-  const ids = value.map((entry, index) => requireIdentifier(entry, `record_ids[${index}]`));
-  if (new Set(ids).size !== ids.length) throw new Error("record_ids must be unique");
-  return ids;
 }
 
 export function parseReviewRequest(params: Row): ReviewRequestBody {
