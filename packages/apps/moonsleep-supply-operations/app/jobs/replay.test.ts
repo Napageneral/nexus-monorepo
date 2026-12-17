@@ -150,3 +150,46 @@ it("runs each declared script under its exact name with only the fixture runtime
     agent_decision: "8cd6052b7f61bbdd6fff646e9389d7c701d88b57a1977698765f8312e0f12133",
   });
 });
+
+it.each([1, 19])("serializes 19 local intake contenders over %i keys", async (keys) => {
+  const { ctx, invoke } = intakeContext(alibabaRecord("rebecca", "PO ready"), "alibaba", {
+    skip_situation_dispatch: true,
+  });
+  ctx.job.name = "moonsleep.supply_operations.intake_v1";
+  delete ctx.job.config.situation_job_id;
+  let writers = 0;
+  let peak = 0;
+  const runtime = async (method: string, params: Row) => {
+    if (method !== "facets.attachments.create" || params.attachment_slot !== "cursor") {
+      return invoke(method, params);
+    }
+    peak = Math.max(peak, ++writers);
+    try {
+      // Yield after entering the writer so unbounded claims overlap deterministically.
+      await Promise.resolve();
+      return await invoke(method, params);
+    } finally {
+      writers--;
+    }
+  };
+  const results = await Promise.all(
+    Array.from({ length: 19 }, (_, i) => {
+      const record = alibabaRecord("rebecca", "PO ready");
+      record.id = "record_" + (i % keys).toString(16).padStart(64, "0");
+      const source = intakeContext(record, "alibaba");
+      return intake({
+        ...ctx,
+        input: source.ctx.input,
+        run: { ...ctx.run, id: "run-" + i },
+        invoke: ((method, params) =>
+          method === "records.get" || method === "records.list"
+            ? source.invoke(method, params)
+            : runtime(method, params)) as JobScriptContext["invoke"],
+      });
+    }),
+  );
+  expect(peak).toBe(1);
+  expect(results.filter((row) => row.admitted)).toHaveLength(keys);
+  expect(results.filter((row) => row.skip_reason === "already_admitted")).toHaveLength(19 - keys);
+  expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+});

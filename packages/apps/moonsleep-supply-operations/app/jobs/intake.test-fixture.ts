@@ -153,7 +153,9 @@ function loopRuntimeAnswers(
         values: params.values,
         lifecycle_state: "active",
       };
-      state.attachments.set(String(params.subject_id), row);
+      const key = String(params.attachment_slot === "cursor" ? params.id : params.subject_id);
+      if (state.attachments.has(key)) throw new Error("already_exists");
+      state.attachments.set(key, row);
       return { attachment: row, replayed: false };
     }
     case "facets.attachments.revise": {
@@ -199,6 +201,9 @@ export function intakeContext(
     }
     if (method === "contacts.observe") {
       return { canonical_entity_id: `entity_observed_${String(params.platform)}`, replayed: false };
+    }
+    if (method === "jobs.runs.list") {
+      return { runs: [] };
     }
     if (method === "jobs.invoke") {
       return { run: { id: "jobrun-supply-situation-1" }, replayed: false };

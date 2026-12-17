@@ -45,6 +45,7 @@
         "graph.configurations.register",
         "graph.relationships.assert",
         "jobs.invoke",
+        "jobs.runs.list",
         "loops.create",
         "loops.get",
         "memory.evidence.foundation.create",

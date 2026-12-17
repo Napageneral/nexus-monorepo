@@ -92,14 +92,28 @@ fixtures only. Run each command from the linked package root with Node 24 and np
 | --- | ---: | --- | --- | --- |
 | [moonsleep-claims/app](moonsleep-claims/app/) | 5 | `npm install --ignore-scripts --no-package-lock && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Keep relevance backfill inactive and investigator opt-in explicit](moonsleep-claims/app/docs/workplans/handoff.md) |
 | [moonsleep-mail/app](moonsleep-mail/app/) | 4 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Verify the mailbox registry and cursors, keep the classifier subscription off](moonsleep-mail/app/docs/workplans/ownership.md) |
-| [moonsleep-supply-operations/app](moonsleep-supply-operations/app/) | 6 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Durable intake deduplication and six scoped host calls](moonsleep-supply-operations/app/docs/workplans/handoff.md) |
-| [moonsleep-customer-operations/app](moonsleep-customer-operations/app/) | 12 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Durable intake deduplication, bound sessions and workspace access](moonsleep-customer-operations/app/docs/workplans/handoff.md) |
+| [moonsleep-supply-operations/app](moonsleep-supply-operations/app/) | 6 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Verify six scoped host calls and worker grants](moonsleep-supply-operations/app/docs/workplans/handoff.md) |
+| [moonsleep-customer-operations/app](moonsleep-customer-operations/app/) | 12 | `npm ci --ignore-scripts && npm test` | staged / inert — awaiting Wave 3 ownership cutover | [Verify bound sessions and workspace access](moonsleep-customer-operations/app/docs/workplans/handoff.md) |
+
+#### Staged intake parity
+
+Customer and Supply implement [Nex #1054](https://github.com/Napageneral/nex/pull/1054)
+and [#1057](https://github.com/Napageneral/nex/pull/1057). After recording evidence,
+intake checks the exact acceptance key. With a loop actor bound, it claims a
+create-only cursor before dispatch.
+One local writer per domain enters the claim at a time. Dispatch runs outside that
+limit. Customer returns `customer_entity_id` even when dispatch is skipped.
+
+Dispatch remains on by default. Only boolean `true` skips it. The Nex setting
+`skip_inactive_situation_dispatch` takes precedence over the package spelling
+`skip_situation_dispatch` when set. Skipping requires a loop actor for new claims.
+No manifest sets either flag.
 
 #### Wave 3 cutover prerequisites
 
 - Verify Nex PostgreSQL steps 81–83 on the target database. Offline validation cannot confirm site state.
-- For Customer and Supply, prove one durable admission across retries and mailbox copies even when
-  `build_situation_v1` is disabled. Keep the builder for paired replay. Reconcile failed dispatches
+- On the target worker, verify each app admits a key only once across retries and mailbox
+  copies even when `build_situation_v1` is disabled. Keep the builder for paired replay. Reconcile failed dispatches
   with desk outcomes and receipts before any redrive. Verify host bindings and worker grants in isolation.
 - Rehearse the NX-P21 drain and rollback checklist before a separately authorized transfer.
   Capture every page of definitions, revisions, grants, schedules and subscriptions, plus cursors

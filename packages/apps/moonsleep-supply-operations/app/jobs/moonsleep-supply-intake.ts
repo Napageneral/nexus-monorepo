@@ -1,6 +1,7 @@
 import { isIdempotencyPayloadMismatch } from "./job-acceptance-contract.js";
 import type { JobScriptContext } from "./runtime.js";
 import { isAutomatedSenderEmail } from "./contact-identifiers.js";
+import { admitMoonSleepInput } from "./moonsleep-intake-admission.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import {
   isMoonSleepGmailDraft,
@@ -24,6 +25,7 @@ import {
   oldestInstantOf,
 } from "./moonsleep-supply-alibaba-thread.js";
 import {
+  MOONSLEEP_SUPPLY_INPUTS_PROFILE,
   MOONSLEEP_SUPPLY_ALIBABA_OUR_IDS,
   MOONSLEEP_SUPPLY_INPUTS_POLICY_VERSION,
   type MoonSleepSupplyInputEvent,
@@ -766,10 +768,6 @@ async function processIntakeEvent(
     ),
   );
 
-  const situationJobId = asString(config.situation_job_id);
-  if (!situationJobId) {
-    throw nonRetryable("supply intake requires situation_job_id in job configuration");
-  }
   // One email captured in two of our mailboxes is two Records and one Logical Message: the
   // Situation is keyed by the Logical Message so it is queued once (Alibaba has no such copy).
   const admissionKey = message.logicalMessageId ?? recordId;
@@ -809,19 +807,16 @@ async function processIntakeEvent(
       occurred_at: message.occurredAt,
     },
   };
-  let invoked: { run?: { id?: unknown }; replayed?: unknown };
-  try {
-    invoked = await ctx.invoke<{ run?: { id?: unknown }; replayed?: unknown }>("jobs.invoke", {
-      job_id: situationJobId,
-      trigger_source: "moonsleep_supply_message_admitted",
-      input: situationInput,
-      max_attempts: 4,
-      idempotency_key: `moonsleep:supply-situation:${MOONSLEEP_SUPPLY_INPUTS_POLICY_VERSION}:${admissionKey}`,
-    });
-  } catch (error) {
-    if (!isIdempotencyPayloadMismatch(error)) {
-      throw error;
-    }
+  const admission = await admitMoonSleepInput(ctx, {
+    key: `moonsleep:supply-situation:${MOONSLEEP_SUPPLY_INPUTS_POLICY_VERSION}:${admissionKey}`,
+    actor: agentEntityId,
+    profile: MOONSLEEP_SUPPLY_LOOP_PROFILE,
+    inputs: MOONSLEEP_SUPPLY_INPUTS_PROFILE,
+    place: Boolean(message.place),
+    trigger: "moonsleep_supply_message_admitted",
+    input: situationInput,
+  });
+  if (!admission.admitted) {
     return {
       ...subjectBase,
       admitted: false,
@@ -836,8 +831,8 @@ async function processIntakeEvent(
     registered_sender: message.registered,
     loop,
     input_events: events,
-    situation_job_run_id: asString(invoked.run?.id) || null,
-    situation_job_replayed: invoked.replayed === true,
+    situation_job_run_id: admission.situationRunId,
+    situation_job_replayed: admission.replayed,
   };
 }
 
