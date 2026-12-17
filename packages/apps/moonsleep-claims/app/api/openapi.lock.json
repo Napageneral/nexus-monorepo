@@ -1,0 +1,7 @@
+{
+  "contract": "packages/apps/moonsleep-claims/app/api",
+  "generator": "manual",
+  "sources": [
+    "packages/apps/moonsleep-claims/app/app.nexus.json"
+  ]
+}
