@@ -1,4 +1,4 @@
-// Node 24. Point NEX_SOURCE_ROOT at an offline git archive of Nex 720391489c (INDEX.md).
+// Node 24. Point NEX_SOURCE_ROOT at an offline Nex archive (INDEX.md baseline or 0c3ddd87ee).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -134,13 +134,47 @@ test("host calls resolve to Nex handlers, the Shopify adapter, or explicit cutov
   const shopify = json(apps, "../adapters/shopify/adapter.nexus.json").methods;
   const profile = read(nex, "capabilities/profile-operations.ts");
   assert.match(profile, /hasMoonSleepTenant\(\)\s*\?/);
+  const server = read(nex, "api/server-methods.ts");
+  const profileHandlers = server.match(/const profileHandlers = hasMoonSleepTenant\(\)\s*\?\s*\{([^}]+)\}/)?.[1];
+  assert.ok(profileHandlers);
+  assert.match(server, /^  \.\.\.profileHandlers,/m);
   const tenant = new Set();
-  for (const domain of ["customer", "supply"]) {
+  for (const name of ["Customer", "Supply"]) {
+    const domain = name.toLowerCase();
     const file = "moonsleep-" + domain + "-operations.ts";
     assert.ok(profile.includes(file.replace(".ts", ".js")), file);
     const capabilities = read(nex, "capabilities", file);
+    const taxonomy = "MOONSLEEP_" + domain.toUpperCase() + "_OPERATIONS_RUNTIME_OPERATION_TAXONOMY";
+    assert.ok(profile.includes("..." + domain + "?." + taxonomy), taxonomy);
+    const registration = capabilities.match(new RegExp(
+      "^export const " + taxonomy + "[^=;]*=\\s*([^;]+);", "m"))?.[1];
+    assert.ok(registration, taxonomy);
+    // INDEX.md's archive uses direct keys. Newer Nex builds the same map from paired descriptors.
+    const descriptors = capabilities.match(/^const descriptors = \[([\s\S]*?)^\];/m)?.[1];
+    if (descriptors !== undefined) {
+      assert.equal(registration.replace(/\s/g, ""),
+        "Object.fromEntries(descriptors.map(({capability,operation})=>[capability.id,operation]))", taxonomy);
+    }
+    const handlerMap = `moonSleep${name}OperationsHandlers`;
+    const module = "./server-methods/" + file.replace(".ts", ".js");
+    assert.ok(profileHandlers.replace(/\s+\./g, ".").includes(
+      `...(await import("${module}")).${handlerMap},`), handlerMap);
+    const methods = read(nex, "api/server-methods", file).match(new RegExp(
+      `^export const ${handlerMap}[^=;]*=\\s*{([\\s\\S]*?)^};`, "m"))?.[1];
+    assert.ok(methods, file);
     for (const [, key, id] of capabilities.matchAll(/export const (\w+_OPERATION_ID)\s*=\s*"([^"]+)"/g)) {
-      assert.ok(capabilities.includes("[" + key + "]:") && handlers.includes("[" + key + "]:"), id);
+      const stem = key.slice(0, -"_OPERATION_ID".length);
+      const capability = stem + "_CAPABILITY";
+      const operation = stem + "_RUNTIME_OPERATION";
+      assert.match(capabilities, new RegExp(`^export const ${capability}[^=;]*=\\s*{\\s*id: ${key},`, "m"), id);
+      assert.match(capabilities, new RegExp(`^export const ${operation}[^=;]*=\\s*{`, "m"), id);
+      if (descriptors !== undefined) {
+        const pair = `{\\s*capability: ${capability},\\s*operation: ${operation},\\s*}`;
+        assert.match(descriptors, new RegExp(`^\\s*${pair},`, "m"), id + " descriptor");
+      } else {
+        assert.match(registration, new RegExp(`^\\s*\\[${key}\\]:\\s*${operation},`, "m"), id + " taxonomy");
+      }
+      assert.ok(new RegExp(`^  \\[${key}\\]: async \\(`, "m").test(methods), id + " handler");
       tenant.add(id);
     }
   }
