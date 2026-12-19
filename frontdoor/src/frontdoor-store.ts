@@ -15,96 +15,29 @@ function insertColumns(columns: string, indent = 10) {
 }
 
 const releaseVariantSelect = `SELECT
-        rv.variant_id,
-        rv.release_id,
-        pr.version,
-        rv.target_os,
-        rv.target_arch,
-        rv.package_format,
-        rv.tarball_path,
-        rv.sha256,
-        rv.size_bytes,
-        rv.created_at_ms
+        ${insertColumns("rv.variant_id rv.release_id pr.version rv.target_os rv.target_arch rv.package_format rv.tarball_path rv.sha256 rv.size_bytes rv.created_at_ms", 8)}
       FROM frontdoor_release_variants rv
       JOIN frontdoor_package_releases pr ON pr.release_id = rv.release_id
       JOIN frontdoor_packages p ON p.package_id = pr.package_id`;
 
-const recoveryPointColumns = `recovery_point_id,
-          server_id,
-          tenant_id,
-          provider,
-          provider_artifact_id,
-          capture_type,
-          label,
-          notes,
-          created_at_ms`;
+const recoveryPointColumns = insertColumns("recovery_point_id server_id tenant_id provider provider_artifact_id capture_type label notes created_at_ms", 10);
 
+const installFields = "server_id kind package_id desired_release_id desired_version active_release_id active_version " +
+  "status install_reason entry_path last_error installed_at_ms created_at_ms updated_at_ms";
 const installSelect = `SELECT
-            server_id,
-            kind,
-            package_id,
-            desired_release_id,
-            desired_version,
-            active_release_id,
-            active_version,
-            status,
-            install_reason,
-            entry_path,
-            last_error,
-            installed_at_ms,
-            created_at_ms,
-            updated_at_ms
+            ${insertColumns(installFields, 12)}
           FROM frontdoor_server_package_installs`;
+const installColumns = insertColumns(installFields, 8);
 
-const installColumns = `server_id,
-        kind,
-        package_id,
-        desired_release_id,
-        desired_version,
-        active_release_id,
-        active_version,
-        status,
-        install_reason,
-        entry_path,
-        last_error,
-        installed_at_ms,
-        created_at_ms,
-        updated_at_ms`;
-
-const accountColumns = `account_id,
-          display_name,
-          owner_user_id,
-          status,
-          created_at_ms,
-          updated_at_ms`;
+const accountColumns = insertColumns("account_id display_name owner_user_id status created_at_ms updated_at_ms", 10);
 
 const requirementsSelect = `SELECT
-              server_id,
-              requiring_kind,
-              requiring_package_id,
-              required_kind,
-              required_package_id,
-              version_constraint,
-              created_at_ms
+              ${insertColumns("server_id requiring_kind requiring_package_id required_kind required_package_id version_constraint created_at_ms", 14)}
             FROM frontdoor_server_package_requirements`;
 
-const packageColumns = `package_id,
-        kind,
-        display_name,
-        description,
-        product_id,
-        status,
-        created_at_ms,
-        updated_at_ms`;
+const packageColumns = insertColumns("package_id kind display_name description product_id status created_at_ms updated_at_ms", 8);
 
-const releaseColumns = `release_id,
-        package_id,
-        version,
-        manifest_json,
-        channel,
-        status,
-        published_at_ms,
-        created_at_ms`;
+const releaseColumns = insertColumns("release_id package_id version manifest_json channel status published_at_ms created_at_ms", 8);
 
 const profileSelect = `SELECT
           managed_profile_id, app_id, adapter_id,
@@ -138,16 +71,7 @@ const serverSubscriptionSelect = `SELECT
         FROM frontdoor_server_subscriptions`;
 
 const productSelect = `SELECT
-          product_id,
-          display_name,
-          visibility,
-          tagline,
-          accent_color,
-          logo_svg,
-          icon_svg,
-          manifest_version,
-          homepage_url,
-          onboarding_origin
+          ${insertColumns("product_id display_name visibility tagline accent_color logo_svg icon_svg manifest_version homepage_url onboarding_origin")}
         FROM frontdoor_products`;
 
 // ── Utility Functions ───────────────────────────────────────────────
@@ -862,6 +786,101 @@ type StoredPlanRow = {
   sort_order: number;
   status: string;
 };
+function accountFromRow(row: StoredAccountRow): AccountRecord {
+  return {
+    accountId: row.account_id,
+    displayName: row.display_name,
+    ownerUserId: row.owner_user_id,
+    status: row.status === "suspended" ? "suspended" : row.status === "closed" ? "closed" : "active",
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+  };
+}
+
+function recoveryPointFromRow(row: StoredRecoveryPointRow): ServerRecoveryPointRecord {
+  return {
+    recoveryPointId: row.recovery_point_id,
+    serverId: row.server_id,
+    tenantId: row.tenant_id,
+    provider: row.provider,
+    providerArtifactId: row.provider_artifact_id,
+    captureType:
+      row.capture_type === "backup" || row.capture_type === "image"
+        ? row.capture_type
+        : "snapshot",
+    label: row.label,
+    notes: row.notes,
+    createdAtMs: row.created_at_ms,
+  };
+}
+
+function subscriptionFromRow(row: StoredSubscriptionRow): ServerSubscriptionRecord {
+  return {
+    serverId: row.server_id,
+    accountId: row.account_id,
+    tier: row.tier,
+    status: row.status,
+    provider: row.provider,
+    customerId: row.customer_id ?? undefined,
+    subscriptionId: row.subscription_id ?? undefined,
+    periodStartMs: row.period_start_ms ?? undefined,
+    periodEndMs: row.period_end_ms ?? undefined,
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+  };
+}
+
+function appSubscriptionFromRow(row: StoredEntitlementRow): AppSubscriptionRecord {
+  return {
+    accountId: row.account_id,
+    appId: row.app_id,
+    planId: row.plan_id,
+    status: row.status,
+    provider: row.provider,
+    customerId: row.customer_id ?? undefined,
+    subscriptionId: row.subscription_id ?? undefined,
+    periodStartMs: row.period_start_ms ?? undefined,
+    periodEndMs: row.period_end_ms ?? undefined,
+    cancelledAtMs: row.cancelled_at_ms ?? undefined,
+    cancelAtMs: row.cancel_at_ms ?? undefined,
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+  };
+}
+
+function productFromRow(row: StoredProductRow): ProductRecord {
+  return {
+    productId: row.product_id,
+    displayName: row.display_name,
+    visibility: row.visibility,
+    tagline: row.tagline ?? undefined,
+    accentColor: row.accent_color ?? undefined,
+    logoSvg: row.logo_svg ?? undefined,
+    iconSvg: row.icon_svg ?? undefined,
+    manifestVersion: row.manifest_version ?? undefined,
+    homepageUrl: row.homepage_url ?? undefined,
+    onboardingOrigin: row.onboarding_origin ?? undefined,
+  };
+}
+
+function planFromRow(row: StoredPlanRow): ProductPlanRecord {
+  return {
+    planId: row.plan_id,
+    productId: row.product_id,
+    displayName: row.display_name,
+    description: row.description ?? undefined,
+    priceMonthly: row.price_monthly,
+    priceYearly: row.price_yearly ?? undefined,
+    stripePriceIdMonthly: row.stripe_price_id_monthly ?? undefined,
+    stripePriceIdYearly: row.stripe_price_id_yearly ?? undefined,
+    featuresJson: row.features_json ?? undefined,
+    limitsJson: row.limits_json ?? undefined,
+    isDefault: row.is_default === 1,
+    sortOrder: row.sort_order,
+    status: (row.status === "archived" ? "archived" : "active") as "active" | "archived",
+  };
+}
+
 
 // ── FrontdoorStore ──────────────────────────────────────────────────
 
@@ -1610,13 +1629,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          u.user_id,
-          u.entity_id,
-          u.username,
-          u.password_hash,
-          u.email,
-          u.display_name,
-          u.disabled
+          ${insertColumns("u.user_id u.entity_id u.username u.password_hash u.email u.display_name u.disabled")}
         FROM frontdoor_identity_links l
         JOIN frontdoor_users u ON u.user_id = l.user_id
         WHERE l.provider = ? AND l.subject = ?
@@ -1638,11 +1651,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          provider,
-          subject,
-          user_id,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("provider subject user_id created_at_ms updated_at_ms")}
         FROM frontdoor_identity_links
         WHERE user_id = ?
         ORDER BY updated_at_ms DESC
@@ -1727,17 +1736,7 @@ export class FrontdoorStore {
       .get(accountId) as
       | StoredAccountRow
       | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      accountId: row.account_id,
-      displayName: row.display_name,
-      ownerUserId: row.owner_user_id,
-      status: row.status === "suspended" ? "suspended" : row.status === "closed" ? "closed" : "active",
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    };
+    return row ? accountFromRow(row) : null;
   }
 
   getAccountsForUser(userId: string): AccountRecord[] {
@@ -1745,12 +1744,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          a.account_id,
-          a.display_name,
-          a.owner_user_id,
-          a.status,
-          a.created_at_ms,
-          a.updated_at_ms
+          ${insertColumns("a.account_id a.display_name a.owner_user_id a.status a.created_at_ms a.updated_at_ms")}
         FROM frontdoor_account_memberships m
         JOIN frontdoor_accounts a ON a.account_id = m.account_id
         WHERE m.user_id = ? AND a.status = 'active'
@@ -1758,14 +1752,7 @@ export class FrontdoorStore {
       `,
       )
       .all(userId) as Array<StoredAccountRow>;
-    return rows.map((row) => ({
-      accountId: row.account_id,
-      displayName: row.display_name,
-      ownerUserId: row.owner_user_id,
-      status: row.status === "suspended" ? "suspended" as const : row.status === "closed" ? "closed" as const : "active" as const,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    }));
+    return rows.map(accountFromRow);
   }
 
   listAllAccounts(): AccountRecord[] {
@@ -1779,14 +1766,7 @@ export class FrontdoorStore {
       `,
       )
       .all() as Array<StoredAccountRow>;
-    return rows.map((row) => ({
-      accountId: row.account_id,
-      displayName: row.display_name,
-      ownerUserId: row.owner_user_id,
-      status: row.status === "suspended" ? "suspended" as const : row.status === "closed" ? "closed" as const : "active" as const,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    }));
+    return rows.map(accountFromRow);
   }
 
   updateAccount(accountId: string, updates: { displayName?: string; status?: string }): void {
@@ -1843,14 +1823,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          m.account_id,
-          m.user_id,
-          m.role,
-          m.invited_by,
-          m.joined_at_ms,
-          u.username,
-          u.email,
-          u.display_name
+          ${insertColumns("m.account_id m.user_id m.role m.invited_by m.joined_at_ms u.username u.email u.display_name")}
         FROM frontdoor_account_memberships m
         JOIN frontdoor_users u ON u.user_id = m.user_id
         WHERE m.account_id = ?
@@ -2318,20 +2291,7 @@ export class FrontdoorStore {
       `,
       )
       .all(serverId) as Array<StoredRecoveryPointRow>;
-    return rows.map((row) => ({
-      recoveryPointId: row.recovery_point_id,
-      serverId: row.server_id,
-      tenantId: row.tenant_id,
-      provider: row.provider,
-      providerArtifactId: row.provider_artifact_id,
-      captureType:
-        row.capture_type === "backup" || row.capture_type === "image"
-          ? row.capture_type
-          : "snapshot",
-      label: row.label,
-      notes: row.notes,
-      createdAtMs: row.created_at_ms,
-    }));
+    return rows.map(recoveryPointFromRow);
   }
 
   getServerRecoveryPoint(serverId: string, recoveryPointId: string): ServerRecoveryPointRecord | null {
@@ -2348,23 +2308,7 @@ export class FrontdoorStore {
       .get(serverId, recoveryPointId) as
       | StoredRecoveryPointRow
       | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      recoveryPointId: row.recovery_point_id,
-      serverId: row.server_id,
-      tenantId: row.tenant_id,
-      provider: row.provider,
-      providerArtifactId: row.provider_artifact_id,
-      captureType:
-        row.capture_type === "backup" || row.capture_type === "image"
-          ? row.capture_type
-          : "snapshot",
-      label: row.label,
-      notes: row.notes,
-      createdAtMs: row.created_at_ms,
-    };
+    return row ? recoveryPointFromRow(row) : null;
   }
 
   private mapPlatformManagedConnectionProfileRow(row: StoredManagedProfileRow): PlatformManagedConnectionProfileRecord {
@@ -2615,13 +2559,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          app_id,
-          display_name,
-          base_url,
-          auth_token_ref,
-          status,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("app_id display_name base_url auth_token_ref status created_at_ms updated_at_ms")}
         FROM frontdoor_product_control_plane_routes
         WHERE app_id = ?
         LIMIT 1
@@ -2853,22 +2791,7 @@ export class FrontdoorStore {
       .get(serverId) as
       | StoredSubscriptionRow
       | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      serverId: row.server_id,
-      accountId: row.account_id,
-      tier: row.tier,
-      status: row.status,
-      provider: row.provider,
-      customerId: row.customer_id ?? undefined,
-      subscriptionId: row.subscription_id ?? undefined,
-      periodStartMs: row.period_start_ms ?? undefined,
-      periodEndMs: row.period_end_ms ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    };
+    return row ? subscriptionFromRow(row) : null;
   }
 
   getServerSubscriptionsForAccount(accountId: string): ServerSubscriptionRecord[] {
@@ -2881,19 +2804,7 @@ export class FrontdoorStore {
       `,
       )
       .all(accountId) as Array<StoredSubscriptionRow>;
-    return rows.map((row) => ({
-      serverId: row.server_id,
-      accountId: row.account_id,
-      tier: row.tier,
-      status: row.status,
-      provider: row.provider,
-      customerId: row.customer_id ?? undefined,
-      subscriptionId: row.subscription_id ?? undefined,
-      periodStartMs: row.period_start_ms ?? undefined,
-      periodEndMs: row.period_end_ms ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    }));
+    return rows.map(subscriptionFromRow);
   }
 
   // ── App Subscription Methods ──────────────────────────────────────
@@ -2951,24 +2862,7 @@ export class FrontdoorStore {
       .get(accountId, normalizedAppId) as
       | StoredEntitlementRow
       | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      accountId: row.account_id,
-      appId: row.app_id,
-      planId: row.plan_id,
-      status: row.status,
-      provider: row.provider,
-      customerId: row.customer_id ?? undefined,
-      subscriptionId: row.subscription_id ?? undefined,
-      periodStartMs: row.period_start_ms ?? undefined,
-      periodEndMs: row.period_end_ms ?? undefined,
-      cancelledAtMs: row.cancelled_at_ms ?? undefined,
-      cancelAtMs: row.cancel_at_ms ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    };
+    return row ? appSubscriptionFromRow(row) : null;
   }
 
   getAppSubscriptionsForAccount(accountId: string): AppSubscriptionRecord[] {
@@ -2981,21 +2875,7 @@ export class FrontdoorStore {
       `,
       )
       .all(accountId) as Array<StoredEntitlementRow>;
-    return rows.map((row) => ({
-      accountId: row.account_id,
-      appId: row.app_id,
-      planId: row.plan_id,
-      status: row.status,
-      provider: row.provider,
-      customerId: row.customer_id ?? undefined,
-      subscriptionId: row.subscription_id ?? undefined,
-      periodStartMs: row.period_start_ms ?? undefined,
-      periodEndMs: row.period_end_ms ?? undefined,
-      cancelledAtMs: row.cancelled_at_ms ?? undefined,
-      cancelAtMs: row.cancel_at_ms ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    }));
+    return rows.map(appSubscriptionFromRow);
   }
 
   updateAppSubscription(accountId: string, appId: string, updates: {
@@ -3406,12 +3286,7 @@ export class FrontdoorStore {
   listPackageReleaseDependencies(releaseId: string): FrontdoorReleaseDependencyRecord[] {
     const rows = this.db.prepare(`
       SELECT
-        release_id,
-        dependency_class,
-        dependency_package_id,
-        version_constraint,
-        required_for_activate,
-        sort_order
+        ${insertColumns("release_id dependency_class dependency_package_id version_constraint required_for_activate sort_order", 8)}
       FROM frontdoor_release_dependencies
       WHERE release_id = ?
       ORDER BY sort_order ASC, dependency_package_id ASC
@@ -3575,11 +3450,7 @@ export class FrontdoorStore {
           )
       )
       SELECT
-        package_id,
-        display_name,
-        description,
-        release_id,
-        version
+        ${insertColumns("package_id display_name description release_id version", 8)}
       FROM ranked_adapter_releases
       WHERE row_number = 1
       ORDER BY display_name COLLATE NOCASE ASC, package_id ASC
@@ -3769,11 +3640,7 @@ export class FrontdoorStore {
         ${insertColumns("server_id requiring_kind requiring_package_id required_kind required_package_id version_constraint created_at_ms", 8)}
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(
-        server_id,
-        requiring_kind,
-        requiring_package_id,
-        required_kind,
-        required_package_id
+        ${insertColumns("server_id requiring_kind requiring_package_id required_kind required_package_id", 8)}
       ) DO UPDATE SET
         version_constraint = excluded.version_constraint
     `).run(
@@ -4014,11 +3881,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          server_id,
-          max_members,
-          max_monthly_tokens,
-          max_adapters,
-          max_concurrent_sessions
+          ${insertColumns("server_id max_members max_monthly_tokens max_adapters max_concurrent_sessions")}
         FROM frontdoor_server_limits
         WHERE server_id = ?
         LIMIT 1
@@ -4236,17 +4099,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          account_id,
-          invoice_id,
-          provider,
-          status,
-          amount_due,
-          currency,
-          hosted_invoice_url,
-          period_start_ms,
-          period_end_ms,
-          created_at_ms,
-          paid_at_ms
+          ${insertColumns("account_id invoice_id provider status amount_due currency hosted_invoice_url period_start_ms period_end_ms created_at_ms paid_at_ms")}
         FROM frontdoor_account_invoices
         WHERE account_id = ?
         ORDER BY created_at_ms DESC
@@ -4339,16 +4192,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          invite_id,
-          account_id,
-          created_by_user_id,
-          role,
-          scopes_json,
-          expires_at_ms,
-          created_at_ms,
-          redeemed_by_user_id,
-          redeemed_at_ms,
-          revoked_at_ms
+          ${insertColumns("invite_id account_id created_by_user_id role scopes_json expires_at_ms created_at_ms redeemed_by_user_id redeemed_at_ms revoked_at_ms")}
         FROM frontdoor_invites
         WHERE account_id = ?
         ORDER BY created_at_ms DESC
@@ -4406,17 +4250,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          invite_id,
-          account_id,
-          created_by_user_id,
-          role,
-          scopes_json,
-          token_hash,
-          expires_at_ms,
-          created_at_ms,
-          redeemed_by_user_id,
-          redeemed_at_ms,
-          revoked_at_ms
+          ${insertColumns("invite_id account_id created_by_user_id role scopes_json token_hash expires_at_ms created_at_ms redeemed_by_user_id redeemed_at_ms revoked_at_ms")}
         FROM frontdoor_invites
         WHERE invite_id = ?
         LIMIT 1
@@ -4640,21 +4474,7 @@ export class FrontdoorStore {
       .get(productId) as
       | StoredProductRow
       | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      productId: row.product_id,
-      displayName: row.display_name,
-      visibility: row.visibility,
-      tagline: row.tagline ?? undefined,
-      accentColor: row.accent_color ?? undefined,
-      logoSvg: row.logo_svg ?? undefined,
-      iconSvg: row.icon_svg ?? undefined,
-      manifestVersion: row.manifest_version ?? undefined,
-      homepageUrl: row.homepage_url ?? undefined,
-      onboardingOrigin: row.onboarding_origin ?? undefined,
-    };
+    return row ? productFromRow(row) : null;
   }
 
   listProducts(): ProductRecord[] {
@@ -4666,18 +4486,7 @@ export class FrontdoorStore {
       `,
       )
       .all() as Array<StoredProductRow>;
-    return rows.map((row) => ({
-      productId: row.product_id,
-      displayName: row.display_name,
-      visibility: row.visibility,
-      tagline: row.tagline ?? undefined,
-      accentColor: row.accent_color ?? undefined,
-      logoSvg: row.logo_svg ?? undefined,
-      iconSvg: row.icon_svg ?? undefined,
-      manifestVersion: row.manifest_version ?? undefined,
-      homepageUrl: row.homepage_url ?? undefined,
-      onboardingOrigin: row.onboarding_origin ?? undefined,
-    }));
+    return rows.map(productFromRow);
   }
 
   // ── Product Plans ─────────────────────────────────────────────────
@@ -4730,24 +4539,7 @@ export class FrontdoorStore {
       .get(planId) as
       | StoredPlanRow
       | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      planId: row.plan_id,
-      productId: row.product_id,
-      displayName: row.display_name,
-      description: row.description ?? undefined,
-      priceMonthly: row.price_monthly,
-      priceYearly: row.price_yearly ?? undefined,
-      stripePriceIdMonthly: row.stripe_price_id_monthly ?? undefined,
-      stripePriceIdYearly: row.stripe_price_id_yearly ?? undefined,
-      featuresJson: row.features_json ?? undefined,
-      limitsJson: row.limits_json ?? undefined,
-      isDefault: row.is_default === 1,
-      sortOrder: row.sort_order,
-      status: (row.status === "archived" ? "archived" : "active") as "active" | "archived",
-    };
+    return row ? planFromRow(row) : null;
   }
 
   listProductPlans(productId: string): ProductPlanRecord[] {
@@ -4760,21 +4552,7 @@ export class FrontdoorStore {
       `,
       )
       .all(productId) as Array<StoredPlanRow>;
-    return rows.map((row) => ({
-      planId: row.plan_id,
-      productId: row.product_id,
-      displayName: row.display_name,
-      description: row.description ?? undefined,
-      priceMonthly: row.price_monthly,
-      priceYearly: row.price_yearly ?? undefined,
-      stripePriceIdMonthly: row.stripe_price_id_monthly ?? undefined,
-      stripePriceIdYearly: row.stripe_price_id_yearly ?? undefined,
-      featuresJson: row.features_json ?? undefined,
-      limitsJson: row.limits_json ?? undefined,
-      isDefault: row.is_default === 1,
-      sortOrder: row.sort_order,
-      status: (row.status === "archived" ? "archived" : "active") as "active" | "archived",
-    }));
+    return rows.map(planFromRow);
   }
 
   getDefaultPlanForProduct(productId: string): ProductPlanRecord | null {
