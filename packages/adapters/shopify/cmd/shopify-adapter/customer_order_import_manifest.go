@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -324,43 +323,5 @@ func persistImmutableBytes(path string, raw []byte) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	random := make([]byte, 12)
-	if _, err := rand.Read(random); err != nil {
-		return err
-	}
-	tempPath := filepath.Join(filepath.Dir(path), ".backfill-"+hex.EncodeToString(random)+".tmp")
-	file, err := os.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	removeTemp := true
-	defer func() {
-		if removeTemp {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if _, err := file.Write(raw); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Link(tempPath, path); err != nil {
-		return err
-	}
-	if err := os.Remove(tempPath); err != nil {
-		return err
-	}
-	removeTemp = false
-	directory, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
+	return writeImmutableBackfillBytes(path, raw)
 }

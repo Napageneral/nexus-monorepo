@@ -454,6 +454,10 @@ func persistImmutableJSON(path string, value any) error {
 		return err
 	}
 	raw = append(raw, '\n')
+	return writeImmutableBackfillBytes(path, raw)
+}
+
+func writeImmutableBackfillBytes(path string, raw []byte) error {
 	random := make([]byte, 12)
 	if _, err := rand.Read(random); err != nil {
 		return err
