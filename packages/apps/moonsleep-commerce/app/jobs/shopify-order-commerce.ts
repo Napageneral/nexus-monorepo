@@ -595,55 +595,33 @@ async function projectShopifyCommerceEvent(ctx: ShopifyCommerceJobContext): Prom
     return { projected: false, reason: "not_shopify", record_id: recordId };
   }
   const family = asString(shopifyRecordSourceMetadata(record).family);
-  if (family === "order") {
-    let parsed: Extract<ParsedShopifyCommerceRecord, { family: "order" }>;
-    try {
-      parsed = parseShopifyOrderRecord(record);
-    } catch (error) {
-      return {
-        projected: false,
-        record_id: recordId,
-        completed: 0,
-        quarantined: 1,
-        projection_receipts: [commerceProjectionQuarantine("order", recordId, error)],
-      };
-    }
-    const result = await projectParsedShopifyOrder(ctx.nex, parsed);
+  if (family !== "order" && family !== "line_item") {
+    return { projected: false, reason: "not_order_or_line_item", record_id: recordId };
+  }
+  let parsed: ParsedShopifyCommerceRecord;
+  try {
+    parsed = family === "order" ? parseShopifyOrderRecord(record) : parseShopifyLineItemRecord(record);
+  } catch (error) {
     return {
-      projected: true,
-      family,
+      projected: false,
       record_id: recordId,
-      ...result,
-      completed: 1,
-      quarantined: 0,
-      projection_receipts: [commerceProjectionReceipt("order", recordId, result)],
+      completed: 0,
+      quarantined: 1,
+      projection_receipts: [commerceProjectionQuarantine(family, recordId, error)],
     };
   }
-  if (family === "line_item") {
-    let parsed: Extract<ParsedShopifyCommerceRecord, { family: "line_item" }>;
-    try {
-      parsed = parseShopifyLineItemRecord(record);
-    } catch (error) {
-      return {
-        projected: false,
-        record_id: recordId,
-        completed: 0,
-        quarantined: 1,
-        projection_receipts: [commerceProjectionQuarantine("line_item", recordId, error)],
-      };
-    }
-    const result = await projectParsedShopifyLineItem(ctx.nex, parsed);
-    return {
-      projected: true,
-      family,
-      record_id: recordId,
-      ...result,
-      completed: 1,
-      quarantined: 0,
-      projection_receipts: [commerceProjectionReceipt("line_item", recordId, result)],
-    };
-  }
-  return { projected: false, reason: "not_order_or_line_item", record_id: recordId };
+  const result = parsed.family === "order"
+    ? await projectParsedShopifyOrder(ctx.nex, parsed)
+    : await projectParsedShopifyLineItem(ctx.nex, parsed);
+  return {
+    projected: true,
+    family,
+    record_id: recordId,
+    ...result,
+    completed: 1,
+    quarantined: 0,
+    projection_receipts: [commerceProjectionReceipt(family, recordId, result)],
+  };
 }
 
 export default async function shopifyOrderCommerceJob(

@@ -270,14 +270,6 @@ export class TenantAutoProvisioner {
     }
   }
 
-  getTenantRecord(tenantId: string): TenantRecord | null {
-    const normalizedTenantId = normalizeText(tenantId);
-    if (!normalizedTenantId) {
-      return null;
-    }
-    return this.store.getTenant(normalizedTenantId);
-  }
-
   /** Check if an OIDC account already exists (i.e. user has been provisioned before). */
   getOidcAccount(params: { provider: string; subject: string }): OidcAccountRecord | null {
     return this.store.getOidcAccount(params);

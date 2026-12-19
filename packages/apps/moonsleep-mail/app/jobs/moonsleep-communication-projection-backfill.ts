@@ -1,5 +1,12 @@
 import { mailHandler, isIdempotencyPayloadMismatch, type JobScriptContext } from "./runtime.js";
-import { asBoolean, asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
+import { asBoolean, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
+import {
+  activeRunCount,
+  advanceCursor,
+  readScanCursor,
+  scanWindow,
+  scheduleContinuation,
+} from "./backfill-scan.js";
 import {
   MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_JOB_NAME,
   MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_MAX_ENQUEUE_BUDGET,
@@ -26,7 +33,6 @@ type RuntimeRecord = {
   received_at?: unknown;
   payload?: unknown;
 };
-type JobRun = { id?: unknown; status?: unknown };
 
 type ProjectionScanCursor = {
   timestamp: number;
@@ -61,27 +67,12 @@ function parseInput(ctx: JobScriptContext): ProjectionBackfillInput {
   if (!projectorJobId) {
     throw nonRetryable("projector_job_id is required in input or job configuration");
   }
-  const cursorTimestamp = asInteger(input.scan_before_timestamp, Number.NaN);
-  const cursorReceivedAt = asInteger(input.scan_before_received_at, Number.NaN);
-  const cursorId = asString(input.scan_before_id);
-  const cursorFieldsPresent = [
-    Number.isFinite(cursorTimestamp),
-    Number.isFinite(cursorReceivedAt),
-    Boolean(cursorId),
-  ].filter(Boolean).length;
-  if (cursorFieldsPresent !== 0 && cursorFieldsPresent !== 3) {
-    throw nonRetryable(
-      "scan cursor requires scan_before_timestamp, scan_before_received_at, and scan_before_id",
-    );
-  }
+  const scanCursor = readScanCursor(input);
   return {
     runToken,
     projectorJobId,
     scanOffset: bound("scan_offset", 0, 0, 100_000_000),
-    scanCursor:
-      cursorFieldsPresent === 3
-        ? { timestamp: cursorTimestamp, receivedAt: cursorReceivedAt, id: cursorId }
-        : null,
+    scanCursor,
     step: bound("step", 0, 0, 1_000_000),
     pageSize: bound("page_size", 100, 1, MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_MAX_PAGE_SIZE),
     remainingEnqueueBudget: bound("remaining_enqueue_budget", 100, 1, MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_MAX_ENQUEUE_BUDGET),
@@ -89,23 +80,6 @@ function parseInput(ctx: JobScriptContext): ProjectionBackfillInput {
     continuationDelayMs: bound("continuation_delay_ms", 2_000, 1_000, 300_000),
     continueAutomatically: asBoolean(input.continue_automatically, true),
   };
-}
-
-async function activeProjectorRunCount(
-  ctx: JobScriptContext,
-  projectorJobId: string,
-): Promise<number> {
-  const counts = await Promise.all(
-    ["queued", "running"].map(async (status) => {
-      const result = await ctx.invoke<{ runs?: JobRun[] }>("jobs.runs.list", {
-        job_definition_id: projectorJobId,
-        status,
-        limit: 1_000,
-      });
-      return Array.isArray(result.runs) ? result.runs.length : 0;
-    }),
-  );
-  return counts.reduce((total, count) => total + count, 0);
 }
 
 function projectionInput(classifierRecordId: string): Record<string, unknown> {
@@ -126,64 +100,11 @@ function controllerIdempotencyKey(runToken: string, step: number): string {
   return `moonsleep:communication-projection-backfill:${MOONSLEEP_COMMUNICATION_PROJECTOR_PRODUCER_VERSION}:${sha256(runToken)}:${step}`;
 }
 
-async function scheduleContinuation(params: {
-  ctx: JobScriptContext;
-  input: ProjectionBackfillInput;
-  nextScanOffset: number;
-  nextScanCursor: ProjectionScanCursor | null;
-  remainingEnqueueBudget: number;
-}): Promise<{ runId: string | null; availableAt: string | null; alreadyAdmitted: boolean }> {
-  if (!params.input.continueAutomatically || params.remainingEnqueueBudget <= 0) {
-    return { runId: null, availableAt: null, alreadyAdmitted: false };
-  }
-  const nextStep = params.input.step + 1;
-  const availableAt = new Date(Date.now() + params.input.continuationDelayMs).toISOString();
-  let invoked: { run?: JobRun };
-  try {
-    invoked = await params.ctx.invoke<{ run?: JobRun }>("jobs.invoke", {
-      job_id: params.ctx.job.id,
-      trigger_source: MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_TRIGGER,
-      input: {
-        run_token: params.input.runToken,
-        projector_job_id: params.input.projectorJobId,
-        scan_offset: params.nextScanOffset,
-        ...(params.nextScanCursor
-          ? {
-              scan_before_timestamp: params.nextScanCursor.timestamp,
-              scan_before_received_at: params.nextScanCursor.receivedAt,
-              scan_before_id: params.nextScanCursor.id,
-            }
-          : {}),
-        step: nextStep,
-        page_size: params.input.pageSize,
-        remaining_enqueue_budget: params.remainingEnqueueBudget,
-        max_outstanding: params.input.maxOutstanding,
-        continuation_delay_ms: params.input.continuationDelayMs,
-        continue_automatically: true,
-      },
-      available_at: availableAt,
-      max_attempts: 4,
-      idempotency_key: controllerIdempotencyKey(params.input.runToken, nextStep),
-    });
-  } catch (error) {
-    if (!isIdempotencyPayloadMismatch(error)) {
-      throw error;
-    }
-    // The pass's next step is already admitted, typically by an earlier attempt of this step that
-    // queued it before it was interrupted. That step carries the pass on; this one yields to it.
-    params.ctx.log.warn(
-      `MoonSleep communication projection backfill step=${params.input.step}: step ${nextStep} is already admitted; yielding to it`,
-    );
-    return { runId: null, availableAt: null, alreadyAdmitted: true };
-  }
-  return { runId: asString(invoked.run?.id) || null, availableAt, alreadyAdmitted: false };
-}
-
 async function executeMoonSleepCommunicationProjectionBackfill(
   ctx: JobScriptContext,
 ): Promise<Record<string, unknown>> {
   const input = parseInput(ctx);
-  const activeBefore = await activeProjectorRunCount(ctx, input.projectorJobId);
+  const activeBefore = await activeRunCount(ctx, input.projectorJobId);
   let capacity = Math.max(0, input.maxOutstanding - activeBefore);
   let examined = 0;
   let unrelatedSkipped = 0;
@@ -196,15 +117,7 @@ async function executeMoonSleepCommunicationProjectionBackfill(
   if (capacity > 0) {
     const listed = await ctx.invoke<{ records?: RuntimeRecord[] }>("records.list", {
       platform: "nex-derived",
-      limit: input.pageSize,
-      offset: input.scanCursor ? 0 : input.scanOffset,
-      ...(input.scanCursor
-        ? {
-            before_timestamp: input.scanCursor.timestamp,
-            before_received_at: input.scanCursor.receivedAt,
-            before_id: input.scanCursor.id,
-          }
-        : {}),
+      ...scanWindow(input),
     });
     records = Array.isArray(listed.records) ? listed.records : [];
     for (const record of records) {
@@ -212,16 +125,7 @@ async function executeMoonSleepCommunicationProjectionBackfill(
         break;
       }
       examined += 1;
-      const recordTimestamp = asInteger(record.timestamp, Number.NaN);
-      const recordReceivedAt = asInteger(record.received_at, Number.NaN);
-      const recordId = asString(record.id);
-      if (Number.isFinite(recordTimestamp) && Number.isFinite(recordReceivedAt) && recordId) {
-        nextScanCursor = {
-          timestamp: recordTimestamp,
-          receivedAt: recordReceivedAt,
-          id: recordId,
-        };
-      }
+      nextScanCursor = advanceCursor(nextScanCursor, record);
       const classifierRecordId = asString(record.id);
       const derivation = asObject(asObject(record.payload).derivation);
       const sourceRecordId = asString(derivation.source_record_id);
@@ -287,6 +191,10 @@ async function executeMoonSleepCommunicationProjectionBackfill(
       ? await scheduleContinuation({
           ctx,
           input,
+          target: { projector_job_id: input.projectorJobId },
+          trigger: MOONSLEEP_COMMUNICATION_PROJECTION_BACKFILL_TRIGGER,
+          label: "communication projection",
+          controllerIdempotencyKey,
           nextScanOffset,
           nextScanCursor,
           remainingEnqueueBudget,

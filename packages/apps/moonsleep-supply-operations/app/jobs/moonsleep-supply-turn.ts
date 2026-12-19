@@ -146,6 +146,30 @@ export async function ensureMoonSleepSupplyAgentSession(params: {
   modelConfigId: string;
   nowMs: number;
 }): Promise<string> {
+  return ensureSupplySession(params, null);
+}
+
+async function ensureSupplySession(
+  params: {
+    store: MoonSleepSupplyAgentSessionStore;
+    agentEntityId: string;
+    workspaceId: string;
+    roleConfigId: string;
+    modelConfigId: string;
+    nowMs: number;
+  },
+  child: { loopId: string; managerSessionId: string } | null,
+): Promise<string> {
+  function generationFor(id: string) {
+    if (!child) {
+      return moonSleepSupplyMainSessionGeneration(id);
+    }
+    const parsed = moonSleepSupplyLoopSessionGeneration(id);
+    return parsed && parsed.loopId === child.loopId ? parsed.generation : null;
+  }
+  const rollAfter = child
+    ? MOONSLEEP_SUPPLY_LOOP_SESSION_ROLL_AFTER_MESSAGES
+    : MOONSLEEP_SUPPLY_OPERATIONS_MAIN_SESSION_ROLL_AFTER_MESSAGES;
   const candidates = await params.store.listAgentSessions({
     workspace_id: params.workspaceId,
     entity_id: params.agentEntityId,
@@ -153,7 +177,7 @@ export async function ensureMoonSleepSupplyAgentSession(params: {
   });
   const generations = candidates
     .filter((session) => session.status !== "deleted")
-    .map((session) => ({ session, generation: moonSleepSupplyMainSessionGeneration(session.id) }))
+    .map((session) => ({ session, generation: generationFor(session.id) }))
     .filter(
       (entry): entry is { session: (typeof candidates)[number]; generation: number } =>
         entry.generation !== null,
@@ -164,14 +188,13 @@ export async function ensureMoonSleepSupplyAgentSession(params: {
   if (existing) {
     const transcript = await params.store.listAgentSessionMessages(
       existing.id,
-      MOONSLEEP_SUPPLY_OPERATIONS_MAIN_SESSION_ROLL_AFTER_MESSAGES *
-        MAIN_SESSION_ROLL_READ_MULTIPLIER,
+      rollAfter * MAIN_SESSION_ROLL_READ_MULTIPLIER,
     );
     const conversation = transcript.filter((message) => {
       const role = asString(asObject(message).role);
       return role === "user" || role === "assistant";
     });
-    if (conversation.length >= MOONSLEEP_SUPPLY_OPERATIONS_MAIN_SESSION_ROLL_AFTER_MESSAGES) {
+    if (conversation.length >= rollAfter) {
       generation += 1;
       existing = undefined;
     }
@@ -179,18 +202,22 @@ export async function ensureMoonSleepSupplyAgentSession(params: {
   if (existing) {
     if (
       existing.role_config_id !== params.roleConfigId ||
-      existing.model_config_id !== params.modelConfigId
+      existing.model_config_id !== params.modelConfigId ||
+      (child && existing.parent_session_id !== child.managerSessionId)
     ) {
       await params.store.upsertAgentSession({
         ...existing,
         role_config_id: params.roleConfigId,
         model_config_id: params.modelConfigId,
+        ...(child ? { parent_session_id: child.managerSessionId } : {}),
         updated_at: params.nowMs,
       });
     }
     return existing.id;
   }
-  const sessionId = moonSleepSupplyMainSessionId(generation);
+  const sessionId = child
+    ? moonSleepSupplyLoopSessionId(child.loopId, generation)
+    : moonSleepSupplyMainSessionId(generation);
   await params.store.upsertAgentSession({
     id: sessionId,
     conversation_id: null,
@@ -198,12 +225,12 @@ export async function ensureMoonSleepSupplyAgentSession(params: {
     workspace_id: params.workspaceId,
     role_config_id: params.roleConfigId,
     model_config_id: params.modelConfigId,
-    parent_session_id: null,
+    parent_session_id: child ? child.managerSessionId : null,
     created_at: params.nowMs,
     updated_at: params.nowMs,
     status: "active",
     origin: SESSION_ORIGIN,
-    origin_session_id: null,
+    origin_session_id: child ? child.managerSessionId : null,
   });
   return sessionId;
 }
@@ -227,71 +254,10 @@ export async function ensureMoonSleepSupplyLoopSession(params: {
   modelConfigId: string;
   nowMs: number;
 }): Promise<string> {
-  const candidates = await params.store.listAgentSessions({
-    workspace_id: params.workspaceId,
-    entity_id: params.agentEntityId,
-    limit: 1000,
+  return ensureSupplySession(params, {
+    loopId: params.loopId,
+    managerSessionId: params.managerSessionId,
   });
-  const generations = candidates
-    .filter((session) => session.status !== "deleted")
-    .map((session) => ({ session, parsed: moonSleepSupplyLoopSessionGeneration(session.id) }))
-    .filter(
-      (
-        entry,
-      ): entry is {
-        session: (typeof candidates)[number];
-        parsed: { loopId: string; generation: number };
-      } => entry.parsed !== null && entry.parsed.loopId === params.loopId,
-    )
-    .toSorted((a, b) => b.parsed.generation - a.parsed.generation);
-  let existing: (typeof candidates)[number] | undefined = generations[0]?.session;
-  let generation = generations[0]?.parsed.generation ?? 1;
-  if (existing) {
-    const transcript = await params.store.listAgentSessionMessages(
-      existing.id,
-      MOONSLEEP_SUPPLY_LOOP_SESSION_ROLL_AFTER_MESSAGES * MAIN_SESSION_ROLL_READ_MULTIPLIER,
-    );
-    const conversation = transcript.filter((message) => {
-      const role = asString(asObject(message).role);
-      return role === "user" || role === "assistant";
-    });
-    if (conversation.length >= MOONSLEEP_SUPPLY_LOOP_SESSION_ROLL_AFTER_MESSAGES) {
-      generation += 1;
-      existing = undefined;
-    }
-  }
-  if (existing) {
-    if (
-      existing.role_config_id !== params.roleConfigId ||
-      existing.model_config_id !== params.modelConfigId ||
-      existing.parent_session_id !== params.managerSessionId
-    ) {
-      await params.store.upsertAgentSession({
-        ...existing,
-        role_config_id: params.roleConfigId,
-        model_config_id: params.modelConfigId,
-        parent_session_id: params.managerSessionId,
-        updated_at: params.nowMs,
-      });
-    }
-    return existing.id;
-  }
-  const sessionId = moonSleepSupplyLoopSessionId(params.loopId, generation);
-  await params.store.upsertAgentSession({
-    id: sessionId,
-    conversation_id: null,
-    entity_id: params.agentEntityId,
-    workspace_id: params.workspaceId,
-    role_config_id: params.roleConfigId,
-    model_config_id: params.modelConfigId,
-    parent_session_id: params.managerSessionId,
-    created_at: params.nowMs,
-    updated_at: params.nowMs,
-    status: "active",
-    origin: SESSION_ORIGIN,
-    origin_session_id: params.managerSessionId,
-  });
-  return sessionId;
 }
 
 export type SupplyGuidance = { text: string; given_at: string | null };

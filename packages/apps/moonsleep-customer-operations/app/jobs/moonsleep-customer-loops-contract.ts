@@ -2,7 +2,6 @@ import { MOONSLEEP_LOOP_POLICY } from "./moonsleep-loop-policy.js";
 import {
   emailDomain,
   loopActorEntityId,
-  loopConfigurationReceipt,
   loopConfigurationReceiptId,
   loopEventObservationSchema,
   loopEvidenceKeys,
@@ -352,15 +351,6 @@ export function moonSleepLoopEvidenceKeys(
   recordId: string,
 ): { episode: string; fact: string; set: string; factId: string } {
   return loopEvidenceKeys(MOONSLEEP_CUSTOMER_LOOP_PROFILE, loopId, recordId);
-}
-
-/** The governed-configuration receipt the loop writes cite; its hash is over this exact body. */
-export function moonSleepLoopConfigurationReceipt(actorEntityId: string): {
-  id: string;
-  sha256: string;
-  body: Record<string, unknown>;
-} {
-  return loopConfigurationReceipt(MOONSLEEP_CUSTOMER_LOOP_PROFILE, actorEntityId);
 }
 
 /**
