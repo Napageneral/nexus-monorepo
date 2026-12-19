@@ -41,20 +41,3 @@ export async function loadDebug(state: DebugState) {
     state.debugLoading = false;
   }
 }
-
-export async function callDebugMethod(state: DebugState) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  state.debugCallError = null;
-  state.debugCallResult = null;
-  try {
-    const params = state.debugCallParams.trim()
-      ? (JSON.parse(state.debugCallParams) as unknown)
-      : {};
-    const res = await state.client.request(state.debugCallMethod.trim(), params);
-    state.debugCallResult = JSON.stringify(res, null, 2);
-  } catch (err) {
-    state.debugCallError = String(err);
-  }
-}

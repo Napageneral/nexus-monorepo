@@ -24,21 +24,3 @@ export function parseAgentSessionKey(
   }
   return { agentId, rest };
 }
-
-export function isSubagentSessionKey(sessionKey: string | undefined | null): boolean {
-  const raw = (sessionKey ?? "").trim();
-  if (!raw) {
-    return false;
-  }
-  const normalized = raw.toLowerCase();
-  if (
-    normalized.startsWith("subagent:") ||
-    normalized.startsWith("worker:") ||
-    normalized.startsWith("meeseeks:")
-  ) {
-    return true;
-  }
-  const parsed = parseAgentSessionKey(raw);
-  const rest = (parsed?.rest ?? "").toLowerCase();
-  return rest.startsWith("subagent:") || rest.startsWith("worker:") || rest.startsWith("meeseeks:");
-}
