@@ -240,6 +240,10 @@ function sendJson(res: ServerResponse, status: number, payload: JsonResponse): v
   res.end(body);
 }
 
+function sendJsonError(res: ServerResponse, status: number, error: string): void {
+  sendJson(res, status, { ok: false, error });
+}
+
 function sendText(res: ServerResponse, status: number, body: string): void {
   res.statusCode = status;
   res.setHeader("content-type", "text/plain; charset=utf-8");
@@ -6772,10 +6776,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (isMutationMethod(method) && !isSameOriginBrowserMutation(req, config.baseUrl)) {
-        sendJson(res, 403, {
-          ok: false,
-          error: "origin_not_allowed",
-        });
+        sendJsonError(res, 403, "origin_not_allowed");
         logFrontdoorEvent("origin_rejected", {
           request_id: requestId,
           method,
@@ -6883,10 +6884,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/accounts") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const { accounts, activeAccount } = resolveAccessibleAccountsForSession(session);
@@ -6914,27 +6912,18 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const selectedAccountId =
           typeof body.account_id === "string" ? body.account_id.trim() : "";
         if (!selectedAccountId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_account_id",
-          });
+          sendJsonError(res, 400, "missing_account_id");
           return;
         }
         const user = store.getUserById(session.principal.userId);
         if (!user || user.disabled) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "user_not_found",
-          });
+          sendJsonError(res, 401, "user_not_found");
           return;
         }
         const accounts = store.getAccountsForUser(user.userId);
         const account = accounts.find((item) => item.accountId === selectedAccountId) ?? null;
         if (!account) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "account_not_found",
-          });
+          sendJsonError(res, 404, "account_not_found");
           return;
         }
         const selectedServer =
@@ -6987,10 +6976,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/auth/login") {
         if (config.passwordAuthEnabled === false) {
-          sendJson(res, 403, {
-            ok: false,
-            error: "password_auth_disabled",
-          });
+          sendJsonError(res, 403, "password_auth_disabled");
           return;
         }
         if (
@@ -7023,10 +7009,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             });
             return;
           }
-          sendJson(res, 401, {
-            ok: false,
-            error: "invalid_credentials",
-          });
+          sendJsonError(res, 401, "invalid_credentials");
           logFrontdoorEvent("auth_login_failed", {
             request_id: requestId,
             username: username || null,
@@ -7080,10 +7063,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       // ── Signup (password-based registration) ──────────────────────
       if (method === "POST" && pathname === "/api/auth/signup") {
         if (config.passwordAuthEnabled === false) {
-          sendJson(res, 403, {
-            ok: false,
-            error: "password_auth_disabled",
-          });
+          sendJsonError(res, 403, "password_auth_disabled");
           return;
         }
         if (
@@ -7384,10 +7364,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/apps/owned") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const accounts = store.getAccountsForUser(session.principal.userId);
@@ -7447,26 +7424,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && appPurchaseRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const appId = normalizeAppId(decodeURIComponent(appPurchaseRouteMatch[1] ?? ""));
         if (!isValidAppId(appId)) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "invalid_app_id",
-          });
+          sendJsonError(res, 400, "invalid_app_id");
           return;
         }
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "app_not_found",
-          });
+          sendJsonError(res, 404, "app_not_found");
           return;
         }
         const body =
@@ -7577,10 +7545,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/servers") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const { activeAccount } = resolveAccessibleAccountsForSession(session);
@@ -7625,10 +7590,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             ? selectBody.server_id.trim()
             : "";
         if (!selectServerId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const userServers = store.getServersForUser(
@@ -7638,10 +7600,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           (s) => s.serverId === selectServerId,
         );
         if (!targetServer) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "server_not_found",
-          });
+          sendJsonError(res, 404, "server_not_found");
           return;
         }
         const selectPrincipal: Principal = {
@@ -7662,17 +7621,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && pathname === "/api/servers") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         if (!isServerCreatorAuthorized(session.principal)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: "server_creation_forbidden",
-          });
+          sendJsonError(res, 403, "server_creation_forbidden");
           return;
         }
         const body =
@@ -7694,18 +7647,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             : undefined;
         const requestedServerClass = parseRequestedServerClass(body.server_class);
         if (!requestedServerClass) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "invalid_server_class",
-          });
+          sendJsonError(res, 400, "invalid_server_class");
           return;
         }
         const requestedDeploymentClass = parseRequestedServerDeploymentClass(body.deployment_class);
         if (!requestedDeploymentClass) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "invalid_deployment_class",
-          });
+          sendJsonError(res, 400, "invalid_deployment_class");
           return;
         }
         try {
@@ -7762,10 +7709,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             },
           });
         } catch (error) {
-          sendJson(res, 400, {
-            ok: false,
-            error: String(error),
-          });
+          sendJsonError(res, 400, String(error));
         }
         return;
       }
@@ -7776,27 +7720,18 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (serverRecoveryPointsRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverRecoveryPointsRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         if (method === "GET") {
           const access = resolveServerReadAccess({ session, serverId });
           if (!access.ok) {
-            sendJson(res, access.status, {
-              ok: false,
-              error: access.error,
-            });
+            sendJsonError(res, access.status, access.error);
             return;
           }
           const items = store.listServerRecoveryPoints(access.server.serverId);
@@ -7822,10 +7757,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             (await readJsonBody<{ label?: string; notes?: string | null }>(req)) ?? {};
           const label = typeof body.label === "string" ? body.label.trim() : "";
           if (!label) {
-            sendJson(res, 400, {
-              ok: false,
-              error: "missing_recovery_point_label",
-            });
+            sendJsonError(res, 400, "missing_recovery_point_label");
             return;
           }
           const created = await createNamedRecoveryPoint({
@@ -7835,10 +7767,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             notes: typeof body.notes === "string" ? body.notes.trim() : null,
           });
           if (!created.ok) {
-            sendJson(res, created.status, {
-              ok: false,
-              error: created.error,
-            });
+            sendJsonError(res, created.status, created.error);
             return;
           }
           sendJson(res, 200, {
@@ -7858,10 +7787,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           return;
         }
-        sendJson(res, 405, {
-          ok: false,
-          error: "method_not_allowed",
-        });
+        sendJsonError(res, 405, "method_not_allowed");
         return;
       }
 
@@ -7869,26 +7795,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && serverArchiveRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverArchiveRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const archived = await archiveServer({ session, serverId });
         if (!archived.ok) {
-          sendJson(res, archived.status, {
-            ok: false,
-            error: archived.error,
-          });
+          sendJsonError(res, archived.status, archived.error);
           return;
         }
         sendJson(res, 200, {
@@ -7906,26 +7823,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && serverRestoreRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverRestoreRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const restored = await restoreServer({ session, serverId });
         if (!restored.ok) {
-          sendJson(res, restored.status, {
-            ok: false,
-            error: restored.error,
-          });
+          sendJsonError(res, restored.status, restored.error);
           return;
         }
         sendJson(res, 200, {
@@ -7943,34 +7851,22 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && serverDestroyRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverDestroyRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const body = (await readJsonBody<{ confirm?: boolean }>(req)) ?? {};
         if (body.confirm !== true) {
-          sendJson(res, 409, {
-            ok: false,
-            error: "destructive_confirmation_required",
-          });
+          sendJsonError(res, 409, "destructive_confirmation_required");
           return;
         }
         const destroyed = await destroyServer({ session, serverId });
         if (!destroyed.ok) {
-          sendJson(res, destroyed.status, {
-            ok: false,
-            error: destroyed.error,
-          });
+          sendJsonError(res, destroyed.status, destroyed.error);
           return;
         }
         sendJson(res, 200, {
@@ -7988,18 +7884,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (serverRouteMatch && serverRouteMatch[1] !== "create" && serverRouteMatch[1] !== "provisioning") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         if (method === "GET") {
@@ -8008,10 +7898,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             serverId,
           });
           if (!access.ok) {
-            sendJson(res, access.status, {
-              ok: false,
-              error: access.error,
-            });
+            sendJsonError(res, access.status, access.error);
             return;
           }
           const installs = store.getServerEffectiveAppInstalls(serverId);
@@ -8040,10 +7927,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             serverId,
           });
           if (!access.ok) {
-            sendJson(res, access.status, {
-              ok: false,
-              error: access.error,
-            });
+            sendJsonError(res, access.status, access.error);
             return;
           }
           const patchBody =
@@ -8053,10 +7937,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
               ? patchBody.display_name.trim()
               : null;
           if (!newDisplayName) {
-            sendJson(res, 400, {
-              ok: false,
-              error: "missing_display_name",
-            });
+            sendJsonError(res, 400, "missing_display_name");
             return;
           }
           store.updateServer(access.server.serverId, {
@@ -8069,10 +7950,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           return;
         }
-        sendJson(res, 405, {
-          ok: false,
-          error: "method_not_allowed",
-        });
+        sendJsonError(res, 405, "method_not_allowed");
         return;
       }
 
@@ -8082,19 +7960,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && serverAppInstallStatusRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverAppInstallStatusRouteMatch[1] ?? "").trim();
         const appId = normalizeAppId(decodeURIComponent(serverAppInstallStatusRouteMatch[2] ?? ""));
         if (!serverId || !isValidAppId(appId)) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "invalid_install_status_request",
-          });
+          sendJsonError(res, 400, "invalid_install_status_request");
           return;
         }
         const context = resolveActiveServerContext({
@@ -8102,10 +7974,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId: serverId,
         });
         if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-          });
+          sendJsonError(res, context.status, context.error);
           return;
         }
         const entitlement =
@@ -8135,34 +8004,22 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && serverAppInstallRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverAppInstallRouteMatch[1] ?? "").trim();
         const appId = normalizeAppId(decodeURIComponent(serverAppInstallRouteMatch[2] ?? ""));
         if (!serverId || !isValidAppId(appId)) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "invalid_install_request",
-          });
+          sendJsonError(res, 400, "invalid_install_request");
           return;
         }
         if (appId === "console") {
-          sendJson(res, 400, {
-            ok: false,
-            error: "system_app_install_not_allowed",
-          });
+          sendJsonError(res, 400, "system_app_install_not_allowed");
           return;
         }
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "app_not_found",
-          });
+          sendJsonError(res, 404, "app_not_found");
           return;
         }
         const access = resolveServerAdminAccess({
@@ -8170,10 +8027,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId,
         });
         if (!access.ok) {
-          sendJson(res, access.status, {
-            ok: false,
-            error: access.error,
-          });
+          sendJsonError(res, access.status, access.error);
           return;
         }
         // Use new SSH/SCP-based install pipeline
@@ -8528,18 +8382,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && serverAppsRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverAppsRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const access = resolveServerReadAccess({
@@ -8547,10 +8395,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId,
         });
         if (!access.ok) {
-          sendJson(res, access.status, {
-            ok: false,
-            error: access.error,
-          });
+          sendJsonError(res, access.status, access.error);
           return;
         }
         let runtimeApps:
@@ -8668,10 +8513,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && pathname === "/api/entry/execute") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const body =
@@ -8686,18 +8528,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const requestedServerId = readOptionalString(body.server_id) ?? null;
         const createNewServer = body.create_new_server === true;
         if (!appId || !isValidAppId(appId)) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "invalid_app_id",
-          });
+          sendJsonError(res, 400, "invalid_app_id");
           return;
         }
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "app_not_found",
-          });
+          sendJsonError(res, 404, "app_not_found");
           return;
         }
         const planResult = resolveEntryActionPlan({
@@ -8707,10 +8543,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId,
         });
         if (!planResult.ok) {
-          sendJson(res, planResult.status, {
-            ok: false,
-            error: planResult.error,
-          });
+          sendJsonError(res, planResult.status, planResult.error);
           return;
         }
         const requestedAction: EntryResolveAction = createNewServer
@@ -8754,10 +8587,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           }
           if (requestedAction === "purchase_app_then_install" || requestedAction === "install_on_selected_server") {
             if (!targetServerId) {
-              sendJson(res, 409, {
-                ok: false,
-                error: "server_selection_required",
-              });
+              sendJsonError(res, 409, "server_selection_required");
               return;
             }
             // Check entitlement via account-level app subscription
@@ -8926,28 +8756,19 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/entry/resolve") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const appId = normalizeAppId(url.searchParams.get("app_id") ?? "");
         const entrySource = (url.searchParams.get("entry_source") ?? "").trim() || null;
         const requestedServerId = (url.searchParams.get("server_id") ?? "").trim() || null;
         if (!appId || !isValidAppId(appId)) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "invalid_app_id",
-          });
+          sendJsonError(res, 400, "invalid_app_id");
           return;
         }
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "app_not_found",
-          });
+          sendJsonError(res, 404, "app_not_found");
           return;
         }
         const planResult = resolveEntryActionPlan({
@@ -8957,10 +8778,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId,
         });
         if (!planResult.ok) {
-          sendJson(res, planResult.status, {
-            ok: false,
-            error: planResult.error,
-          });
+          sendJsonError(res, planResult.status, planResult.error);
           return;
         }
         sendJson(res, 200, {
@@ -8983,18 +8801,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (serverRuntimeTokenRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverRuntimeTokenRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const access = resolveServerAdminAccess({
@@ -9002,10 +8814,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId: serverId,
         });
         if (!access.ok) {
-          sendJson(res, access.status, {
-            ok: false,
-            error: access.error,
-          });
+          sendJsonError(res, access.status, access.error);
           return;
         }
         if (method === "DELETE") {
@@ -9026,10 +8835,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           return;
         }
-        sendJson(res, 405, {
-          ok: false,
-          error: "method_not_allowed",
-        });
+        sendJsonError(res, 405, "method_not_allowed");
         return;
       }
 
@@ -9039,18 +8845,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && serverRuntimeTokenSetRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverRuntimeTokenSetRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const access2 = resolveServerAdminAccess({
@@ -9058,19 +8858,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId: serverId,
         });
         if (!access2.ok) {
-          sendJson(res, access2.status, {
-            ok: false,
-            error: access2.error,
-          });
+          sendJsonError(res, access2.status, access2.error);
           return;
         }
         const body = (await readJsonBody<{ token?: string }>(req)) ?? {};
         const token = typeof body.token === "string" ? body.token.trim() : "";
         if (!token) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_runtime_auth_token",
-          });
+          sendJsonError(res, 400, "missing_runtime_auth_token");
           return;
         }
         store.updateServer(access2.server.serverId, {
@@ -9097,18 +8891,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && serverRuntimeTokenRotateRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(serverRuntimeTokenRotateRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const access3 = resolveServerAdminAccess({
@@ -9116,10 +8904,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId: serverId,
         });
         if (!access3.ok) {
-          sendJson(res, access3.status, {
-            ok: false,
-            error: access3.error,
-          });
+          sendJsonError(res, access3.status, access3.error);
           return;
         }
         const rotatedToken = randomToken(40);
@@ -9144,17 +8929,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/operator/servers") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         if (!hasGlobalOperatorAccess(session.principal)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: "operator_forbidden",
-          });
+          sendJsonError(res, 403, "operator_forbidden");
           return;
         }
         const items = store.listAllServers().map((server) => {
@@ -9200,18 +8979,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && launchDiagnosticsRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(launchDiagnosticsRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const context = resolveActiveServerContext({
@@ -9219,10 +8992,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId: serverId,
         });
         if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-          });
+          sendJsonError(res, context.status, context.error);
           return;
         }
         const [runtimeHealthInitial, runtimeApps] = await Promise.all([
@@ -9324,18 +9094,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && usageRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(usageRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const context = resolveActiveServerContext({
@@ -9343,10 +9107,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId: serverId,
         });
         if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-          });
+          sendJsonError(res, context.status, context.error);
           return;
         }
         const usage = store.getServerUsageSummary({
@@ -9370,18 +9131,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && billingCheckoutRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(billingCheckoutRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const context = resolveActiveServerContext({
@@ -9389,17 +9144,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId: serverId,
         });
         if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-          });
+          sendJsonError(res, context.status, context.error);
           return;
         }
         if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: "billing_forbidden",
-          });
+          sendJsonError(res, 403, "billing_forbidden");
           return;
         }
         const body =
@@ -9442,10 +9191,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         } catch (error) {
           const message = String(error);
           const status = message.includes("billing_unconfigured") ? 503 : 400;
-          sendJson(res, status, {
-            ok: false,
-            error: message,
-          });
+          sendJsonError(res, status, message);
         }
         return;
       }
@@ -9454,18 +9200,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && billingSubscriptionRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(billingSubscriptionRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const context = resolveActiveServerContext({
@@ -9473,17 +9213,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId: serverId,
         });
         if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-          });
+          sendJsonError(res, context.status, context.error);
           return;
         }
         if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: "billing_forbidden",
-          });
+          sendJsonError(res, 403, "billing_forbidden");
           return;
         }
         const subscription = store.getServerSubscription(context.server.serverId);
@@ -9512,18 +9246,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && billingInvoicesRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(billingInvoicesRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const context = resolveActiveServerContext({
@@ -9531,17 +9259,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           requestedServerId: serverId,
         });
         if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-          });
+          sendJsonError(res, context.status, context.error);
           return;
         }
         if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: "billing_forbidden",
-          });
+          sendJsonError(res, 403, "billing_forbidden");
           return;
         }
         const invoices = store.listAccountInvoices({
@@ -9672,10 +9394,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/billing/webhook") {
         if (config.billing.provider === "none") {
-          sendJson(res, 404, {
-            ok: false,
-            error: "billing_unconfigured",
-          });
+          sendJsonError(res, 404, "billing_unconfigured");
           return;
         }
         const rawBody = await readRawBody(req);
@@ -9687,10 +9406,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             rawBody,
           });
         } catch (error) {
-          sendJson(res, 400, {
-            ok: false,
-            error: String(error),
-          });
+          sendJsonError(res, 400, String(error));
           return;
         }
         const billingEventAccountId =
@@ -9742,10 +9458,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             status: "error",
             errorText: String(error),
           });
-          sendJson(res, 500, {
-            ok: false,
-            error: String(error),
-          });
+          sendJsonError(res, 500, String(error));
         }
         return;
       }
@@ -10111,10 +9824,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/servers/provisioning/status") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         if (!autoProvisioner) {
@@ -10148,10 +9858,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             store,
           })
         ) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "request_not_found",
-          });
+          sendJsonError(res, 404, "request_not_found");
           return;
         }
         sendJson(res, 200, {
@@ -10178,26 +9885,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "DELETE" && inviteRevokeRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(inviteRevokeRouteMatch[1] ?? "").trim();
         const inviteId = decodeURIComponent(inviteRevokeRouteMatch[2] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         if (!inviteId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_invite_id",
-          });
+          sendJsonError(res, 400, "missing_invite_id");
           return;
         }
         const access = resolveServerAdminAccess({
@@ -10205,10 +9903,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId: serverId,
         });
         if (!access.ok) {
-          sendJson(res, access.status, {
-            ok: false,
-            error: access.error,
-          });
+          sendJsonError(res, access.status, access.error);
           return;
         }
         const revoked = store.revokeInvite(inviteId);
@@ -10231,18 +9926,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (inviteRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const serverId = decodeURIComponent(inviteRouteMatch[1] ?? "").trim();
         if (!serverId) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_server_id",
-          });
+          sendJsonError(res, 400, "missing_server_id");
           return;
         }
         const access = resolveServerAdminAccess({
@@ -10250,10 +9939,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId: serverId,
         });
         if (!access.ok) {
-          sendJson(res, access.status, {
-            ok: false,
-            error: access.error,
-          });
+          sendJsonError(res, access.status, access.error);
           return;
         }
         if (method === "GET") {
@@ -10338,36 +10024,24 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
               invite_id: invite.inviteId,
             });
           } catch (error) {
-            sendJson(res, 400, {
-              ok: false,
-              error: String(error),
-            });
+            sendJsonError(res, 400, String(error));
           }
           return;
         }
-        sendJson(res, 405, {
-          ok: false,
-          error: "method_not_allowed",
-        });
+        sendJsonError(res, 405, "method_not_allowed");
         return;
       }
 
       if (method === "POST" && pathname === "/api/invites/redeem") {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         const body = (await readJsonBody<{ token?: string }>(req)) ?? {};
         const token = typeof body.token === "string" ? body.token.trim() : "";
         if (!token) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_invite_token",
-          });
+          sendJsonError(res, 400, "missing_invite_token");
           return;
         }
         try {
@@ -10403,20 +10077,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         } catch (error) {
           const message = String(error);
           const status = message.includes("members_limit_reached") ? 403 : 400;
-          sendJson(res, status, {
-            ok: false,
-            error: message,
-          });
+          sendJsonError(res, status, message);
         }
         return;
       }
 
       if (method === "GET" && pathname === "/api/auth/oidc/start") {
         if (!config.oidcEnabled) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "oidc_disabled",
-          });
+          sendJsonError(res, 400, "oidc_disabled");
           return;
         }
         const provider = url.searchParams.get("provider") ?? "default";
@@ -10432,30 +10100,21 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           res.setHeader("location", started.redirectUrl);
           res.end();
         } catch (error) {
-          sendJson(res, 400, {
-            ok: false,
-            error: String(error),
-          });
+          sendJsonError(res, 400, String(error));
         }
         return;
       }
 
       if (method === "GET" && pathname.startsWith("/api/auth/oidc/callback/")) {
         if (!config.oidcEnabled) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "oidc_disabled",
-          });
+          sendJsonError(res, 400, "oidc_disabled");
           return;
         }
         const provider = pathname.slice("/api/auth/oidc/callback/".length).trim();
         const state = url.searchParams.get("state") ?? "";
         const code = url.searchParams.get("code") ?? "";
         if (!provider || !state || !code) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_oidc_callback_params",
-          });
+          sendJsonError(res, 400, "missing_oidc_callback_params");
           return;
         }
         try {
@@ -10770,10 +10429,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             }
           }
         } catch (error) {
-          sendJson(res, 401, {
-            ok: false,
-            error: String(error),
-          });
+          sendJsonError(res, 401, String(error));
         }
         return;
       }
@@ -10791,10 +10447,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           },
         });
         if (!contextResult.ok) {
-          sendJson(res, contextResult.status, {
-            ok: false,
-            error: contextResult.error,
-          });
+          sendJsonError(res, contextResult.status, contextResult.error);
           logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
             request_id: requestId,
             error: contextResult.error,
@@ -10804,10 +10457,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const managedContext = contextResult.value;
         const install = store.getServerAppInstall(managedContext.server.serverId, managedContext.appId);
         if (!install || install.status !== "installed") {
-          sendJson(res, 403, {
-            ok: false,
-            error: "app_not_installed_on_server",
-          });
+          sendJsonError(res, 403, "app_not_installed_on_server");
           logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
             request_id: requestId,
             server_id: managedContext.server.serverId,
@@ -10826,10 +10476,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           context: managedContext,
         });
         if (!ownerResult.ok) {
-          sendJson(res, ownerResult.status, {
-            ok: false,
-            error: ownerResult.error,
-          });
+          sendJsonError(res, ownerResult.status, ownerResult.error);
           logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
             request_id: requestId,
             server_id: managedContext.server.serverId,
@@ -10847,10 +10494,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (owner.ownerKind === "platform_control_plane") {
           const profile = owner.profile;
           if (profile.service !== managedContext.service) {
-            sendJson(res, 400, {
-              ok: false,
-              error: "service_mismatch",
-            });
+            sendJsonError(res, 400, "service_mismatch");
             logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
               request_id: requestId,
               server_id: managedContext.server.serverId,
@@ -10866,10 +10510,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             return;
           }
           if (profile.flowKind !== "oauth2") {
-            sendJson(res, 409, {
-              ok: false,
-              error: "managed_profile_flow_not_supported",
-            });
+            sendJsonError(res, 409, "managed_profile_flow_not_supported");
             logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
               request_id: requestId,
               server_id: managedContext.server.serverId,
@@ -10920,10 +10561,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             relayed_status: relayed.status,
           });
         } catch (error) {
-          sendJson(res, 502, {
-            ok: false,
-            error: "product_control_plane_relay_failed",
-          });
+          sendJsonError(res, 502, "product_control_plane_relay_failed");
           logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
             request_id: requestId,
             server_id: managedContext.server.serverId,
@@ -10964,10 +10602,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           },
         });
         if (!contextResult.ok) {
-          sendJson(res, contextResult.status, {
-            ok: false,
-            error: contextResult.error,
-          });
+          sendJsonError(res, contextResult.status, contextResult.error);
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
             request_id: requestId,
             error: contextResult.error,
@@ -10978,10 +10613,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const code = typeof body.code === "string" ? body.code.trim() : "";
         const redirectUri = typeof body.redirectUri === "string" ? body.redirectUri.trim() : "";
         if (!code || !redirectUri) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_exchange_params",
-          });
+          sendJsonError(res, 400, "missing_exchange_params");
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
             request_id: requestId,
             server_id: managedContext.server.serverId,
@@ -10997,10 +10629,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         }
         const install = store.getServerAppInstall(managedContext.server.serverId, managedContext.appId);
         if (!install || install.status !== "installed") {
-          sendJson(res, 403, {
-            ok: false,
-            error: "app_not_installed_on_server",
-          });
+          sendJsonError(res, 403, "app_not_installed_on_server");
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
             request_id: requestId,
             server_id: managedContext.server.serverId,
@@ -11019,10 +10648,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           context: managedContext,
         });
         if (!ownerResult.ok) {
-          sendJson(res, ownerResult.status, {
-            ok: false,
-            error: ownerResult.error,
-          });
+          sendJsonError(res, ownerResult.status, ownerResult.error);
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
             request_id: requestId,
             server_id: managedContext.server.serverId,
@@ -11040,10 +10666,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (owner.ownerKind === "platform_control_plane") {
           const profile = owner.profile;
           if (profile.service !== managedContext.service) {
-            sendJson(res, 400, {
-              ok: false,
-              error: "service_mismatch",
-            });
+            sendJsonError(res, 400, "service_mismatch");
             logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
               request_id: requestId,
               server_id: managedContext.server.serverId,
@@ -11059,10 +10682,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             return;
           }
           if (profile.flowKind !== "oauth2") {
-            sendJson(res, 409, {
-              ok: false,
-              error: "managed_profile_flow_not_supported",
-            });
+            sendJsonError(res, 409, "managed_profile_flow_not_supported");
             logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
               request_id: requestId,
               server_id: managedContext.server.serverId,
@@ -11097,10 +10717,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
               owner_kind: owner.ownerKind,
             });
           } catch (error) {
-            sendJson(res, 502, {
-              ok: false,
-              error: String(error),
-            });
+            sendJsonError(res, 502, String(error));
             logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
               request_id: requestId,
               server_id: managedContext.server.serverId,
@@ -11151,10 +10768,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             relayed_status: relayed.status,
           });
         } catch (error) {
-          sendJson(res, 502, {
-            ok: false,
-            error: "product_control_plane_relay_failed",
-          });
+          sendJsonError(res, 502, "product_control_plane_relay_failed");
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
             request_id: requestId,
             server_id: managedContext.server.serverId,
@@ -11186,10 +10800,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           },
         });
         if (!contextResult.ok) {
-          sendJson(res, contextResult.status, {
-            ok: false,
-            error: contextResult.error,
-          });
+          sendJsonError(res, contextResult.status, contextResult.error);
           logFrontdoorEvent("product_control_plane_call_rejected", {
             request_id: requestId,
             error: contextResult.error,
@@ -11200,10 +10811,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const callContext = contextResult.value;
         const install = store.getServerAppInstall(callContext.server.serverId, callContext.appId);
         if (!install || install.status !== "installed") {
-          sendJson(res, 403, {
-            ok: false,
-            error: "app_not_installed_on_server",
-          });
+          sendJsonError(res, 403, "app_not_installed_on_server");
           logFrontdoorEvent("product_control_plane_call_rejected", {
             request_id: requestId,
             server_id: callContext.server.serverId,
@@ -11235,10 +10843,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
         const route = store.getProductControlPlaneRoute(callContext.appId);
         if (!route) {
-          sendJson(res, 503, {
-            ok: false,
-            error: "product_control_plane_not_configured",
-          });
+          sendJsonError(res, 503, "product_control_plane_not_configured");
           logFrontdoorEvent("product_control_plane_call_rejected", {
             request_id: requestId,
             server_id: callContext.server.serverId,
@@ -11251,10 +10856,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           return;
         }
         if (route.status !== "active") {
-          sendJson(res, 503, {
-            ok: false,
-            error: "product_control_plane_unavailable",
-          });
+          sendJsonError(res, 503, "product_control_plane_unavailable");
           logFrontdoorEvent("product_control_plane_call_rejected", {
             request_id: requestId,
             server_id: callContext.server.serverId,
@@ -11292,10 +10894,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             relayed_status: relayed.status,
           });
         } catch (error) {
-          sendJson(res, 502, {
-            ok: false,
-            error: "product_control_plane_relay_failed",
-          });
+          sendJsonError(res, 502, "product_control_plane_relay_failed");
           logFrontdoorEvent("product_control_plane_call_rejected", {
             request_id: requestId,
             server_id: callContext.server.serverId,
@@ -11312,10 +10911,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && pathname === "/api/runtime/token") {
         const rawSession = readSession({ req, config, sessions, store });
         if (!rawSession) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         if (
@@ -11397,18 +10993,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           (typeof body.server_id === "string" ? body.server_id.trim() : "") ||
           undefined;
         if (!refreshToken) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_refresh_token",
-          });
+          sendJsonError(res, 400, "missing_refresh_token");
           return;
         }
         const rotated = sessions.rotateRefreshToken(refreshToken);
         if (!rotated) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "invalid_refresh_token",
-          });
+          sendJsonError(res, 401, "invalid_refresh_token");
           return;
         }
         const context = resolveActiveServerContext({
@@ -11461,10 +11051,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const body = (await readJsonBody<{ refresh_token?: string }>(req)) ?? {};
         const refreshToken = typeof body.refresh_token === "string" ? body.refresh_token.trim() : "";
         if (!refreshToken) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "missing_refresh_token",
-          });
+          sendJsonError(res, 400, "missing_refresh_token");
           return;
         }
         const revoked = sessions.revokeRefreshToken(refreshToken);
@@ -11479,10 +11066,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (pathname === "/api/runtime/token/proxy") {
-        sendJson(res, 405, {
-          ok: false,
-          error: "method_not_allowed",
-        });
+        sendJsonError(res, 405, "method_not_allowed");
         return;
       }
 
@@ -11688,18 +11272,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (pathname.startsWith("/auth/")) {
         if (method !== "GET") {
-          sendJson(res, 405, {
-            ok: false,
-            error: "method_not_allowed",
-          });
+          sendJsonError(res, 405, "method_not_allowed");
           return;
         }
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         if (
@@ -11749,10 +11327,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const isAppRoute = !isRuntimeRoute;
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         if (
@@ -11823,10 +11398,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (pathname.startsWith("/_next/")) {
         const session = readSession({ req, config, sessions, store });
         if (!session) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "unauthorized",
-          });
+          sendJsonError(res, 401, "unauthorized");
           return;
         }
         if (
@@ -11859,10 +11431,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           baseUrl: config.baseUrl,
         });
         if (!appIdFromReferer) {
-          sendJson(res, 404, {
-            ok: false,
-            error: "app_asset_context_missing",
-          });
+          sendJsonError(res, 404, "app_asset_context_missing");
           return;
         }
         const appAssetUrl = new URL(url.toString());
@@ -11881,10 +11450,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       sendText(res, 404, "Not Found");
     } catch (error) {
-      sendJson(res, 500, {
-        ok: false,
-        error: String(error),
-      });
+      sendJsonError(res, 500, String(error));
     }
   });
 
