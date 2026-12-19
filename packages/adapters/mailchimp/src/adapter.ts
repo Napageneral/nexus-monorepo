@@ -327,6 +327,20 @@ function messageTimestamp(message: UnknownRecord): number {
   return Number.isFinite(parsed) ? parsed : Date.now();
 }
 
+function accountRouting(client: MailchimpClient) {
+  return {
+    adapter: PLATFORM,
+    platform: PLATFORM,
+    connection_id: client.connectionId,
+    sender_id: client.connectionId,
+    sender_name: client.accountLabel,
+    receiver_id: client.connectionId,
+    receiver_name: client.accountLabel,
+    space_id: client.connectionId,
+    space_name: client.accountLabel,
+  };
+}
+
 function marketingCampaignRecord(
   client: MailchimpClient,
   campaign: UnknownRecord,
@@ -338,15 +352,7 @@ function marketingCampaignRecord(
   return {
     operation: "record.ingest",
     routing: {
-      adapter: PLATFORM,
-      platform: PLATFORM,
-      connection_id: client.connectionId,
-      sender_id: client.connectionId,
-      sender_name: client.accountLabel,
-      receiver_id: client.connectionId,
-      receiver_name: client.accountLabel,
-      space_id: client.connectionId,
-      space_name: client.accountLabel,
+      ...accountRouting(client),
       container_kind: "group",
       container_id: `marketing:${campaignId}`,
       container_name: subject,
@@ -389,15 +395,7 @@ function marketingRecipientRecord(
   return {
     operation: "record.ingest",
     routing: {
-      adapter: PLATFORM,
-      platform: PLATFORM,
-      connection_id: client.connectionId,
-      sender_id: client.connectionId,
-      sender_name: client.accountLabel,
-      receiver_id: client.connectionId,
-      receiver_name: client.accountLabel,
-      space_id: client.connectionId,
-      space_name: client.accountLabel,
+      ...accountRouting(client),
       container_kind: "group",
       container_id: `marketing:${campaignId}`,
       container_name: subject,
@@ -458,15 +456,7 @@ function transactionalRecord(
   return {
     operation: "record.ingest",
     routing: {
-      adapter: PLATFORM,
-      platform: PLATFORM,
-      connection_id: client.connectionId,
-      sender_id: client.connectionId,
-      sender_name: client.accountLabel,
-      receiver_id: client.connectionId,
-      receiver_name: client.accountLabel,
-      space_id: client.connectionId,
-      space_name: client.accountLabel,
+      ...accountRouting(client),
       container_kind: "direct",
       container_id: `transactional:${messageId}`,
       container_name: subject,
@@ -544,15 +534,7 @@ function transactionalExportRecord(
   return {
     operation: "record.ingest",
     routing: {
-      adapter: PLATFORM,
-      platform: PLATFORM,
-      connection_id: client.connectionId,
-      sender_id: client.connectionId,
-      sender_name: client.accountLabel,
-      receiver_id: client.connectionId,
-      receiver_name: client.accountLabel,
-      space_id: client.connectionId,
-      space_name: client.accountLabel,
+      ...accountRouting(client),
       container_kind: "direct",
       container_id: `transactional:${providerMessageRef}`,
       container_name: subject,

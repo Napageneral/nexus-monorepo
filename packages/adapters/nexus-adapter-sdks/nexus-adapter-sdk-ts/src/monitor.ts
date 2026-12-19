@@ -7,6 +7,15 @@ export type EmitFunc = (record: AdapterInboundRecord) => void;
 
 type MaybePromise<T> = T | Promise<T>;
 
+type PageArgs<TClient, TCursor, TPage> = {
+  ctx: DefinedAdapterContext<TClient>;
+  connectionId: string;
+  cursor: TCursor | undefined;
+  page: TPage;
+};
+
+type ItemArgs<TClient, TCursor, TPage, TItem> = PageArgs<TClient, TCursor, TPage> & { item: TItem };
+
 export type PollConfig<TClient, TCursor, TPage, TItem> = {
   initialCursor?: (args: {
     ctx: DefinedAdapterContext<TClient>;
@@ -19,26 +28,9 @@ export type PollConfig<TClient, TCursor, TPage, TItem> = {
     signal: AbortSignal;
   }) => MaybePromise<TPage>;
   items: (page: TPage) => Iterable<TItem>;
-  toRecord: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    page: TPage;
-    item: TItem;
-  }) => MaybePromise<AdapterInboundRecord | AdapterInboundRecord[] | null | undefined>;
-  nextCursor?: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    page: TPage;
-    item: TItem;
-  }) => MaybePromise<TCursor | undefined>;
-  pageCursor?: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    page: TPage;
-  }) => MaybePromise<TCursor | undefined>;
+  toRecord: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<AdapterInboundRecord | AdapterInboundRecord[] | null | undefined>;
+  nextCursor?: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<TCursor | undefined>;
+  pageCursor?: (args: PageArgs<TClient, TCursor, TPage>) => MaybePromise<TCursor | undefined>;
   idleMs?: number;
   errorDelayMs?: number;
 };
@@ -61,26 +53,9 @@ export type PollBackfillConfig<TClient, TCursor, TPage, TItem> = {
     signal: AbortSignal;
   }) => MaybePromise<TPage>;
   items: (page: TPage) => Iterable<TItem>;
-  toRecord: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    page: TPage;
-    item: TItem;
-  }) => MaybePromise<AdapterInboundRecord | AdapterInboundRecord[] | null | undefined>;
-  nextCursor?: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    page: TPage;
-    item: TItem;
-  }) => MaybePromise<TCursor | undefined>;
-  pageCursor?: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    page: TPage;
-  }) => MaybePromise<TCursor | undefined>;
+  toRecord: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<AdapterInboundRecord | AdapterInboundRecord[] | null | undefined>;
+  nextCursor?: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<TCursor | undefined>;
+  pageCursor?: (args: PageArgs<TClient, TCursor, TPage>) => MaybePromise<TCursor | undefined>;
   hasMore?: (args: {
     ctx: DefinedAdapterContext<TClient>;
     connectionId: string;
