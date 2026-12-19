@@ -7,7 +7,6 @@ import {
   renderManageToolsModal,
   renderEditGuardrailsModal,
   renderManageMemoryModal,
-  renderEditSkillModal,
 } from "../components/modals.ts";
 
 export type AgentDetailTab = "settings" | "skills" | "run-history";

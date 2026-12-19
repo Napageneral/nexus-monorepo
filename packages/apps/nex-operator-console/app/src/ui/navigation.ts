@@ -177,10 +177,6 @@ export function inferBasePathFromPathname(pathname: string): string {
 
 // ─── Tab display metadata ────────────────────────────────────────────────
 
-export function isSystemTab(tab: Tab): boolean {
-  return tab === "system";
-}
-
 export function iconForTab(tab: Tab): IconName {
   switch (tab) {
     case "home":

@@ -6,10 +6,8 @@ import {
 } from "./moonsleep-customer-loops-contract.js";
 import {
   ensureLoopBasis,
-  ensureLoopStateFacetDefinition,
   loopStateAttachmentId,
   LOOP_RUNTIME_METHODS as MOONSLEEP_LOOP_RUNTIME_METHODS,
-  mergeLoopEvent,
   readLoopState,
   recordLoopEvent,
   updateLoopState,
@@ -50,14 +48,6 @@ export function ensureMoonSleepLoopBasis(
   return ensureLoopBasis(invoke, PROFILE, actorEntityId);
 }
 
-/** The state facet definition, registered once per version. */
-export function ensureMoonSleepLoopStateFacetDefinition(
-  invoke: Invoke,
-  basis: MoonSleepLoopBasis,
-): Promise<void> {
-  return ensureLoopStateFacetDefinition(invoke, PROFILE, basis);
-}
-
 /** The one state attachment a loop has; its id is deterministic so it is read by id. */
 export const moonSleepLoopStateAttachmentId = loopStateAttachmentId;
 
@@ -67,16 +57,6 @@ export function readMoonSleepLoopState(
   loopId: string,
 ): Promise<MoonSleepLoopState | null> {
   return readLoopState(invoke, PROFILE, loopId);
-}
-
-/** Fold one message into the loop state. Pure. */
-export function mergeMoonSleepLoopEvent(
-  previous: MoonSleepLoopState | null,
-  input: MoonSleepLoopEventInput,
-  counterpartyClass: MoonSleepCounterpartyClass,
-  loopId: string,
-): MoonSleepLoopState {
-  return mergeLoopEvent(PROFILE, previous, input, counterpartyClass, loopId);
 }
 
 /** Open the loop for a message or update it; idempotent per record id in any order. */

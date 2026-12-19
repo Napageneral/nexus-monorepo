@@ -442,6 +442,57 @@ function resolveManagedStringField(params: {
   return value ? { value } : {};
 }
 
+function resolveRuntimeCaller(params: { req: IncomingMessage; store: FrontdoorStore }) {
+  const runtimeAuthToken = readBearerToken(params.req);
+  if (!runtimeAuthToken) {
+    return { ok: false as const, status: 401, error: "missing_runtime_auth_token" };
+  }
+  const server = params.store.getServerByRuntimeAuthToken(runtimeAuthToken);
+  if (!server) {
+    return { ok: false as const, status: 401, error: "invalid_runtime_auth_token" };
+  }
+
+  const tenantHeader = normalizeManagedIdentifier(readHeaderValue(params.req.headers["x-nexus-tenant-id"]));
+  if (tenantHeader && tenantHeader !== normalizeManagedIdentifier(server.tenantId)) {
+    return { ok: false as const, status: 403, error: "tenant_mismatch" };
+  }
+
+  const entityField = resolveManagedStringField({
+    requestValue: "",
+    headerValue: readHeaderValue(params.req.headers["x-nexus-entity-id"]),
+    label: "entity_id",
+    required: true,
+  });
+  if (entityField.error || !entityField.value) {
+    return { ok: false as const, status: 400, error: entityField.error ?? "missing_entity_id" };
+  }
+
+  const authViaField = resolveManagedStringField({
+    requestValue: "",
+    headerValue: readHeaderValue(params.req.headers["x-nexus-auth-via"]),
+    label: "auth_via",
+    required: true,
+  });
+  if (authViaField.error || !authViaField.value) {
+    return { ok: false as const, status: 400, error: authViaField.error ?? "missing_auth_via" };
+  }
+  return { ok: true as const, server, entityId: entityField.value, authVia: authViaField.value };
+}
+
+function requiredManagedId(label: string, requestValue: string, headerValue: string) {
+  const field = resolveManagedStringField({
+    requestValue,
+    headerValue,
+    label,
+    required: true,
+    normalize: normalizeManagedIdentifier,
+  });
+  if (field.error || !field.value) {
+    return requestFailure(400, field.error ?? `missing_${label}`);
+  }
+  return { ok: true as const, value: field.value };
+}
+
 function resolveManagedConnectionRuntimeContext(params: {
   req: IncomingMessage;
   store: FrontdoorStore;
@@ -455,83 +506,37 @@ function resolveManagedConnectionRuntimeContext(params: {
 }):
   | { ok: true; value: ManagedConnectionRuntimeContext }
   | { ok: false; status: number; error: string } {
-  const runtimeAuthToken = readBearerToken(params.req);
-  if (!runtimeAuthToken) {
-    return { ok: false, status: 401, error: "missing_runtime_auth_token" };
-  }
-  const server = params.store.getServerByRuntimeAuthToken(runtimeAuthToken);
-  if (!server) {
-    return { ok: false, status: 401, error: "invalid_runtime_auth_token" };
-  }
+  const caller = resolveRuntimeCaller(params);
+  if (!caller.ok) return caller;
+  const { server, authVia, entityId } = caller;
 
-  const tenantHeader = normalizeManagedIdentifier(readHeaderValue(params.req.headers["x-nexus-tenant-id"]));
-  if (tenantHeader && tenantHeader !== normalizeManagedIdentifier(server.tenantId)) {
-    return { ok: false, status: 403, error: "tenant_mismatch" };
-  }
+  const serviceField = requiredManagedId(
+    "service",
+    params.requestValues.service,
+    "",
+  );
+  if (!serviceField.ok) return serviceField;
 
-  const entityField = resolveManagedStringField({
-    requestValue: "",
-    headerValue: readHeaderValue(params.req.headers["x-nexus-entity-id"]),
-    label: "entity_id",
-    required: true,
-  });
-  if (entityField.error || !entityField.value) {
-    return { ok: false, status: 400, error: entityField.error ?? "missing_entity_id" };
-  }
+  const appField = requiredManagedId(
+    "app_id",
+    params.requestValues.appId,
+    readHeaderValue(params.req.headers["x-nexus-app-id"]),
+  );
+  if (!appField.ok) return appField;
 
-  const authViaField = resolveManagedStringField({
-    requestValue: "",
-    headerValue: readHeaderValue(params.req.headers["x-nexus-auth-via"]),
-    label: "auth_via",
-    required: true,
-  });
-  if (authViaField.error || !authViaField.value) {
-    return { ok: false, status: 400, error: authViaField.error ?? "missing_auth_via" };
-  }
+  const adapterField = requiredManagedId(
+    "adapter_id",
+    params.requestValues.adapterId,
+    readHeaderValue(params.req.headers["x-nexus-adapter-id"]),
+  );
+  if (!adapterField.ok) return adapterField;
 
-  const serviceField = resolveManagedStringField({
-    requestValue: params.requestValues.service,
-    headerValue: "",
-    label: "service",
-    required: true,
-    normalize: normalizeManagedIdentifier,
-  });
-  if (serviceField.error || !serviceField.value) {
-    return { ok: false, status: 400, error: serviceField.error ?? "missing_service" };
-  }
-
-  const appField = resolveManagedStringField({
-    requestValue: params.requestValues.appId,
-    headerValue: readHeaderValue(params.req.headers["x-nexus-app-id"]),
-    label: "app_id",
-    required: true,
-    normalize: normalizeManagedIdentifier,
-  });
-  if (appField.error || !appField.value) {
-    return { ok: false, status: 400, error: appField.error ?? "missing_app_id" };
-  }
-
-  const adapterField = resolveManagedStringField({
-    requestValue: params.requestValues.adapterId,
-    headerValue: readHeaderValue(params.req.headers["x-nexus-adapter-id"]),
-    label: "adapter_id",
-    required: true,
-    normalize: normalizeManagedIdentifier,
-  });
-  if (adapterField.error || !adapterField.value) {
-    return { ok: false, status: 400, error: adapterField.error ?? "missing_adapter_id" };
-  }
-
-  const authMethodField = resolveManagedStringField({
-    requestValue: params.requestValues.authMethodId,
-    headerValue: readHeaderValue(params.req.headers["x-nexus-auth-method-id"]),
-    label: "auth_method_id",
-    required: true,
-    normalize: normalizeManagedIdentifier,
-  });
-  if (authMethodField.error || !authMethodField.value) {
-    return { ok: false, status: 400, error: authMethodField.error ?? "missing_auth_method_id" };
-  }
+  const authMethodField = requiredManagedId(
+    "auth_method_id",
+    params.requestValues.authMethodId,
+    readHeaderValue(params.req.headers["x-nexus-auth-method-id"]),
+  );
+  if (!authMethodField.ok) return authMethodField;
 
   const managedProfileField = resolveManagedStringField({
     requestValue: params.requestValues.managedProfileId ?? "",
@@ -548,8 +553,8 @@ function resolveManagedConnectionRuntimeContext(params: {
     value: {
       server,
       tenantId: server.tenantId,
-      authVia: authViaField.value,
-      entityId: entityField.value,
+      authVia,
+      entityId,
       service: serviceField.value,
       appId: appField.value,
       adapterId: adapterField.value,
@@ -569,50 +574,16 @@ function resolveProductControlPlaneRuntimeContext(params: {
 }):
   | { ok: true; value: ProductControlPlaneRuntimeContext }
   | { ok: false; status: number; error: string } {
-  const runtimeAuthToken = readBearerToken(params.req);
-  if (!runtimeAuthToken) {
-    return { ok: false, status: 401, error: "missing_runtime_auth_token" };
-  }
-  const server = params.store.getServerByRuntimeAuthToken(runtimeAuthToken);
-  if (!server) {
-    return { ok: false, status: 401, error: "invalid_runtime_auth_token" };
-  }
+  const caller = resolveRuntimeCaller(params);
+  if (!caller.ok) return caller;
+  const { server, authVia, entityId } = caller;
 
-  const tenantHeader = normalizeManagedIdentifier(readHeaderValue(params.req.headers["x-nexus-tenant-id"]));
-  if (tenantHeader && tenantHeader !== normalizeManagedIdentifier(server.tenantId)) {
-    return { ok: false, status: 403, error: "tenant_mismatch" };
-  }
-
-  const entityField = resolveManagedStringField({
-    requestValue: "",
-    headerValue: readHeaderValue(params.req.headers["x-nexus-entity-id"]),
-    label: "entity_id",
-    required: true,
-  });
-  if (entityField.error || !entityField.value) {
-    return { ok: false, status: 400, error: entityField.error ?? "missing_entity_id" };
-  }
-
-  const authViaField = resolveManagedStringField({
-    requestValue: "",
-    headerValue: readHeaderValue(params.req.headers["x-nexus-auth-via"]),
-    label: "auth_via",
-    required: true,
-  });
-  if (authViaField.error || !authViaField.value) {
-    return { ok: false, status: 400, error: authViaField.error ?? "missing_auth_via" };
-  }
-
-  const appField = resolveManagedStringField({
-    requestValue: params.requestValues.appId,
-    headerValue: readHeaderValue(params.req.headers["x-nexus-app-id"]),
-    label: "app_id",
-    required: true,
-    normalize: normalizeManagedIdentifier,
-  });
-  if (appField.error || !appField.value) {
-    return { ok: false, status: 400, error: appField.error ?? "missing_app_id" };
-  }
+  const appField = requiredManagedId(
+    "app_id",
+    params.requestValues.appId,
+    readHeaderValue(params.req.headers["x-nexus-app-id"]),
+  );
+  if (!appField.ok) return appField;
 
   const operationField = resolveManagedStringField({
     requestValue: params.requestValues.operation,
@@ -629,8 +600,8 @@ function resolveProductControlPlaneRuntimeContext(params: {
     value: {
       server,
       tenantId: server.tenantId,
-      authVia: authViaField.value,
-      entityId: entityField.value,
+      authVia,
+      entityId,
       appId: appField.value,
       operation: operationField.value,
     },
@@ -4877,7 +4848,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       packageId: params.adapterId,
       releaseId: variant.releaseId,
     });
-    if (!policyValidation.ok) {
+    const recordAdapterFailure = (lastError: string) => {
       store.upsertServerPackageInstall({
         serverId: params.serverId,
         kind: "adapter",
@@ -4885,9 +4856,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         status: "failed",
         desiredReleaseId: variant.releaseId,
         desiredVersion: variant.version,
-        lastError: `${policyValidation.error}: ${policyValidation.detail}`,
+        lastError,
         installReason: params.source,
       });
+    };
+
+    if (!policyValidation.ok) {
+      recordAdapterFailure(`${policyValidation.error}: ${policyValidation.detail}`);
       return policyValidation;
     }
 
@@ -4901,16 +4876,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       installReason: params.source,
     });
     if (!fs.existsSync(variant.tarballPath)) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredReleaseId: variant.releaseId,
-        desiredVersion: variant.version,
-        lastError: `package_not_found: ${variant.tarballPath}`,
-        installReason: params.source,
-      });
+      recordAdapterFailure(`package_not_found: ${variant.tarballPath}`);
       return { ok: false, error: "package_not_found", detail: variant.tarballPath, status: 404 };
     }
 
@@ -4931,16 +4897,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return { ok: true, version: variant.version };
     }
 
-    store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "adapter",
-      packageId: params.adapterId,
-      status: "failed",
-      desiredReleaseId: variant.releaseId,
-      desiredVersion: variant.version,
-      lastError: `${result.error}: ${result.detail ?? ""}`,
-      installReason: params.source,
-    });
+    recordAdapterFailure(`${result.error}: ${result.detail ?? ""}`);
     return { ok: false, error: result.error, detail: result.detail, status: 502 };
   }
 
@@ -5913,48 +5870,25 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
   /** Build MCP helpers that delegate to server.ts internal functions. */
   function buildMcpHelpers(): McpContext["helpers"] {
+    function lifecycleTool(action: typeof archiveServer) {
+      return async (params: { session: SessionRecord; serverId: string }) => {
+        const result = await action({
+          session: params.session,
+          serverId: params.serverId,
+        });
+        if (!result.ok) {
+          return { ok: false as const, error: result.error, status: result.status };
+        }
+        return { ok: true as const, status: result.server.status };
+      };
+    }
+
     return {
       installAppOnServer,
       uninstallAppFromServer,
-      archiveServer: async (params: {
-        session: SessionRecord;
-        serverId: string;
-      }) => {
-        const archived = await archiveServer({
-          session: params.session,
-          serverId: params.serverId,
-        });
-        if (!archived.ok) {
-          return { ok: false as const, error: archived.error, status: archived.status };
-        }
-        return { ok: true as const, status: archived.server.status };
-      },
-      restoreServer: async (params: {
-        session: SessionRecord;
-        serverId: string;
-      }) => {
-        const restored = await restoreServer({
-          session: params.session,
-          serverId: params.serverId,
-        });
-        if (!restored.ok) {
-          return { ok: false as const, error: restored.error, status: restored.status };
-        }
-        return { ok: true as const, status: restored.server.status };
-      },
-      destroyServer: async (params: {
-        session: SessionRecord;
-        serverId: string;
-      }) => {
-        const destroyed = await destroyServer({
-          session: params.session,
-          serverId: params.serverId,
-        });
-        if (!destroyed.ok) {
-          return { ok: false as const, error: destroyed.error, status: destroyed.status };
-        }
-        return { ok: true as const, status: destroyed.server.status };
-      },
+      archiveServer: lifecycleTool(archiveServer),
+      restoreServer: lifecycleTool(restoreServer),
+      destroyServer: lifecycleTool(destroyServer),
       createRecoveryPoint: async (params: {
         session: SessionRecord;
         serverId: string;
@@ -6137,6 +6071,23 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         client_ip: clientIp,
       });
     });
+    function activeRouteContext(match: RegExpMatchArray) {
+      const session = readSession({ req, config, sessions, store });
+      if (!session) return requestFailure(401, "unauthorized");
+      const serverId = decodeURIComponent(match[1] ?? "").trim();
+      if (!serverId) return requestFailure(400, "missing_server_id");
+      return resolveActiveServerContext(session, serverId);
+    }
+
+    function billingAdminContext(match: RegExpMatchArray) {
+      const context = activeRouteContext(match);
+      if (!context.ok) return context;
+      if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
+        return requestFailure(403, "billing_forbidden");
+      }
+      return context;
+    }
+
     try {
       // ── Tenant subdomain routing ──
       const tenantIdFromHost = extractTenantId(req.headers.host);
@@ -8004,37 +7955,23 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       const launchDiagnosticsRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/launch-diagnostics$/);
       if (method === "GET" && launchDiagnosticsRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(launchDiagnosticsRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const context = resolveActiveServerContext(session, serverId);
+        const context = activeRouteContext(launchDiagnosticsRouteMatch);
         if (!context.ok) return sendJsonError(res, context.status, context.error);
+        const probe = (path: string) =>
+          probeRuntimeJsonEndpoint({
+            runtime: context.serverRuntime,
+            session: context.session,
+            principal: context.principal,
+            path,
+            requestId,
+          });
         const [runtimeHealthInitial, runtimeApps] = await Promise.all([
-          probeRuntimeJsonEndpoint({
-            runtime: context.serverRuntime,
-            session: context.session,
-            principal: context.principal,
-            path: "/health",
-            requestId,
-          }),
-          probeRuntimeJsonEndpoint({
-            runtime: context.serverRuntime,
-            session: context.session,
-            principal: context.principal,
-            path: "/api/apps",
-            requestId,
-          }),
+          probe("/health"),
+          probe("/api/apps"),
         ]);
         let runtimeHealth = runtimeHealthInitial;
         if (!runtimeHealth.ok && runtimeHealth.httpStatus === 404) {
-          const runtimeStatus = await probeRuntimeJsonEndpoint({
-            runtime: context.serverRuntime,
-            session: context.session,
-            principal: context.principal,
-            path: "/status",
-            requestId,
-          });
+          const runtimeStatus = await probe("/status");
           if (runtimeStatus.ok || runtimeStatus.httpStatus !== 404) {
             runtimeHealth = runtimeStatus;
           }
@@ -8107,11 +8044,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       const usageRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/usage$/);
       if (method === "GET" && usageRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(usageRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const context = resolveActiveServerContext(session, serverId);
+        const context = activeRouteContext(usageRouteMatch);
         if (!context.ok) return sendJsonError(res, context.status, context.error);
         const usage = store.getServerUsageSummary({
           serverId: context.server.serverId,
@@ -8132,15 +8065,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       const billingCheckoutRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/checkout-session$/);
       if (method === "POST" && billingCheckoutRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(billingCheckoutRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const context = resolveActiveServerContext(session, serverId);
+        const context = billingAdminContext(billingCheckoutRouteMatch);
         if (!context.ok) return sendJsonError(res, context.status, context.error);
-        if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          return sendJsonError(res, 403, "billing_forbidden");
-        }
         const body =
           (await readJsonBody<{
             plan_id?: string;
@@ -8188,15 +8114,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       const billingSubscriptionRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/subscription$/);
       if (method === "GET" && billingSubscriptionRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(billingSubscriptionRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const context = resolveActiveServerContext(session, serverId);
+        const context = billingAdminContext(billingSubscriptionRouteMatch);
         if (!context.ok) return sendJsonError(res, context.status, context.error);
-        if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          return sendJsonError(res, 403, "billing_forbidden");
-        }
         const subscription = store.getServerSubscription(context.server.serverId);
         const limits = store.getServerLimitsSummary(context.server.serverId);
         sendJson(res, 200, {
@@ -8221,15 +8140,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       const billingInvoicesRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/invoices$/);
       if (method === "GET" && billingInvoicesRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(billingInvoicesRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const context = resolveActiveServerContext(session, serverId);
+        const context = billingAdminContext(billingInvoicesRouteMatch);
         if (!context.ok) return sendJsonError(res, context.status, context.error);
-        if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          return sendJsonError(res, 403, "billing_forbidden");
-        }
         const invoices = store.listAccountInvoices({
           accountId: context.accountId,
           limit: 50,
@@ -8257,11 +8169,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       // ── Billing Entitlements + Plan ─────────────────────────────────
       const billingEntitlementsRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/entitlements$/);
       if (method === "GET" && billingEntitlementsRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(billingEntitlementsRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const context = resolveActiveServerContext(session, serverId);
+        const context = activeRouteContext(billingEntitlementsRouteMatch);
         if (!context.ok) return sendJsonError(res, context.status, context.error);
         // Resolve entitlements at account level using the first app subscription
         const accountId = context.accountId;
@@ -8294,11 +8202,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       const billingPlanRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/plan$/);
       if (method === "GET" && billingPlanRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(billingPlanRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const context = resolveActiveServerContext(session, serverId);
+        const context = activeRouteContext(billingPlanRouteMatch);
         if (!context.ok) return sendJsonError(res, context.status, context.error);
         const subscription = store.getServerSubscription(context.server.serverId);
         const planId = subscription?.tier ?? "free";

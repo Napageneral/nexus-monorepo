@@ -55,16 +55,20 @@ func monitor(ctx nexadapter.AdapterContext[*provider.Client], emit nexadapter.Em
 }
 
 func resolveEmitInterval() (time.Duration, error) {
-	raw := strings.TrimSpace(os.Getenv("NEXUS_PLAID_EMIT_INTERVAL"))
+	return configuredInterval("NEXUS_PLAID_EMIT_INTERVAL", defaultEmitInterval, 10*time.Millisecond, time.Second, "10ms and 1s")
+}
+
+func configuredInterval(name string, fallback, minimum, maximum time.Duration, bounds string) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {
-		return defaultEmitInterval, nil
+		return fallback, nil
 	}
 	interval, err := time.ParseDuration(raw)
 	if err != nil {
-		return 0, fmt.Errorf("invalid NEXUS_PLAID_EMIT_INTERVAL: %w", err)
+		return 0, fmt.Errorf("invalid %s: %w", name, err)
 	}
-	if interval < 10*time.Millisecond || interval > time.Second {
-		return 0, fmt.Errorf("NEXUS_PLAID_EMIT_INTERVAL must be between 10ms and 1s")
+	if interval < minimum || interval > maximum {
+		return 0, fmt.Errorf("%s must be between %s", name, bounds)
 	}
 	return interval, nil
 }
@@ -76,7 +80,7 @@ func pacedEmit(ctx context.Context, emit nexadapter.EmitFunc, interval time.Dura
 		if inbound, ok := record.(nexadapter.AdapterInboundRecord); ok {
 			family, _ := inbound.Payload.Metadata["family"].(string)
 			if family == "transaction_sync_packet" || family == "transaction_sync_page" {
-				delay = maxDuration(delay, 250*time.Millisecond)
+				delay = max(delay, 250*time.Millisecond)
 			}
 		}
 		timer := time.NewTimer(delay)
@@ -88,26 +92,8 @@ func pacedEmit(ctx context.Context, emit nexadapter.EmitFunc, interval time.Dura
 	}
 }
 
-func maxDuration(left time.Duration, right time.Duration) time.Duration {
-	if left > right {
-		return left
-	}
-	return right
-}
-
 func resolveMonitorInterval() (time.Duration, error) {
-	raw := strings.TrimSpace(os.Getenv("NEXUS_PLAID_MONITOR_INTERVAL"))
-	if raw == "" {
-		return defaultMonitorInterval, nil
-	}
-	interval, err := time.ParseDuration(raw)
-	if err != nil {
-		return 0, fmt.Errorf("invalid NEXUS_PLAID_MONITOR_INTERVAL: %w", err)
-	}
-	if interval < time.Minute || interval > 24*time.Hour {
-		return 0, fmt.Errorf("NEXUS_PLAID_MONITOR_INTERVAL must be between 1m and 24h")
-	}
-	return interval, nil
+	return configuredInterval("NEXUS_PLAID_MONITOR_INTERVAL", defaultMonitorInterval, time.Minute, 24*time.Hour, "1m and 24h")
 }
 
 func pollPlaidSource(
