@@ -165,23 +165,22 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
   };
 
   const operations = adapter.operations;
+  function requireOperation<K extends keyof AdapterOperations>(name: K) {
+    const handler = operations[name];
+    if (!handler) throw new Error(String(name) + " not supported by this adapter");
+    return handler;
+  }
 
   try {
     switch (command) {
       case "adapter.info": {
-        const handler = operations["adapter.info"];
-        if (!handler) {
-          throw new Error("adapter.info not supported by this adapter");
-        }
+        const handler = requireOperation("adapter.info");
         const info = await handler(ctx);
         writeJSONLine(stdout, validateOutput ? AdapterInfoSchema.parse(info) : info);
         return 0;
       }
       case "adapter.monitor.start": {
-        const handler = operations["adapter.monitor.start"];
-        if (!handler) {
-          throw new Error("adapter.monitor.start not supported by this adapter");
-        }
+        const handler = requireOperation("adapter.monitor.start");
         const connectionID = requireFlag(filteredArgs, "--connection");
         const emit = (record: AdapterInboundRecord) => {
           const payload = validateOutput ? AdapterInboundRecordSchema.parse(record) : record;
@@ -193,10 +192,7 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
         return 0;
       }
       case "records.backfill": {
-        const handler = operations["records.backfill"];
-        if (!handler) {
-          throw new Error("records.backfill not supported by this adapter");
-        }
+        const handler = requireOperation("records.backfill");
         const connectionID = requireFlag(filteredArgs, "--connection");
         const sinceRaw = requireFlag(filteredArgs, "--since");
         const since = parseDate(sinceRaw);
@@ -219,10 +215,7 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
         return 0;
       }
       case "adapter.health": {
-        const handler = operations["adapter.health"];
-        if (!handler) {
-          throw new Error("adapter.health not supported by this adapter");
-        }
+        const handler = requireOperation("adapter.health");
         const connectionID = requireFlag(filteredArgs, "--connection");
         try {
           const health = await handler(ctx, { connection_id: connectionID });
@@ -239,60 +232,24 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
         }
       }
       case "adapter.connections.list": {
-        const handler = operations["adapter.connections.list"];
-        if (!handler) {
-          throw new Error("adapter.connections.list not supported by this adapter");
-        }
+        const handler = requireOperation("adapter.connections.list");
         const accounts = await handler(ctx);
         const payload = validateOutput ? zArray(AdapterConnectionIdentitySchema).parse(accounts) : accounts;
         writeJSONLine(stdout, payload);
         return 0;
       }
-      case "adapter.setup.start": {
-        const handler = operations["adapter.setup.start"];
-        if (!handler) {
-          throw new Error("adapter.setup.start not supported by this adapter");
-        }
-        const req = readAdapterSetupRequest(filteredArgs, false);
-        const result = await handler(ctx, req);
-        writeJSONLine(stdout, validateOutput ? AdapterSetupResultSchema.parse(result) : result);
-        return 0;
-      }
-      case "adapter.setup.submit": {
-        const handler = operations["adapter.setup.submit"];
-        if (!handler) {
-          throw new Error("adapter.setup.submit not supported by this adapter");
-        }
-        const req = readAdapterSetupRequest(filteredArgs, true);
-        const result = await handler(ctx, req);
-        writeJSONLine(stdout, validateOutput ? AdapterSetupResultSchema.parse(result) : result);
-        return 0;
-      }
-      case "adapter.setup.status": {
-        const handler = operations["adapter.setup.status"];
-        if (!handler) {
-          throw new Error("adapter.setup.status not supported by this adapter");
-        }
-        const req = readAdapterSetupRequest(filteredArgs, true);
-        const result = await handler(ctx, req);
-        writeJSONLine(stdout, validateOutput ? AdapterSetupResultSchema.parse(result) : result);
-        return 0;
-      }
+      case "adapter.setup.start":
+      case "adapter.setup.submit":
+      case "adapter.setup.status":
       case "adapter.setup.cancel": {
-        const handler = operations["adapter.setup.cancel"];
-        if (!handler) {
-          throw new Error("adapter.setup.cancel not supported by this adapter");
-        }
-        const req = readAdapterSetupRequest(filteredArgs, true);
+        const handler = requireOperation(command);
+        const req = readAdapterSetupRequest(filteredArgs, command !== "adapter.setup.start");
         const result = await handler(ctx, req);
         writeJSONLine(stdout, validateOutput ? AdapterSetupResultSchema.parse(result) : result);
         return 0;
       }
       case "adapter.serve.start": {
-        const handler = operations["adapter.serve.start"];
-        if (!handler) {
-          throw new Error("adapter.serve.start not supported by this adapter");
-        }
+        const handler = requireOperation("adapter.serve.start");
         const connectionID = requireFlag(filteredArgs, "--connection");
         const session = createAdapterServeSession({
           stdin,

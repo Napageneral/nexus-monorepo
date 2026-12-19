@@ -554,51 +554,33 @@ func declaredShopifyMethods() map[string]nexadapter.DeclaredMethod[struct{}] {
 
 func graphQLBackboneMethods() map[string]nexadapter.DeclaredMethod[struct{}] {
 	return map[string]nexadapter.DeclaredMethod[struct{}]{
-		"shopify.graphql.query":  graphqlGenericQueryMethod(),
-		"shopify.graphql.mutate": graphqlGenericMutationMethod(),
+		"shopify.graphql.query":  graphqlDocumentMethod("Execute a Shopify Admin GraphQL query document.", "read", "query", false),
+		"shopify.graphql.mutate": graphqlDocumentMethod("Execute a Shopify Admin GraphQL mutation document.", "write", "mutation", true),
 	}
 }
 
 func graphQLQueryMethods() map[string]nexadapter.DeclaredMethod[struct{}] {
 	return map[string]nexadapter.DeclaredMethod[struct{}]{
 		"shopify.query.shop":      graphqlShopMethod(),
-		"shopify.query.orders":    graphqlOrdersMethod(),
-		"shopify.query.order":     graphqlOrderMethod(),
-		"shopify.query.products":  graphqlProductsMethod(),
-		"shopify.query.product":   graphqlProductMethod(),
-		"shopify.query.customers": graphqlCustomersMethod(),
-		"shopify.query.customer":  graphqlCustomerMethod(),
+		"shopify.query.orders":    graphqlConnectionMethod("Read Shopify orders from the Admin GraphQL orders query field.", "orders", defaultOrdersSelection, "OrderSortKeys", true),
+		"shopify.query.order":     graphqlNodeMethod("Read one Shopify order from the Admin GraphQL order query field.", "order", defaultOrderSelection),
+		"shopify.query.products":  graphqlConnectionMethod("Read Shopify products from the Admin GraphQL products query field.", "products", defaultProductsSelection, "ProductSortKeys", true),
+		"shopify.query.product":   graphqlNodeMethod("Read one Shopify product from the Admin GraphQL product query field.", "product", defaultProductSelection),
+		"shopify.query.customers": graphqlConnectionMethod("Read Shopify customers from the Admin GraphQL customers query field.", "customers", defaultCustomersSelection, "CustomerSortKeys", false),
+		"shopify.query.customer":  graphqlNodeMethod("Read one Shopify customer from the Admin GraphQL customer query field.", "customer", defaultCustomerSelection),
 	}
 }
 
-func graphqlGenericQueryMethod() nexadapter.DeclaredMethod[struct{}] {
+func graphqlDocumentMethod(description, action, operation string, mutates bool) nexadapter.DeclaredMethod[struct{}] {
 	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Execute a Shopify Admin GraphQL query document.",
-		Action:             "read",
+		Description:        description,
+		Action:             action,
 		Params:             graphqlDocumentParamsSchema(),
 		Response:           graphqlDocumentResponseSchema(),
 		ConnectionRequired: boolPtr(true),
-		MutatesRemote:      boolPtr(false),
+		MutatesRemote:      boolPtr(mutates),
 		Handler: func(ctx nexadapter.AdapterContext[struct{}], req nexadapter.AdapterMethodRequest) (any, error) {
-			document, variables, operationName, err := parseGraphQLDocumentPayload(req.Payload, "query")
-			if err != nil {
-				return nil, err
-			}
-			return executeShopifyGraphQLDocument(ctx, document, variables, operationName)
-		},
-	})
-}
-
-func graphqlGenericMutationMethod() nexadapter.DeclaredMethod[struct{}] {
-	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Execute a Shopify Admin GraphQL mutation document.",
-		Action:             "write",
-		Params:             graphqlDocumentParamsSchema(),
-		Response:           graphqlDocumentResponseSchema(),
-		ConnectionRequired: boolPtr(true),
-		MutatesRemote:      boolPtr(true),
-		Handler: func(ctx nexadapter.AdapterContext[struct{}], req nexadapter.AdapterMethodRequest) (any, error) {
-			document, variables, operationName, err := parseGraphQLDocumentPayload(req.Payload, "mutation")
+			document, variables, operationName, err := parseGraphQLDocumentPayload(req.Payload, operation)
 			if err != nil {
 				return nil, err
 			}
@@ -621,24 +603,24 @@ func graphqlShopMethod() nexadapter.DeclaredMethod[struct{}] {
 	})
 }
 
-func graphqlOrdersMethod() nexadapter.DeclaredMethod[struct{}] {
+func graphqlConnectionMethod(description, field, selection string, sortKeys string, supportsSavedSearch bool) nexadapter.DeclaredMethod[struct{}] {
 	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Read Shopify orders from the Admin GraphQL orders query field.",
+		Description:        description,
 		Action:             "read",
-		Params:             connectionQueryParamsSchema("OrderSortKeys", true),
+		Params:             connectionQueryParamsSchema(sortKeys, supportsSavedSearch),
 		Response:           graphqlMethodResponseSchema(),
 		ConnectionRequired: boolPtr(true),
 		MutatesRemote:      boolPtr(false),
 		Handler: func(ctx nexadapter.AdapterContext[struct{}], req nexadapter.AdapterMethodRequest) (any, error) {
-			variableDefs, assignments, variables := collectConnectionQueryComponents(req.Payload, "OrderSortKeys", true)
+			variableDefs, assignments, variables := collectConnectionQueryComponents(req.Payload, sortKeys, supportsSavedSearch)
 			return executeShopifyGraphQLField(
 				ctx,
-				"orders",
+				field,
 				graphqlQuery(
-					"orders",
+					field,
 					variableDefs,
 					assignments,
-					defaultOrdersSelection,
+					selection,
 					req.Payload,
 					variables,
 				),
@@ -648,9 +630,9 @@ func graphqlOrdersMethod() nexadapter.DeclaredMethod[struct{}] {
 	})
 }
 
-func graphqlOrderMethod() nexadapter.DeclaredMethod[struct{}] {
+func graphqlNodeMethod(description, field, selection string) nexadapter.DeclaredMethod[struct{}] {
 	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Read one Shopify order from the Admin GraphQL order query field.",
+		Description:        description,
 		Action:             "read",
 		Params:             nodeParamsSchema(),
 		Response:           graphqlMethodResponseSchema(),
@@ -663,108 +645,8 @@ func graphqlOrderMethod() nexadapter.DeclaredMethod[struct{}] {
 			}
 			return executeShopifyGraphQLField(
 				ctx,
-				"order",
-				graphqlQuery("order", "$id: ID!", "id: $id", defaultOrderSelection, req.Payload, map[string]any{"id": id}),
-				map[string]any{"id": id},
-			)
-		},
-	})
-}
-
-func graphqlProductsMethod() nexadapter.DeclaredMethod[struct{}] {
-	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Read Shopify products from the Admin GraphQL products query field.",
-		Action:             "read",
-		Params:             connectionQueryParamsSchema("ProductSortKeys", true),
-		Response:           graphqlMethodResponseSchema(),
-		ConnectionRequired: boolPtr(true),
-		MutatesRemote:      boolPtr(false),
-		Handler: func(ctx nexadapter.AdapterContext[struct{}], req nexadapter.AdapterMethodRequest) (any, error) {
-			variableDefs, assignments, variables := collectConnectionQueryComponents(req.Payload, "ProductSortKeys", true)
-			return executeShopifyGraphQLField(
-				ctx,
-				"products",
-				graphqlQuery(
-					"products",
-					variableDefs,
-					assignments,
-					defaultProductsSelection,
-					req.Payload,
-					variables,
-				),
-				variables,
-			)
-		},
-	})
-}
-
-func graphqlProductMethod() nexadapter.DeclaredMethod[struct{}] {
-	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Read one Shopify product from the Admin GraphQL product query field.",
-		Action:             "read",
-		Params:             nodeParamsSchema(),
-		Response:           graphqlMethodResponseSchema(),
-		ConnectionRequired: boolPtr(true),
-		MutatesRemote:      boolPtr(false),
-		Handler: func(ctx nexadapter.AdapterContext[struct{}], req nexadapter.AdapterMethodRequest) (any, error) {
-			id, err := requirePayloadString(req.Payload, "id")
-			if err != nil {
-				return nil, err
-			}
-			return executeShopifyGraphQLField(
-				ctx,
-				"product",
-				graphqlQuery("product", "$id: ID!", "id: $id", defaultProductSelection, req.Payload, map[string]any{"id": id}),
-				map[string]any{"id": id},
-			)
-		},
-	})
-}
-
-func graphqlCustomersMethod() nexadapter.DeclaredMethod[struct{}] {
-	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Read Shopify customers from the Admin GraphQL customers query field.",
-		Action:             "read",
-		Params:             connectionQueryParamsSchema("CustomerSortKeys", false),
-		Response:           graphqlMethodResponseSchema(),
-		ConnectionRequired: boolPtr(true),
-		MutatesRemote:      boolPtr(false),
-		Handler: func(ctx nexadapter.AdapterContext[struct{}], req nexadapter.AdapterMethodRequest) (any, error) {
-			variableDefs, assignments, variables := collectConnectionQueryComponents(req.Payload, "CustomerSortKeys", false)
-			return executeShopifyGraphQLField(
-				ctx,
-				"customers",
-				graphqlQuery(
-					"customers",
-					variableDefs,
-					assignments,
-					defaultCustomersSelection,
-					req.Payload,
-					variables,
-				),
-				variables,
-			)
-		},
-	})
-}
-
-func graphqlCustomerMethod() nexadapter.DeclaredMethod[struct{}] {
-	return nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
-		Description:        "Read one Shopify customer from the Admin GraphQL customer query field.",
-		Action:             "read",
-		Params:             nodeParamsSchema(),
-		Response:           graphqlMethodResponseSchema(),
-		ConnectionRequired: boolPtr(true),
-		MutatesRemote:      boolPtr(false),
-		Handler: func(ctx nexadapter.AdapterContext[struct{}], req nexadapter.AdapterMethodRequest) (any, error) {
-			id, err := requirePayloadString(req.Payload, "id")
-			if err != nil {
-				return nil, err
-			}
-			return executeShopifyGraphQLField(
-				ctx,
-				"customer",
-				graphqlQuery("customer", "$id: ID!", "id: $id", defaultCustomerSelection, req.Payload, map[string]any{"id": id}),
+				field,
+				graphqlQuery(field, "$id: ID!", "id: $id", selection, req.Payload, map[string]any{"id": id}),
 				map[string]any{"id": id},
 			)
 		},
