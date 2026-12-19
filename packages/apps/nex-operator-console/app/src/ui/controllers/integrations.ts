@@ -305,17 +305,6 @@ const DEFAULT_BACKFILL_SINCE = "2001-01-01T00:00:00Z";
 const LIVESYNC_ENABLE_METHOD = "adapters.connections.livesync.enable";
 const LIVESYNC_DISABLE_METHOD = "adapters.connections.livesync.disable";
 
-function hasAuthMethod(
-  entry: AdapterConnectionEntry | null,
-  type: AdapterAuthMethod["type"],
-): boolean {
-  const methods = entry?.auth?.methods;
-  if (!Array.isArray(methods)) {
-    return false;
-  }
-  return methods.some((method) => method?.type === type);
-}
-
 function applyCustomFlowResult(
   state: IntegrationsState,
   adapter: string,
@@ -395,14 +384,6 @@ export function resolveLivesyncEnabled(entry: AdapterConnectionEntry | null): bo
     }
   }
   return entry?.status === "connected";
-}
-
-export function adapterSupportsOAuth(entry: AdapterConnectionEntry | null): boolean {
-  return hasAuthMethod(entry, "oauth2");
-}
-
-export function adapterSupportsCustomFlow(entry: AdapterConnectionEntry | null): boolean {
-  return hasAuthMethod(entry, "custom_flow");
 }
 
 export function setIntegrationsSelectedAdapter(state: IntegrationsState, adapter: string): void {
