@@ -49,40 +49,30 @@ func BuildConversations(warehouseDB *sql.DB) (int, error) {
 		return 0, nil
 	}
 
-	// Begin transaction
-	tx, err := warehouseDB.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
+	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
+		totalConversations := 0
 
-	totalConversations := 0
+		// Process each chat
+		for chatID, messages := range messagesByChat {
+			conversations := groupMessagesIntoConversations(messages, DefaultGapThresholdSeconds)
 
-	// Process each chat
-	for chatID, messages := range messagesByChat {
-		conversations := groupMessagesIntoConversations(messages, DefaultGapThresholdSeconds)
+			// Insert conversations and update message references
+			for _, conv := range conversations {
+				convID, err := insertConversation(tx, &conv)
+				if err != nil {
+					return 0, fmt.Errorf("failed to insert conversation for chat %d: %w", chatID, err)
+				}
 
-		// Insert conversations and update message references
-		for _, conv := range conversations {
-			convID, err := insertConversation(tx, &conv)
-			if err != nil {
-				return 0, fmt.Errorf("failed to insert conversation for chat %d: %w", chatID, err)
+				// Update messages to reference this conversation
+				if err := assignMessagesToConversation(tx, conv.MessageIDs, convID); err != nil {
+					return 0, fmt.Errorf("failed to assign messages to conversation %d: %w", convID, err)
+				}
+
+				totalConversations++
 			}
-
-			// Update messages to reference this conversation
-			if err := assignMessagesToConversation(tx, conv.MessageIDs, convID); err != nil {
-				return 0, fmt.Errorf("failed to assign messages to conversation %d: %w", convID, err)
-			}
-
-			totalConversations++
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit transaction: %w", err)
-	}
-
-	return totalConversations, nil
+		return totalConversations, nil
+	})
 }
 
 // conversationGroup holds messages that belong to a single conversation

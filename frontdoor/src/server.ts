@@ -2764,6 +2764,20 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
   }
 
+  function recoveryPointPayload(item: ServerRecoveryPointRecord) {
+    return {
+      recovery_point_id: item.recoveryPointId,
+      server_id: item.serverId,
+      tenant_id: item.tenantId,
+      provider: item.provider,
+      provider_artifact_id: item.providerArtifactId,
+      capture_type: item.captureType,
+      label: item.label,
+      notes: item.notes,
+      created_at: new Date(item.createdAtMs).toISOString(),
+    };
+  }
+
   function buildServerApiPayload(server: ServerRecord): Record<string, unknown> {
     return {
       server_id: server.serverId,
@@ -6794,17 +6808,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           sendJson(res, 200, {
             ok: true,
             server_id: access.server.serverId,
-            items: items.map((item) => ({
-              recovery_point_id: item.recoveryPointId,
-              server_id: item.serverId,
-              tenant_id: item.tenantId,
-              provider: item.provider,
-              provider_artifact_id: item.providerArtifactId,
-              capture_type: item.captureType,
-              label: item.label,
-              notes: item.notes,
-              created_at: new Date(item.createdAtMs).toISOString(),
-            })),
+            items: items.map(recoveryPointPayload),
           });
           return;
         }
@@ -6823,17 +6827,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           sendJson(res, 200, {
             ok: true,
             server_id: created.recoveryPoint.serverId,
-            recovery_point: {
-              recovery_point_id: created.recoveryPoint.recoveryPointId,
-              server_id: created.recoveryPoint.serverId,
-              tenant_id: created.recoveryPoint.tenantId,
-              provider: created.recoveryPoint.provider,
-              provider_artifact_id: created.recoveryPoint.providerArtifactId,
-              capture_type: created.recoveryPoint.captureType,
-              label: created.recoveryPoint.label,
-              notes: created.recoveryPoint.notes,
-              created_at: new Date(created.recoveryPoint.createdAtMs).toISOString(),
-            },
+            recovery_point: recoveryPointPayload(created.recoveryPoint),
           });
           return;
         }
@@ -6841,61 +6835,31 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         return;
       }
 
-      const serverArchiveRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/archive$/);
-      if (method === "POST" && serverArchiveRouteMatch) {
+      const lifecycleRoute = pathname.match(/^\/api\/servers\/([^/]+)\/(archive|restore|destroy)$/);
+      if (method === "POST" && lifecycleRoute) {
         const session = readSession({ req, config, sessions, store });
         if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverArchiveRouteMatch[1] ?? "").trim();
+        const serverId = decodeURIComponent(lifecycleRoute[1] ?? "").trim();
         if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const archived = await archiveServer({ session, serverId });
-        if (!archived.ok) return sendJsonError(res, archived.status, archived.error);
+        const action = lifecycleRoute[2];
+        if (action === "destroy") {
+          const body = (await readJsonBody<{ confirm?: boolean }>(req)) ?? {};
+          if (body.confirm !== true) return sendJsonError(res, 409, "destructive_confirmation_required");
+        }
+        const transition = action === "destroy" ? destroyServer
+          : action === "restore" ? restoreServer : archiveServer;
+        const result = await transition({ session, serverId });
+        if (!result.ok) return sendJsonError(res, result.status, result.error);
+        const { server } = result;
+        const timestamp = (ms: number | null | undefined) => ms ? new Date(ms).toISOString() : null;
+        const dates = action === "destroy" ? { destroyed_at: timestamp(server.destroyedAtMs) }
+          : action === "restore" ? { last_recovered_at: timestamp(server.lastRecoveredAtMs) }
+          : { archived_at: timestamp(server.archivedAtMs) };
         sendJson(res, 200, {
           ok: true,
-          server_id: archived.server.serverId,
-          status: archived.server.status,
-          archived_at: archived.server.archivedAtMs
-            ? new Date(archived.server.archivedAtMs).toISOString()
-            : null,
-        });
-        return;
-      }
-
-      const serverRestoreRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/restore$/);
-      if (method === "POST" && serverRestoreRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverRestoreRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const restored = await restoreServer({ session, serverId });
-        if (!restored.ok) return sendJsonError(res, restored.status, restored.error);
-        sendJson(res, 200, {
-          ok: true,
-          server_id: restored.server.serverId,
-          status: restored.server.status,
-          last_recovered_at: restored.server.lastRecoveredAtMs
-            ? new Date(restored.server.lastRecoveredAtMs).toISOString()
-            : null,
-        });
-        return;
-      }
-
-      const serverDestroyRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/destroy$/);
-      if (method === "POST" && serverDestroyRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverDestroyRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const body = (await readJsonBody<{ confirm?: boolean }>(req)) ?? {};
-        if (body.confirm !== true) return sendJsonError(res, 409, "destructive_confirmation_required");
-        const destroyed = await destroyServer({ session, serverId });
-        if (!destroyed.ok) return sendJsonError(res, destroyed.status, destroyed.error);
-        sendJson(res, 200, {
-          ok: true,
-          server_id: destroyed.server.serverId,
-          status: destroyed.server.status,
-          destroyed_at: destroyed.server.destroyedAtMs
-            ? new Date(destroyed.server.destroyedAtMs).toISOString()
-            : null,
+          server_id: server.serverId,
+          status: server.status,
+          ...dates,
         });
         return;
       }

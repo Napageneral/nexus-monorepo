@@ -1,3 +1,5 @@
+import { asObject, asString as asTrimmedString } from "./operations-values.js";
+
 const GMAIL_MESSAGE_SOURCE_RECORD_TYPES = new Set([
   "message",
   "message_observation",
@@ -18,16 +20,6 @@ export type MoonSleepGmailClassifierRecord = {
 };
 
 type GmailRecord = MoonSleepGmailClassifierRecord;
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function parseAddresses(value: unknown): string[] {
   const text = asTrimmedString(value).toLowerCase();

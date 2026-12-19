@@ -192,16 +192,8 @@ function parseUsers(raw: unknown): {
     if (!id || !username || !passwordHash || !tenantId || !entityId) {
       continue;
     }
-    const roles = Array.isArray(record.roles)
-      ? record.roles
-          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-          .map((item) => item.trim())
-      : [];
-    const scopes = Array.isArray(record.scopes)
-      ? record.scopes
-          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-          .map((item) => item.trim())
-      : [];
+    const roles = parseStringArray(record.roles);
+    const scopes = parseStringArray(record.scopes);
     const disabled = record.disabled === true;
     const user: UserConfig = {
       id,
@@ -284,16 +276,8 @@ function parseOidcMappings(raw: unknown): OidcMapping[] {
     if (!provider || !tenantId) {
       continue;
     }
-    const roles = Array.isArray(record.roles)
-      ? record.roles
-          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-          .map((item) => item.trim())
-      : [];
-    const scopes = Array.isArray(record.scopes)
-      ? record.scopes
-          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-          .map((item) => item.trim())
-      : [];
+    const roles = parseStringArray(record.roles);
+    const scopes = parseStringArray(record.scopes);
     const matchRecord =
       record.match && typeof record.match === "object" && !Array.isArray(record.match)
         ? (record.match as Record<string, unknown>)

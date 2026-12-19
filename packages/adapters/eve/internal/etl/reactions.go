@@ -61,16 +61,8 @@ func (c *ChatDB) GetReactions(sinceRowID int64) ([]Reaction, error) {
 		ORDER BY m.ROWID
 	`
 
-	rows, err := c.db.Query(query, sinceRowID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query reactions: %w", err)
-	}
-	defer rows.Close()
-
-	var reactions []Reaction
-	for rows.Next() {
-		var r Reaction
-		if err := rows.Scan(
+	return readRows(c.db, "reaction", query, func(rows *sql.Rows, r *Reaction) error {
+		return rows.Scan(
 			&r.ROWID,
 			&r.GUID,
 			&r.AssociatedMessageGUID,
@@ -81,17 +73,8 @@ func (c *ChatDB) GetReactions(sinceRowID int64) ([]Reaction, error) {
 			&r.Text,
 			&r.ChatID,
 			&r.ChatIdentifier,
-		); err != nil {
-			return nil, fmt.Errorf("failed to scan reaction: %w", err)
-		}
-		reactions = append(reactions, r)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating reactions: %w", err)
-	}
-
-	return reactions, nil
+		)
+	}, sinceRowID)
 }
 
 // SyncReactions copies reactions from chat.db to reactions table in eve.db
@@ -107,30 +90,21 @@ func SyncReactions(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64) (int, 
 		return 0, nil
 	}
 
-	tx, err := warehouseDB.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	chatMap, err := loadWarehouseChatMap(tx)
-	if err != nil {
-		return 0, err
-	}
-
-	created := 0
-	for _, r := range reactions {
-		if err := insertReaction(tx, chatMap, &r); err != nil {
-			return 0, fmt.Errorf("failed to insert reaction %d: %w", r.ROWID, err)
+	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
+		chatMap, err := loadWarehouseChatMap(tx)
+		if err != nil {
+			return 0, err
 		}
-		created++
-	}
 
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit transaction: %w", err)
-	}
-
-	return created, nil
+		created := 0
+		for _, r := range reactions {
+			if err := insertReaction(tx, chatMap, &r); err != nil {
+				return 0, fmt.Errorf("failed to insert reaction %d: %w", r.ROWID, err)
+			}
+			created++
+		}
+		return created, nil
+	})
 }
 
 func insertReaction(tx *sql.Tx, chatMap map[string]int64, r *Reaction) error {

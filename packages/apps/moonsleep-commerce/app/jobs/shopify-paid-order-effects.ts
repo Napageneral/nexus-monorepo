@@ -1,3 +1,4 @@
+import { asRecord } from "./nex-runtime-lists.js";
 import { createHash } from "node:crypto";
 import type { JobScriptContext } from "../../../../../nex/src/api/server-work.js";
 
@@ -38,10 +39,6 @@ type PaidOrderEffectsInput = Readonly<{
 }>;
 
 type PaidOrderEffectsContext = Pick<JobScriptContext, "input" | "run" | "runtime">;
-
-function asRecord(value: unknown): RuntimeRow {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as RuntimeRow) : {};
-}
 
 function unwrapPayload(value: unknown): RuntimeRow {
   const row = asRecord(value);

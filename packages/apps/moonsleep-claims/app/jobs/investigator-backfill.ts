@@ -1,5 +1,10 @@
 import type { JobScriptContext } from "./context.js";
-import { isIdempotencyPayloadMismatch } from "./admission.js";
+import {
+  activeBackfillRuns,
+  isIdempotencyPayloadMismatch,
+  readBackfillCursor,
+  readBackfillPage,
+} from "./admission.js";
 import { asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_MAX_OUTSTANDING,
@@ -24,20 +29,6 @@ type RuntimeRecord = {
 };
 
 type ScanCursor = { timestamp: number; receivedAt: number; id: string };
-
-async function activeInvestigatorRuns(ctx: JobScriptContext, investigatorJobId: string) {
-  const counts = await Promise.all(
-    ["queued", "running"].map(async (status) => {
-      const result = await ctx.invoke<{ runs?: unknown[] }>("jobs.runs.list", {
-        job_definition_id: investigatorJobId,
-        status,
-        limit: 1_000,
-      });
-      return Array.isArray(result.runs) ? result.runs.length : 0;
-    }),
-  );
-  return counts.reduce((total, count) => total + count, 0);
-}
 
 function investigatorInput(classifierRecordId: string): Record<string, unknown> {
   return {
@@ -71,20 +62,7 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
   if (!investigatorJobId) {
     throw nonRetryable("investigator_job_id is required");
   }
-  const step = boundedInteger({
-    value: input.step,
-    fallback: 0,
-    minimum: 0,
-    maximum: 1_000_000,
-    label: "step",
-  });
-  const pageSize = boundedInteger({
-    value: input.page_size,
-    fallback: 1_000,
-    minimum: 1,
-    maximum: MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_MAX_PAGE_SIZE,
-    label: "page_size",
-  });
+  const { step, pageSize } = readBackfillPage(input, MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_MAX_PAGE_SIZE);
   const maxOutstanding = boundedInteger({
     value: input.max_outstanding,
     fallback: 1,
@@ -99,21 +77,8 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
     maximum: 100_000,
     label: "remaining_enqueue_budget",
   });
-  const cursorFields = {
-    timestamp: asInteger(input.scan_before_timestamp, Number.NaN),
-    receivedAt: asInteger(input.scan_before_received_at, Number.NaN),
-    id: asString(input.scan_before_id),
-  };
-  const cursorCount = [
-    Number.isFinite(cursorFields.timestamp),
-    Number.isFinite(cursorFields.receivedAt),
-    Boolean(cursorFields.id),
-  ].filter(Boolean).length;
-  if (cursorCount !== 0 && cursorCount !== 3) {
-    throw nonRetryable("scan cursor requires timestamp, received_at, and id");
-  }
-  const cursor: ScanCursor | null = cursorCount === 3 ? cursorFields : null;
-  const activeBefore = await activeInvestigatorRuns(ctx, investigatorJobId);
+  const cursor: ScanCursor | null = readBackfillCursor(input, "scan cursor requires timestamp, received_at, and id");
+  const activeBefore = await activeBackfillRuns(ctx, investigatorJobId);
   let capacity = Math.max(0, maxOutstanding - activeBefore);
   let nextCursor = cursor;
   let examined = 0;

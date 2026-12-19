@@ -5,6 +5,13 @@ import (
 	"fmt"
 )
 
+func stringOrEmpty(value sql.NullString) string {
+	if value.Valid {
+		return value.String
+	}
+	return ""
+}
+
 // SyncResult contains statistics from a full ETL sync operation
 type SyncResult struct {
 	HandlesCount       int
@@ -107,4 +114,42 @@ func (c *ChatDB) GetMaxMessageRowID() (int64, error) {
 	}
 
 	return maxRowID, nil
+}
+
+func writeBatch(db *sql.DB, write func(*sql.Tx) (int, error)) (int, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	count, err := write(tx)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return count, nil
+}
+
+func readRows[T any](db *sql.DB, name, query string, scan func(*sql.Rows, *T) error, args ...any) ([]T, error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query %ss: %w", name, err)
+	}
+	defer rows.Close()
+
+	var results []T
+	for rows.Next() {
+		var item T
+		if err := scan(rows, &item); err != nil {
+			return nil, fmt.Errorf("failed to scan %s: %w", name, err)
+		}
+		results = append(results, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating %ss: %w", name, err)
+	}
+	return results, nil
 }

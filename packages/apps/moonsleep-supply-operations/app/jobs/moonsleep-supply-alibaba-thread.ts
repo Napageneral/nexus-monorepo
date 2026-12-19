@@ -1,3 +1,4 @@
+import { asObject } from "./operations-values.js";
 import {
   MOONSLEEP_SUPPLY_ALIBABA_OUR_IDS,
   MOONSLEEP_SUPPLY_ALIBABA_SUPPLIERS,
@@ -17,9 +18,6 @@ import {
  */
 type Row = Record<string, unknown>;
 
-function asObject(value: unknown): Row {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : {};
-}
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }

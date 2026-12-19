@@ -37,7 +37,7 @@ export const SUREWAL_MESSAGE_RECORDS = {
 } as const;
 
 type RecordKey = keyof typeof SUREWAL_MESSAGE_RECORDS;
-type LoopSpec = Omit<OpenLoopAssertion, "canonical_entity_id" | "primary_source_record_id" | "evidence_source_record_ids" | "closure_source_record_ids"> & {
+type LoopSpec = Omit<OpenLoopAssertion, "canonical_entity_id" | "primary_source_record_id" | "evidence_source_record_ids" | "closure_source_record_ids" | "review_state" | "assertion_origin"> & {
   primary: RecordKey;
   evidence: RecordKey[];
   closure?: RecordKey[];
@@ -52,8 +52,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "MoonSleep needs to send Surewal the urgency order for the SWRC26006 color shipments.",
     labels: ["batch6", "shipping", "production"],
     lifecycle: "waiting_on_moonsleep",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
     owner: "moonsleep-ops",
   },
   {
@@ -64,8 +62,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal is reviewing the requested star plush feedback and has not yet delivered it.",
     labels: ["product", "sample", "star-plush"],
     lifecycle: "waiting_on_partner",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
   {
     open_loop_id: "surewal-mini-moon-pricing",
@@ -75,8 +71,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal is reviewing Mini Moon pricing and quantity breakpoints and has not yet delivered them.",
     labels: ["commercial", "mini-moon", "pricing"],
     lifecycle: "waiting_on_partner",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
   {
     open_loop_id: "surewal-croissant-design-file",
@@ -92,8 +86,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "MoonSleep needs to provide a large design file showing the moon shape, pattern placement, Pantone colors, and dimensions.",
     labels: ["croissant", "design", "sample"],
     lifecycle: "waiting_on_moonsleep",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
     owner: "moonsleep-ops",
   },
   {
@@ -104,8 +96,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal needs production review to select the appropriate printing technology for the fabric.",
     labels: ["croissant", "production", "sample"],
     lifecycle: "waiting_on_partner",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
   {
     open_loop_id: "surewal-lenzing-modal-sample",
@@ -115,8 +105,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal gave an expected completion date for the custom Lenzing Modal fabric; the finished sample outcome is still pending.",
     labels: ["fabric", "lenzing-modal", "sample"],
     lifecycle: "waiting_on_partner",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
   {
     open_loop_id: "surewal-ecovero-sample",
@@ -126,8 +114,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal has not yet provided the ECOVERO fabric and sample schedule.",
     labels: ["ecovero", "fabric", "sample"],
     lifecycle: "waiting_on_partner",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
   {
     open_loop_id: "surewal-viscose-positioning",
@@ -137,8 +123,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "MoonSleep needs to decide whether and how to position a small Chinese viscose batch before a Lenzing upgrade.",
     labels: ["fabric", "positioning", "viscose"],
     lifecycle: "waiting_on_moonsleep",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
     owner: "moonsleep-ops",
   },
   {
@@ -149,8 +133,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "A sample payment link is waiting for MoonSleep review; Partner Desk has no payment execution authority.",
     labels: ["commercial", "payment-review", "sample"],
     lifecycle: "waiting_on_moonsleep",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
     owner: "moonsleep-ops",
   },
   {
@@ -161,8 +143,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal asked what defect affected the ten inner covers previously reported by the factory.",
     labels: ["defect", "inner-cover", "quality"],
     lifecycle: "waiting_on_moonsleep",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
     owner: "moonsleep-ops",
   },
   {
@@ -173,8 +153,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal is calculating a production plan intended to meet MoonSleep's price requirements.",
     labels: ["commercial", "pricing", "production"],
     lifecycle: "waiting_on_partner",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
   {
     open_loop_id: "surewal-batch4-redirect",
@@ -185,8 +163,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "Surewal confirmed the redirect was feasible and later confirmed that the tracking number was replaced.",
     labels: ["batch4", "shipping"],
     lifecycle: "resolved",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
   {
     open_loop_id: "surewal-batch6-quantity-lock",
@@ -203,8 +179,6 @@ const loopSpecs: LoopSpec[] = [
     summary: "MoonSleep supplied final color quantities, confirmed the lock, and Surewal acknowledged it.",
     labels: ["batch6", "production", "quantity"],
     lifecycle: "resolved",
-    review_state: "confirmed",
-    assertion_origin: "operator_review",
   },
 ];
 
@@ -246,8 +220,8 @@ export const surewalReviewedBaseline = {
     summary: spec.summary,
     labels: spec.labels,
     lifecycle: spec.lifecycle,
-    review_state: spec.review_state,
-    assertion_origin: spec.assertion_origin,
+    review_state: "confirmed",
+    assertion_origin: "operator_review",
     ...(spec.owner ? { owner: spec.owner } : {}),
   })),
   source_coverage_assertions: recordIds.map((source_record_id): SourceCoverageAssertion => ({

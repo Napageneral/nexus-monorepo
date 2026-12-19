@@ -69,11 +69,11 @@ export type ProposalRecordIndexEntry = {
   open_loop_ids: string[];
 };
 
-function row(value: unknown): Row {
+export function row(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 }
 
-function text(value: unknown): string {
+export function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
@@ -92,7 +92,7 @@ export function requireText(value: unknown, field: string, maximum: number): str
   return parsed;
 }
 
-function requireIdentifier(value: unknown, field: string, maximum = 512): string {
+export function requireIdentifier(value: unknown, field: string, maximum = 512): string {
   const parsed = requireText(value, field, maximum);
   if (!IDENTIFIER.test(parsed)) throw new Error(`${field} contains unsupported characters`);
   return parsed;
@@ -103,7 +103,7 @@ function optionalIdentifier(value: unknown, field: string, maximum = 512): strin
   return requireIdentifier(value, field, maximum);
 }
 
-function optionalText(value: unknown, field: string, maximum: number): string | undefined {
+export function optionalText(value: unknown, field: string, maximum: number): string | undefined {
   if (value === undefined) return undefined;
   return requireText(value, field, maximum);
 }
@@ -118,7 +118,7 @@ export function canonicalize(value: unknown): unknown {
   );
 }
 
-function digest(value: unknown): string {
+export function digest(value: unknown): string {
   return createHash("sha256")
     .update(JSON.stringify(canonicalize(value)), "utf8")
     .digest("hex");
@@ -133,7 +133,7 @@ export function recordIds(value: unknown): string[] {
   return ids;
 }
 
-function objectArray<T>(value: unknown, field: string, maximum: number): T[] {
+export function objectArray<T>(value: unknown, field: string, maximum: number): T[] {
   if (!Array.isArray(value) || value.length > maximum || value.some((entry) => Object.keys(row(entry)).length === 0)) {
     throw new Error(`${field} must be an array of at most ${maximum} objects`);
   }

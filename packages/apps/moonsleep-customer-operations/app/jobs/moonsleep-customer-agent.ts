@@ -1,3 +1,4 @@
+import { asObject } from "./operations-values.js";
 import { sessions, type SessionAccess, type PreparedWorkspace } from "./runtime.js";
 import type { JobScriptContext } from "./runtime.js";
 import { runMoonSleepMainSessionTurn } from "./moonsleep-customer-investigation.js";
@@ -40,12 +41,6 @@ const MAX_TEXT = 4_000;
 const APPROVAL_KINDS = new Set(["semantic", "operational", "customer_send"]);
 
 type Store = Pick<SessionAccess, "listAgentSessions" | "upsertAgentSession" | "getBoundResume">;
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";

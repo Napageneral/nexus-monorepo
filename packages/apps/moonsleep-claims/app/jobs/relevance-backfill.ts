@@ -1,5 +1,10 @@
 import type { JobScriptContext } from "./context.js";
-import { isIdempotencyPayloadMismatch } from "./admission.js";
+import {
+  activeBackfillRuns,
+  isIdempotencyPayloadMismatch,
+  readBackfillCursor,
+  readBackfillPage,
+} from "./admission.js";
 import { asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   moonSleepClaimsLogicalEmail,
@@ -105,19 +110,10 @@ function parseInput(ctx: JobScriptContext): BackfillInput {
   if (!classifierJobId) {
     throw nonRetryable("classifier_job_id is required in input or job configuration");
   }
-  const cursorTimestamp = asInteger(input.scan_before_timestamp, Number.NaN);
-  const cursorReceivedAt = asInteger(input.scan_before_received_at, Number.NaN);
-  const cursorId = asString(input.scan_before_id);
-  const cursorFieldsPresent = [
-    Number.isFinite(cursorTimestamp),
-    Number.isFinite(cursorReceivedAt),
-    Boolean(cursorId),
-  ].filter(Boolean).length;
-  if (cursorFieldsPresent !== 0 && cursorFieldsPresent !== 3) {
-    throw nonRetryable(
-      "scan cursor requires scan_before_timestamp, scan_before_received_at, and scan_before_id",
-    );
-  }
+  const scanCursor = readBackfillCursor(
+    input,
+    "scan cursor requires scan_before_timestamp, scan_before_received_at, and scan_before_id",
+  );
   let scope: MoonSleepClaimsSourceScope;
   try {
     scope = {
@@ -139,24 +135,8 @@ function parseInput(ctx: JobScriptContext): BackfillInput {
   return {
     runToken,
     classifierJobId,
-    scanCursor:
-      cursorFieldsPresent === 3
-        ? { timestamp: cursorTimestamp, receivedAt: cursorReceivedAt, id: cursorId }
-        : null,
-    step: boundedInteger({
-      value: input.step,
-      fallback: 0,
-      minimum: 0,
-      maximum: 1_000_000,
-      label: "step",
-    }),
-    pageSize: boundedInteger({
-      value: input.page_size,
-      fallback: 1_000,
-      minimum: 1,
-      maximum: MOONSLEEP_CLAIMS_RELEVANCE_BACKFILL_MAX_PAGE_SIZE,
-      label: "page_size",
-    }),
+    scanCursor,
+    ...readBackfillPage(input, MOONSLEEP_CLAIMS_RELEVANCE_BACKFILL_MAX_PAGE_SIZE),
     remainingEnqueueBudget: boundedInteger({
       value: input.remaining_enqueue_budget,
       fallback: 100_000,
@@ -188,23 +168,6 @@ function parseInput(ctx: JobScriptContext): BackfillInput {
     }),
     scope,
   };
-}
-
-async function activeClassifierRunCount(
-  ctx: JobScriptContext,
-  classifierJobId: string,
-): Promise<number> {
-  const counts = await Promise.all(
-    ["queued", "running"].map(async (status) => {
-      const result = await ctx.invoke<{ runs?: JobRun[] }>("jobs.runs.list", {
-        job_definition_id: classifierJobId,
-        status,
-        limit: 1_000,
-      });
-      return Array.isArray(result.runs) ? result.runs.length : 0;
-    }),
-  );
-  return counts.reduce((total, count) => total + count, 0);
 }
 
 function classifierInput(
@@ -321,7 +284,7 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
   ctx: JobScriptContext,
 ): Promise<BackfillResult> {
   const input = parseInput(ctx);
-  const activeBefore = await activeClassifierRunCount(ctx, input.classifierJobId);
+  const activeBefore = await activeBackfillRuns(ctx, input.classifierJobId);
   let capacity = Math.max(0, input.maxOutstanding - activeBefore);
   let examined = 0;
   let nonMessageSkipped = 0;

@@ -47,16 +47,8 @@ func (c *ChatDB) GetGroupActions(sinceRowID int64) ([]GroupAction, error) {
 		ORDER BY m.ROWID
 	`
 
-	rows, err := c.db.Query(query, sinceRowID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query group actions: %w", err)
-	}
-	defer rows.Close()
-
-	var actions []GroupAction
-	for rows.Next() {
-		var a GroupAction
-		if err := rows.Scan(
+	return readRows(c.db, "group action", query, func(rows *sql.Rows, a *GroupAction) error {
+		return rows.Scan(
 			&a.ROWID,
 			&a.GUID,
 			&a.HandleID,
@@ -69,17 +61,8 @@ func (c *ChatDB) GetGroupActions(sinceRowID int64) ([]GroupAction, error) {
 			&a.IsFromMe,
 			&a.ChatID,
 			&a.ChatIdentifier,
-		); err != nil {
-			return nil, fmt.Errorf("failed to scan group action: %w", err)
-		}
-		actions = append(actions, a)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating group actions: %w", err)
-	}
-
-	return actions, nil
+		)
+	}, sinceRowID)
 }
 
 // SyncMembershipEvents copies group membership events from chat.db to eve.db
@@ -94,40 +77,31 @@ func SyncMembershipEvents(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64)
 		return 0, nil
 	}
 
-	tx, err := warehouseDB.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	chatMap, err := loadWarehouseChatMap(tx)
-	if err != nil {
-		return 0, err
-	}
-
-	handleMap, err := loadWarehouseHandleMap(tx, chatDB)
-	if err != nil {
-		return 0, err
-	}
-
-	meContactID, err := loadWarehouseMeContactID(tx)
-	if err != nil {
-		return 0, err
-	}
-
-	created := 0
-	for _, action := range actions {
-		if err := insertMembershipEvent(tx, chatMap, handleMap, meContactID, &action); err != nil {
-			return 0, fmt.Errorf("failed to insert membership event %d: %w", action.ROWID, err)
+	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
+		chatMap, err := loadWarehouseChatMap(tx)
+		if err != nil {
+			return 0, err
 		}
-		created++
-	}
 
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit transaction: %w", err)
-	}
+		handleMap, err := loadWarehouseHandleMap(tx, chatDB)
+		if err != nil {
+			return 0, err
+		}
 
-	return created, nil
+		meContactID, err := loadWarehouseMeContactID(tx)
+		if err != nil {
+			return 0, err
+		}
+
+		created := 0
+		for _, action := range actions {
+			if err := insertMembershipEvent(tx, chatMap, handleMap, meContactID, &action); err != nil {
+				return 0, fmt.Errorf("failed to insert membership event %d: %w", action.ROWID, err)
+			}
+			created++
+		}
+		return created, nil
+	})
 }
 
 func insertMembershipEvent(tx *sql.Tx, chatMap map[string]int64, handleMap map[int64]int64, meContactID *int64, action *GroupAction) error {
@@ -176,10 +150,7 @@ func insertMembershipEvent(tx *sql.Tx, chatMap map[string]int64, handleMap map[i
 		}
 	}
 
-	groupTitle := ""
-	if action.GroupTitle.Valid {
-		groupTitle = action.GroupTitle.String
-	}
+	groupTitle := stringOrEmpty(action.GroupTitle)
 
 	query := `
 		INSERT INTO membership_events (

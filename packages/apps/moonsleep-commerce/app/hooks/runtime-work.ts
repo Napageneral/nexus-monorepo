@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { NexClient } from "../../../../../nex/src/runtime/internal-runtime-client.js";
-import { listEveryPage } from "../jobs/nex-runtime-lists.js";
+import { asRecord, asString, listEveryPage } from "../jobs/nex-runtime-lists.js";
 import { SHOPIFY_SOURCE_SCHEDULES } from "../jobs/shopify-source-schedules.js";
 
 type RuntimeRow = Record<string, unknown>;
@@ -129,20 +129,12 @@ function ownedJobSpecs(): readonly OwnedJobSpec[] {
   return [JOB_SPECS[0]!, JOB_SPECS[1]!, PAID_ORDER_EFFECTS_JOB_SPEC, ...JOB_SPECS.slice(2)];
 }
 
-function asRecord(value: unknown): RuntimeRow {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as RuntimeRow) : {};
-}
-
 function asArray(value: unknown): RuntimeRow[] {
   return Array.isArray(value)
     ? (value.filter(
         (entry) => entry && typeof entry === "object" && !Array.isArray(entry),
       ) as RuntimeRow[])
     : [];
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 
 function asInteger(value: unknown): number | null {

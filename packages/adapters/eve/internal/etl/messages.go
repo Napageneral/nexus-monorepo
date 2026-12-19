@@ -37,30 +37,20 @@ func SyncMessages(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64) (int, e
 		return 0, nil
 	}
 
-	// Begin transaction for atomic writes
-	tx, err := warehouseDB.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	handleMap, err := loadWarehouseHandleMap(tx, chatDB)
-	if err != nil {
-		return 0, err
-	}
-
-	// Insert messages
-	for _, msg := range messages {
-		if err := insertMessage(tx, &msg, handleMap); err != nil {
-			return 0, fmt.Errorf("failed to insert message %d: %w", msg.ROWID, err)
+	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
+		handleMap, err := loadWarehouseHandleMap(tx, chatDB)
+		if err != nil {
+			return 0, err
 		}
-	}
 
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit transaction: %w", err)
-	}
-
-	return len(messages), nil
+		// Insert messages
+		for _, msg := range messages {
+			if err := insertMessage(tx, &msg, handleMap); err != nil {
+				return 0, fmt.Errorf("failed to insert message %d: %w", msg.ROWID, err)
+			}
+		}
+		return len(messages), nil
+	})
 }
 
 // GetMessages reads messages from chat.db with optional watermark
@@ -106,16 +96,8 @@ func (c *ChatDB) GetMessages(sinceRowID int64) ([]Message, error) {
 		ORDER BY m.ROWID
 	`
 
-	rows, err := c.db.Query(query, sinceRowID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query messages: %w", err)
-	}
-	defer rows.Close()
-
-	var messages []Message
-	for rows.Next() {
-		var msg Message
-		if err := rows.Scan(
+	return readRows(c.db, "message", query, func(rows *sql.Rows, msg *Message) error {
+		return rows.Scan(
 			&msg.ROWID,
 			&msg.GUID,
 			&msg.Text,
@@ -129,17 +111,8 @@ func (c *ChatDB) GetMessages(sinceRowID int64) ([]Message, error) {
 			&msg.ReplyToGUID,
 			&msg.ChatID,
 			&msg.ChatIdentifier,
-		); err != nil {
-			return nil, fmt.Errorf("failed to scan message: %w", err)
-		}
-		messages = append(messages, msg)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating messages: %w", err)
-	}
-
-	return messages, nil
+		)
+	}, sinceRowID)
 }
 
 // insertMessage inserts a message into the messages table
@@ -152,10 +125,7 @@ func insertMessage(tx *sql.Tx, msg *Message, handleMap map[int64]int64) error {
 	timestamp := appleEpoch.Add(time.Duration(msg.Date) * time.Nanosecond)
 
 	// Extract nullable fields
-	content := ""
-	if msg.Text.Valid {
-		content = msg.Text.String
-	}
+	content := stringOrEmpty(msg.Text)
 	if content == "" && len(msg.AttributedBody) > 0 {
 		content = decodeAttributedBody(msg.AttributedBody)
 	}
@@ -168,10 +138,7 @@ func insertMessage(tx *sql.Tx, msg *Message, handleMap map[int64]int64) error {
 		}
 	}
 
-	serviceName := ""
-	if msg.ServiceName.Valid {
-		serviceName = msg.ServiceName.String
-	}
+	serviceName := stringOrEmpty(msg.ServiceName)
 
 	var associatedMessageGUID *string
 	if msg.AssociatedMessageGUID.Valid && msg.AssociatedMessageGUID.String != "" {

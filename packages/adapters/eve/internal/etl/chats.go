@@ -23,25 +23,15 @@ func SyncChats(chatDB *ChatDB, warehouseDB *sql.DB) (int, error) {
 		return 0, fmt.Errorf("failed to read chats: %w", err)
 	}
 
-	// Begin transaction for atomic writes
-	tx, err := warehouseDB.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Insert chats
-	for _, chat := range chats {
-		if err := insertChat(tx, &chat); err != nil {
-			return 0, fmt.Errorf("failed to insert chat %d: %w", chat.ROWID, err)
+	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
+		// Insert chats
+		for _, chat := range chats {
+			if err := insertChat(tx, &chat); err != nil {
+				return 0, fmt.Errorf("failed to insert chat %d: %w", chat.ROWID, err)
+			}
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit transaction: %w", err)
-	}
-
-	return len(chats), nil
+		return len(chats), nil
+	})
 }
 
 // GetChats reads all chats from chat.db
@@ -52,26 +42,9 @@ func (c *ChatDB) GetChats() ([]Chat, error) {
 		ORDER BY ROWID
 	`
 
-	rows, err := c.db.Query(query)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query chats: %w", err)
-	}
-	defer rows.Close()
-
-	var chats []Chat
-	for rows.Next() {
-		var ch Chat
-		if err := rows.Scan(&ch.ROWID, &ch.ChatIdentifier, &ch.DisplayName, &ch.ServiceName, &ch.Style); err != nil {
-			return nil, fmt.Errorf("failed to scan chat: %w", err)
-		}
-		chats = append(chats, ch)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating chats: %w", err)
-	}
-
-	return chats, nil
+	return readRows(c.db, "chat", query, func(rows *sql.Rows, ch *Chat) error {
+		return rows.Scan(&ch.ROWID, &ch.ChatIdentifier, &ch.DisplayName, &ch.ServiceName, &ch.Style)
+	})
 }
 
 // insertChat inserts a chat into the chats table
@@ -82,15 +55,9 @@ func insertChat(tx *sql.Tx, chat *Chat) error {
 	isGroup := chat.Style == 43
 
 	// Get nullable values
-	chatName := ""
-	if chat.DisplayName.Valid {
-		chatName = chat.DisplayName.String
-	}
+	chatName := stringOrEmpty(chat.DisplayName)
 
-	serviceName := ""
-	if chat.ServiceName.Valid {
-		serviceName = chat.ServiceName.String
-	}
+	serviceName := stringOrEmpty(chat.ServiceName)
 
 	// Insert into chats table
 	// Idempotent via chat_identifier UNIQUE constraint

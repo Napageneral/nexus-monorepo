@@ -242,31 +242,20 @@ function requireSafeSetupDirectory(path: string, name: string): string {
 }
 
 function setupFields() {
+  function requiredText(name: string, label: string) {
+    return {
+      name,
+      label,
+      type: "text" as const,
+      required: true,
+    };
+  }
+
   return [
-    {
-      name: "snapshot_root",
-      label: "Sanitized snapshot root",
-      type: "text" as const,
-      required: true,
-    },
-    {
-      name: "object_root",
-      label: "Hash-addressed attachment object root",
-      type: "text" as const,
-      required: true,
-    },
-    {
-      name: "account_id",
-      label: "Stable MoonSleep Alibaba account id",
-      type: "text" as const,
-      required: true,
-    },
-    {
-      name: "account_label",
-      label: "Account label",
-      type: "text" as const,
-      required: true,
-    },
+    requiredText("snapshot_root", "Sanitized snapshot root"),
+    requiredText("object_root", "Hash-addressed attachment object root"),
+    requiredText("account_id", "Stable MoonSleep Alibaba account id"),
+    requiredText("account_label", "Account label"),
     {
       name: "confirm_read_only_capture",
       label: "Confirm sanitized read-only capture",

@@ -1,3 +1,4 @@
+import { asObject, asString } from "./operations-values.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 
 /**
@@ -163,16 +164,8 @@ export const MOONSLEEP_WATCH_WAKE_KINDS: ReadonlySet<MoonSleepWatchChangeKind> =
     "lines_changed",
   ]);
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 function asList(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map((entry) => asObject(entry)) : [];
-}
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 function asNullableString(value: unknown): string | null {
   const text = asString(value);

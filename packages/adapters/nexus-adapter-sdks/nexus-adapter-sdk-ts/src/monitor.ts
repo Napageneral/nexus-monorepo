@@ -65,6 +65,30 @@ export type PollBackfillConfig<TClient, TCursor, TPage, TItem> = {
   }) => MaybePromise<boolean>;
 };
 
+async function emitPage<TClient, TCursor, TPage, TItem>(
+  config: PollConfig<TClient, TCursor, TPage, TItem> | PollBackfillConfig<TClient, TCursor, TPage, TItem>,
+  state: PageArgs<TClient, TCursor, TPage>,
+  emit: EmitFunc,
+) {
+  let emitted = 0;
+  let itemCount = 0;
+  for (const item of config.items(state.page)) {
+    itemCount += 1;
+    const result = await config.toRecord({ ...state, item });
+    for (const record of asRecords(result)) {
+      emit(record);
+      emitted += 1;
+    }
+    if (config.nextCursor) {
+      state.cursor = await config.nextCursor({ ...state, item });
+    }
+  }
+  if (config.pageCursor) {
+    state.cursor = await config.pageCursor({ ...state });
+  }
+  return { emitted, itemCount };
+}
+
 export function pollMonitor<TClient, TCursor, TPage, TItem>(
   config: PollConfig<TClient, TCursor, TPage, TItem>,
 ): (ctx: DefinedAdapterContext<TClient>, emit: EmitFunc) => Promise<void> {
@@ -85,37 +109,13 @@ export function pollMonitor<TClient, TCursor, TPage, TItem>(
           signal: ctx.signal,
         });
 
-        let emitted = 0;
-        for (const item of config.items(page)) {
-          const result = await config.toRecord({
-            ctx,
-            connectionId,
-            cursor,
-            page,
-            item,
-          });
-          for (const record of asRecords(result)) {
-            emit(record);
-            emitted += 1;
-          }
-          if (config.nextCursor) {
-            cursor = await config.nextCursor({
-              ctx,
-              connectionId,
-              cursor,
-              page,
-              item,
-            });
-          }
-        }
-
-        if (config.pageCursor) {
-          cursor = await config.pageCursor({
-            ctx,
-            connectionId,
-            cursor,
-            page,
-          });
+        const state = { ctx, connectionId, cursor, page };
+        let emitted: number;
+        try {
+          emitted = (await emitPage(config, state, emit)).emitted;
+        } finally {
+          // Retry from the last completed item even when a later item fails.
+          cursor = state.cursor;
         }
 
         if (emitted > 0) {
@@ -155,38 +155,9 @@ export function pollBackfill<TClient, TCursor, TPage, TItem>(
         signal: ctx.signal,
       });
 
-      let itemCount = 0;
-      for (const item of config.items(page)) {
-        itemCount += 1;
-        const result = await config.toRecord({
-          ctx,
-          connectionId,
-          cursor,
-          page,
-          item,
-        });
-        for (const record of asRecords(result)) {
-          emit(record);
-        }
-        if (config.nextCursor) {
-          cursor = await config.nextCursor({
-            ctx,
-            connectionId,
-            cursor,
-            page,
-            item,
-          });
-        }
-      }
-
-      if (config.pageCursor) {
-        cursor = await config.pageCursor({
-          ctx,
-          connectionId,
-          cursor,
-          page,
-        });
-      }
+      const state = { ctx, connectionId, cursor, page };
+      const { itemCount } = await emitPage(config, state, emit);
+      cursor = state.cursor;
 
       const hasMore = config.hasMore
         ? await config.hasMore({
