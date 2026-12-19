@@ -421,34 +421,11 @@ export class AutoProvisionStore {
   }
 
   getProvisionRequest(requestId: string): ProvisionRequestRecord | null {
-    const row = this.db
-      .prepare(
-        `
-        SELECT
-          ${provisionRequestColumns}
-        FROM frontdoor_provision_requests
-        WHERE request_id = ?
-        LIMIT 1
-      `,
-      )
-      .get(requestId) as ProvisionRequestRow | undefined;
-    return mapProvisionRequestRow(row);
+    return this.#requestBy("request_id = ?", requestId);
   }
 
   getLatestProvisionRequestByUser(userId: string): ProvisionRequestRecord | null {
-    const row = this.db
-      .prepare(
-        `
-        SELECT
-          ${provisionRequestColumns}
-        FROM frontdoor_provision_requests
-        WHERE user_id = ?
-        ORDER BY updated_at_ms DESC
-        LIMIT 1
-      `,
-      )
-      .get(userId) as ProvisionRequestRow | undefined;
-    return mapProvisionRequestRow(row);
+    return this.#requestBy("user_id = ?", userId);
   }
 
   getLatestProvisionRequestByOidcIdentity(params: {
@@ -460,18 +437,21 @@ export class AutoProvisionStore {
     if (!provider || !subject) {
       return null;
     }
-    const row = this.db
-      .prepare(
-        `
+    return this.#requestBy("provider = ? AND subject = ?", provider, subject);
+  }
+
+  #requestBy(
+    condition: "request_id = ?" | "user_id = ?" | "provider = ? AND subject = ?",
+    ...values: string[]
+  ): ProvisionRequestRecord | null {
+    const order = condition === "request_id = ?" ? "" : "\n        ORDER BY updated_at_ms DESC";
+    const row = this.db.prepare(`
         SELECT
           ${provisionRequestColumns}
         FROM frontdoor_provision_requests
-        WHERE provider = ? AND subject = ?
-        ORDER BY updated_at_ms DESC
+        WHERE ${condition}${order}
         LIMIT 1
-      `,
-      )
-      .get(provider, subject) as ProvisionRequestRow | undefined;
+      `).get(...values) as ProvisionRequestRow | undefined;
     return mapProvisionRequestRow(row);
   }
 

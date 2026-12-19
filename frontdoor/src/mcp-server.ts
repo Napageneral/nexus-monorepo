@@ -262,6 +262,10 @@ export class McpServer {
 // ---------------------------------------------------------------------------
 
 export function createMcpServer(): McpServer {
+  function register(name: string, description: string, inputSchema: Record<string, unknown>, handler: McpToolHandler) {
+    mcp.registerTool({ name, description, inputSchema }, handler);
+  }
+
   const mcp = new McpServer();
 
   // =========================================================================
@@ -269,18 +273,15 @@ export function createMcpServer(): McpServer {
   // =========================================================================
 
   // -- nexus.servers.list ---------------------------------------------------
-  mcp.registerTool(
+  register("nexus.servers.list",
+    "List all servers belonging to the authenticated user",
     {
-      name: "nexus.servers.list",
-      description: "List all servers belonging to the authenticated user",
-      inputSchema: {
-        type: "object",
-        properties: {
-          status: {
-            type: "string",
-            enum: ["running", "provisioning", "all"],
-            description: "Filter by server status (default: all)",
-          },
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          enum: ["running", "provisioning", "all"],
+          description: "Filter by server status (default: all)",
         },
       },
     },
@@ -315,22 +316,18 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.servers.create -------------------------------------------------
-  mcp.registerTool(
+  register("nexus.servers.create",
+    "Create and provision a new server. Returns immediately with provisioning status.",
     {
-      name: "nexus.servers.create",
-      description:
-        "Create and provision a new server. Returns immediately with provisioning status.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          name: {
-            type: "string",
-            description: "Display name for the server (optional)",
-          },
-          planId: {
-            type: "string",
-            description: 'Server plan ID (e.g. "cax11", "cax21", "cax31")',
-          },
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "Display name for the server (optional)",
+        },
+        planId: {
+          type: "string",
+          description: 'Server plan ID (e.g. "cax11", "cax21", "cax31")',
         },
       },
     },
@@ -365,12 +362,9 @@ export function createMcpServer(): McpServer {
   }
 
   // -- nexus.servers.get ----------------------------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.servers.get",
-      description: "Get detailed information about a specific server",
-      inputSchema: serverIdInput("The server ID (e.g. srv-xxxx)"),
-    },
+  register("nexus.servers.get",
+    "Get detailed information about a specific server",
+    serverIdInput("The server ID (e.g. srv-xxxx)"),
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
       if (!serverId) return errorResult("serverId is required");
@@ -407,13 +401,9 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.servers.archive ------------------------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.servers.archive",
-      description:
-        "Archive a server. This is the default non-destructive offboarding action.",
-      inputSchema: serverIdInput("The server ID to archive"),
-    },
+  register("nexus.servers.archive",
+    "Archive a server. This is the default non-destructive offboarding action.",
+    serverIdInput("The server ID to archive"),
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
       if (!serverId) return errorResult("serverId is required");
@@ -432,12 +422,9 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.servers.restore ------------------------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.servers.restore",
-      description: "Restore an archived, suspended, or failed server back to running.",
-      inputSchema: serverIdInput("The server ID to restore"),
-    },
+  register("nexus.servers.restore",
+    "Restore an archived, suspended, or failed server back to running.",
+    serverIdInput("The server ID to restore"),
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
       if (!serverId) return errorResult("serverId is required");
@@ -454,26 +441,22 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.servers.destroy ------------------------------------------------
-  mcp.registerTool(
+  register("nexus.servers.destroy",
+    "Permanently destroy a server. Requires confirm: true because this is irreversible.",
     {
-      name: "nexus.servers.destroy",
-      description:
-        "Permanently destroy a server. Requires confirm: true because this is irreversible.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: {
-            type: "string",
-            description: "The server ID to destroy permanently",
-          },
-          confirm: {
-            type: "boolean",
-            description:
-              "Must be true to confirm permanent destruction. Without this, returns a confirmation prompt.",
-          },
+      type: "object",
+      properties: {
+        serverId: {
+          type: "string",
+          description: "The server ID to destroy permanently",
         },
-        required: ["serverId"],
+        confirm: {
+          type: "boolean",
+          description:
+            "Must be true to confirm permanent destruction. Without this, returns a confirmation prompt.",
+        },
       },
+      required: ["serverId"],
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -498,12 +481,9 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.servers.recovery_points.list ----------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.servers.recovery_points.list",
-      description: "List named recovery points for a server.",
-      inputSchema: serverIdInput("The server ID whose recovery points should be listed"),
-    },
+  register("nexus.servers.recovery_points.list",
+    "List named recovery points for a server.",
+    serverIdInput("The server ID whose recovery points should be listed"),
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
       if (!serverId) return errorResult("serverId is required");
@@ -527,28 +507,25 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.servers.recovery_points.create --------------------------------
-  mcp.registerTool(
+  register("nexus.servers.recovery_points.create",
+    "Create a named recovery point for a server.",
     {
-      name: "nexus.servers.recovery_points.create",
-      description: "Create a named recovery point for a server.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: {
-            type: "string",
-            description: "The server ID to checkpoint",
-          },
-          label: {
-            type: "string",
-            description: "Human-readable label for the recovery point",
-          },
-          notes: {
-            type: "string",
-            description: "Optional notes about why the checkpoint was taken",
-          },
+      type: "object",
+      properties: {
+        serverId: {
+          type: "string",
+          description: "The server ID to checkpoint",
         },
-        required: ["serverId", "label"],
+        label: {
+          type: "string",
+          description: "Human-readable label for the recovery point",
+        },
+        notes: {
+          type: "string",
+          description: "Optional notes about why the checkpoint was taken",
+        },
       },
+      required: ["serverId", "label"],
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -579,17 +556,14 @@ export function createMcpServer(): McpServer {
   // =========================================================================
 
   // -- nexus.apps.catalog ---------------------------------------------------
-  mcp.registerTool(
+  register("nexus.apps.catalog",
+    "List available apps in the catalog",
     {
-      name: "nexus.apps.catalog",
-      description: "List available apps in the catalog",
-      inputSchema: {
-        type: "object",
-        properties: {
-          category: {
-            type: "string",
-            description: "Optional category filter",
-          },
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          description: "Optional category filter",
         },
       },
     },
@@ -606,19 +580,16 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.apps.install ---------------------------------------------------
-  mcp.registerTool(
+  register("nexus.apps.install",
+    "Install an app on a server",
     {
-      name: "nexus.apps.install",
-      description: "Install an app on a server",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: { type: "string", description: "Target server ID" },
-          appId: { type: "string", description: "App ID to install" },
-          version: { type: "string", description: "Version to install (default: latest)" },
-        },
-        required: ["serverId", "appId"],
+      type: "object",
+      properties: {
+        serverId: { type: "string", description: "Target server ID" },
+        appId: { type: "string", description: "App ID to install" },
+        version: { type: "string", description: "Version to install (default: latest)" },
       },
+      required: ["serverId", "appId"],
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -644,22 +615,19 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.apps.uninstall -------------------------------------------------
-  mcp.registerTool(
+  register("nexus.apps.uninstall",
+    "Uninstall an app from a server",
     {
-      name: "nexus.apps.uninstall",
-      description: "Uninstall an app from a server",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: { type: "string", description: "Server ID" },
-          appId: { type: "string", description: "App ID to uninstall" },
-          confirm: {
-            type: "boolean",
-            description: "Must be true to confirm uninstall",
-          },
+      type: "object",
+      properties: {
+        serverId: { type: "string", description: "Server ID" },
+        appId: { type: "string", description: "App ID to uninstall" },
+        confirm: {
+          type: "boolean",
+          description: "Must be true to confirm uninstall",
         },
-        required: ["serverId", "appId"],
       },
+      required: ["serverId", "appId"],
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -684,22 +652,18 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.tokens.create --------------------------------------------------
-  mcp.registerTool(
+  register("nexus.tokens.create",
+    "Create a new API token. The token value is returned only once — store it securely.",
     {
-      name: "nexus.tokens.create",
-      description:
-        "Create a new API token. The token value is returned only once — store it securely.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          displayName: {
-            type: "string",
-            description: "Human-readable name for the token",
-          },
-          expiresInDays: {
-            type: "number",
-            description: "Token expiration in days (optional, null = no expiry)",
-          },
+      type: "object",
+      properties: {
+        displayName: {
+          type: "string",
+          description: "Human-readable name for the token",
+        },
+        expiresInDays: {
+          type: "number",
+          description: "Token expiration in days (optional, null = no expiry)",
         },
       },
     },
@@ -742,12 +706,9 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.tokens.list ----------------------------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.tokens.list",
-      description: "List all API tokens for the authenticated user (secrets not included)",
-      inputSchema: { type: "object", properties: {} },
-    },
+  register("nexus.tokens.list",
+    "List all API tokens for the authenticated user (secrets not included)",
+    { type: "object", properties: {} },
     async (_params, ctx) => {
       const tokens = ctx.store.listApiTokens(ctx.session.principal.userId);
       return textResult({
@@ -763,17 +724,14 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.tokens.revoke --------------------------------------------------
-  mcp.registerTool(
+  register("nexus.tokens.revoke",
+    "Revoke (delete) an API token by its ID",
     {
-      name: "nexus.tokens.revoke",
-      description: "Revoke (delete) an API token by its ID",
-      inputSchema: {
-        type: "object",
-        properties: {
-          tokenId: { type: "string", description: "Token ID to revoke (tok-xxx)" },
-        },
-        required: ["tokenId"],
+      type: "object",
+      properties: {
+        tokenId: { type: "string", description: "Token ID to revoke (tok-xxx)" },
       },
+      required: ["tokenId"],
     },
     async (params, ctx) => {
       const tokenId = typeof params.tokenId === "string" ? params.tokenId : "";
@@ -794,12 +752,9 @@ export function createMcpServer(): McpServer {
   // =========================================================================
 
   // -- nexus.account.info ---------------------------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.account.info",
-      description: "Get account information for the authenticated user",
-      inputSchema: { type: "object", properties: {} },
-    },
+  register("nexus.account.info",
+    "Get account information for the authenticated user",
+    { type: "object", properties: {} },
     async (_params, ctx) => {
       const accountId = ctx.session.principal.accountId;
       if (!accountId) return errorResult("No account associated with this session");
@@ -825,12 +780,9 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.account.plans --------------------------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.account.plans",
-      description: "List available server plans with pricing",
-      inputSchema: { type: "object", properties: {} },
-    },
+  register("nexus.account.plans",
+    "List available server plans with pricing",
+    { type: "object", properties: {} },
     async (_params, ctx) => {
       const plans: ServerPlan[] = ctx.cloudProvider
         ? ctx.cloudProvider.listPlans()
@@ -850,18 +802,15 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.account.usage --------------------------------------------------
-  mcp.registerTool(
+  register("nexus.account.usage",
+    "Get basic usage summary for the current billing period",
     {
-      name: "nexus.account.usage",
-      description: "Get basic usage summary for the current billing period",
-      inputSchema: {
-        type: "object",
-        properties: {
-          period: {
-            type: "string",
-            enum: ["current", "last_month"],
-            description: "Which period to query (default: current)",
-          },
+      type: "object",
+      properties: {
+        period: {
+          type: "string",
+          enum: ["current", "last_month"],
+          description: "Which period to query (default: current)",
         },
       },
     },
@@ -913,13 +862,9 @@ export function createMcpServer(): McpServer {
   );
 
   // -- nexus.account.credits ------------------------------------------------
-  mcp.registerTool(
-    {
-      name: "nexus.account.credits",
-      description:
-        "Get credit balance, free tier status, and recent transactions",
-      inputSchema: { type: "object", properties: {} },
-    },
+  register("nexus.account.credits",
+    "Get credit balance, free tier status, and recent transactions",
+    { type: "object", properties: {} },
     async (_params, ctx) => {
       const accountId = ctx.session.principal.accountId;
       if (!accountId) return errorResult("No account associated with this session");
