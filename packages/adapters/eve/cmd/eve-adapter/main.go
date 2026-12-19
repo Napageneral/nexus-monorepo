@@ -1070,44 +1070,7 @@ func queryNewMessages(
 		return nil, sinceID, fmt.Errorf("query failed: %w", err)
 	}
 	defer rows.Close()
-
-	var (
-		messageRows []warehouseRow
-		firstID     int64
-		lastID      = sinceID
-	)
-
-	for rows.Next() {
-		var row warehouseRow
-		if err := scanWarehouseRow(rows, &row); err != nil {
-			return nil, lastID, err
-		}
-		if firstID == 0 {
-			firstID = row.ID
-		}
-		messageRows = append(messageRows, row)
-		lastID = row.ID
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, lastID, err
-	}
-
-	attachmentsByMessageID := map[int64][]nexadapter.Attachment{}
-	if len(messageRows) > 0 {
-		var err error
-		attachmentsByMessageID, err = queryAttachmentsForMessageIDRange(db, firstID, lastID)
-		if err != nil {
-			return nil, lastID, err
-		}
-	}
-
-	events := make([]nexadapter.AdapterInboundRecord, 0, len(messageRows))
-	for _, row := range messageRows {
-		events = append(events, convertWarehouseMessage(row, attachmentsByMessageID[row.ID], meIdentifier))
-	}
-
-	return events, lastID, nil
+	return collectWarehouseMessages(db, rows, sinceID, meIdentifier)
 }
 
 // queryMessagesSince returns events for messages with timestamp >= since AND id > afterID, paginated.
@@ -1127,11 +1090,14 @@ func queryMessagesSince(
 		return nil, afterID, fmt.Errorf("query failed: %w", err)
 	}
 	defer rows.Close()
+	return collectWarehouseMessages(db, rows, afterID, meIdentifier)
+}
 
+func collectWarehouseMessages(db *sql.DB, rows *sql.Rows, sinceID int64, meIdentifier string) ([]nexadapter.AdapterInboundRecord, int64, error) {
 	var (
 		messageRows []warehouseRow
 		firstID     int64
-		lastID      = afterID
+		lastID      = sinceID
 	)
 
 	for rows.Next() {
