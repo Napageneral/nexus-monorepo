@@ -1483,6 +1483,12 @@ export const __test__ = {
   health,
 };
 
+const readPolicy = {
+  action: "read",
+  connection_required: true,
+  mutates_remote: false,
+} as const;
+
 export const mailchimpAdapter = defineAdapter<MailchimpClient>({
   platform: PLATFORM,
   name: "nexus-mailchimp-readonly-adapter",
@@ -1538,9 +1544,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
   methods: {
     "records.backfill.stage": method({
       description: "Stage an explicit backfill window for the runtime's worker-side historical import: the records records.backfill would stream, written as JSONL chunk files with a manifest under stage_dir. Same reads, identities and receipt; creates the Transactional export when the window needs it.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: {
         since: "ISO lower bound (campaign send time)",
         to: "ISO upper bound; defaults to now",
@@ -1551,18 +1555,14 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.backfill.plan": method({
       description: "Plan an explicit backfill window without pulling records: the sent campaigns, the record and read-call estimates, and whether Transactional history would come from the recent search or the activity export.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { since: "ISO lower bound (campaign send time)", to: "ISO upper bound; defaults to now" },
       response: { campaigns: "Sent campaigns in the window", transactional: "Transactional path decision" },
       handler: async (ctx, req) => await planBackfillWindow(requireClient(ctx), payloadRecord(req)),
     }),
     "mailchimp.marketing.campaigns.list": method({
       description: "List sent Mailchimp Marketing campaigns without mutating provider state.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { count: "Page size", offset: "Page offset", since_send_time: "ISO lower bound" },
       response: { campaigns: "Provider campaign response" },
       handler: async (ctx, req) => {
@@ -1577,9 +1577,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.marketing.campaign.content.get": method({
       description: "Read the exact stored content for one Marketing campaign.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { campaign_id: "Mailchimp campaign id" },
       response: { content: "Provider campaign content" },
       handler: async (ctx, req) => {
@@ -1590,9 +1588,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.marketing.campaign.recipients.list": method({
       description: "List recipient activity for one Marketing campaign.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { campaign_id: "Mailchimp campaign id", count: "Page size", offset: "Page offset" },
       response: { emails: "Recipient activity rows" },
       handler: async (ctx, req) => {
@@ -1608,9 +1604,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.transactional.messages.search": method({
       description: "Search Mailchimp Transactional delivery history in a bounded date window.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { date_from: "YYYY-MM-DD", date_to: "YYYY-MM-DD", limit: "Maximum results" },
       response: { messages: "Provider message rows" },
       handler: async (ctx, req) => {
@@ -1626,9 +1620,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.transactional.message.info": method({
       description: "Read provider delivery metadata for one Transactional message.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { message_id: "Transactional message id" },
       response: { message: "Provider message metadata" },
       handler: async (ctx, req) => {
@@ -1639,9 +1631,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.transactional.exports.list": method({
       description: "List read-side Mailchimp Transactional activity exports.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: {},
       response: { exports: "Provider export jobs" },
       handler: async (ctx) => ({
@@ -1650,9 +1640,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.transactional.export.info": method({
       description: "Read the status of one Mailchimp Transactional activity export.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { export_id: "Transactional export id" },
       response: { export: "Provider export job" },
       handler: async (ctx, req) => {
@@ -1663,9 +1651,7 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     }),
     "mailchimp.transactional.templates.list": method({
       description: "List Mailchimp Transactional templates without changing them.",
-      action: "read",
-      connection_required: true,
-      mutates_remote: false,
+      ...readPolicy,
       params: { label: "Optional template label" },
       response: { templates: "Provider template rows" },
       handler: async (ctx, req) => ({

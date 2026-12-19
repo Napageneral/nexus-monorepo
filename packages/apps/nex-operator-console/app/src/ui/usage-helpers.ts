@@ -197,47 +197,25 @@ export const matchesUsageQuery = (
         default:
           return true;
       }
-    case "mintokens": {
-      const threshold = parseQueryNumber(value);
-      if (threshold === null) {
-        return true;
-      }
-      return (session.usage?.totalTokens ?? 0) >= threshold;
-    }
-    case "maxtokens": {
-      const threshold = parseQueryNumber(value);
-      if (threshold === null) {
-        return true;
-      }
-      return (session.usage?.totalTokens ?? 0) <= threshold;
-    }
-    case "mincost": {
-      const threshold = parseQueryNumber(value);
-      if (threshold === null) {
-        return true;
-      }
-      return (session.usage?.totalCost ?? 0) >= threshold;
-    }
-    case "maxcost": {
-      const threshold = parseQueryNumber(value);
-      if (threshold === null) {
-        return true;
-      }
-      return (session.usage?.totalCost ?? 0) <= threshold;
-    }
-    case "minmessages": {
-      const threshold = parseQueryNumber(value);
-      if (threshold === null) {
-        return true;
-      }
-      return (session.usage?.messageCounts?.total ?? 0) >= threshold;
-    }
+    case "mintokens":
+    case "maxtokens":
+    case "mincost":
+    case "maxcost":
+    case "minmessages":
     case "maxmessages": {
       const threshold = parseQueryNumber(value);
       if (threshold === null) {
         return true;
       }
-      return (session.usage?.messageCounts?.total ?? 0) <= threshold;
+      let metric: number;
+      if (key.endsWith("tokens")) {
+        metric = session.usage?.totalTokens ?? 0;
+      } else if (key.endsWith("cost")) {
+        metric = session.usage?.totalCost ?? 0;
+      } else {
+        metric = session.usage?.messageCounts?.total ?? 0;
+      }
+      return key.startsWith("min") ? metric >= threshold : metric <= threshold;
     }
     default:
       return true;

@@ -3549,6 +3549,10 @@ export class FrontdoorStore {
     if (!pkg) {
       return null;
     }
+    return this.mapPackageToAppInstall(pkg);
+  }
+
+  private mapPackageToAppInstall(pkg: ServerPackageInstallRecord): ServerAppInstallRecord {
     return this.mapServerAppInstallRow({
       server_id: pkg.serverId,
       app_id: pkg.packageId,
@@ -3565,18 +3569,7 @@ export class FrontdoorStore {
 
   getServerAppInstalls(serverId: string): ServerAppInstallRecord[] {
     return this.getServerPackageInstalls(serverId, "app").map((pkg) =>
-      this.mapServerAppInstallRow({
-        server_id: pkg.serverId,
-        app_id: pkg.packageId,
-        status: pkg.status,
-        version: pkg.activeVersion ?? pkg.desiredVersion ?? null,
-        entry_path: pkg.entryPath ?? null,
-        last_error: pkg.lastError ?? null,
-        installed_at_ms: pkg.installedAtMs ?? null,
-        source: pkg.installReason,
-        created_at_ms: pkg.createdAtMs,
-        updated_at_ms: pkg.updatedAtMs,
-      }),
+      this.mapPackageToAppInstall(pkg),
     );
   }
 

@@ -168,11 +168,85 @@ function uninstallRequest(opts: Omit<Parameters<typeof uninstallPackageViaRuntim
   };
 }
 
+type SshDelivery = SshInstallOptions | SshUpgradeOptions;
+type HttpDelivery = HttpInstallOptions | HttpUpgradeOptions;
+
+async function stagePackage(
+  opts: SshDelivery,
+  sshUsername: string,
+  operationId: string,
+  version: string,
+) {
+  const client = await connectToVPS({
+    host: opts.host,
+    privateKeyPath: opts.privateKeyPath,
+    username: sshUsername,
+  });
+  try {
+    const stagingDir = `/opt/nex/state/packages/staging/${operationId}`;
+    const filename = `${opts.kind}-${opts.packageId}-${version}.tar.gz`;
+    const remoteTarball = `${stagingDir}/${filename}`;
+    const tempTarball = `/tmp/${operationId}-${filename}`;
+    const mkdir = sshUsername === "root" ? "mkdir" : "sudo mkdir";
+    const created = await execCommand({ client, command: `${mkdir} -p ${stagingDir}` });
+    if (created.code !== 0) {
+      client.end();
+      return { ok: false as const, error: "mkdir_failed", detail: created.stderr };
+    }
+    await scpFile({
+      client,
+      localPath: opts.localTarballPath,
+      remotePath: sshUsername === "root" ? remoteTarball : tempTarball,
+    });
+    if (sshUsername !== "root") {
+      const moved = await execCommand({
+        client,
+        command: `sudo mv ${tempTarball} ${remoteTarball} && sudo chown nex:nex ${remoteTarball}`,
+      });
+      if (moved.code !== 0) {
+        client.end();
+        return { ok: false as const, error: "stage_move_failed", detail: moved.stderr };
+      }
+    }
+    client.end();
+    return { ok: true as const, remoteTarball };
+  } catch (error) {
+    client.end();
+    throw error;
+  }
+}
+
+function deliveryRequest(
+  opts: SshDelivery | HttpDelivery,
+  operationId: string,
+  serverPath: string,
+  sha256: string,
+  size: number,
+  version: { version: string } | { target_version: string },
+) {
+  return {
+    method: "POST",
+    headers: packageHeaders(opts.runtimeBearerToken),
+    body: JSON.stringify({
+      kind: opts.kind,
+      package_id: opts.packageId,
+      ...version,
+      release_id: opts.releaseId ?? null,
+      operation_id: operationId,
+      staged_artifact: {
+        server_path: serverPath,
+        sha256,
+        size_bytes: size,
+      },
+    }),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // installPackageViaSSH — SCP tarball into staging + call runtime operator API
 // ---------------------------------------------------------------------------
 
-export async function installPackageViaSSH(opts: {
+type SshInstallOptions = {
   host: string;
   privateKeyPath: string;
   username?: string;
@@ -184,7 +258,9 @@ export async function installPackageViaSSH(opts: {
   runtimePort: number;
   runtimeBearerToken: string;
   retries?: number;
-}): Promise<PackageResult> {
+};
+
+export async function installPackageViaSSH(opts: SshInstallOptions): Promise<PackageResult> {
   const maxRetries = opts.retries ?? 3;
   const sshUsername = opts.username ?? "root";
   let lastError = "";
@@ -194,69 +270,16 @@ export async function installPackageViaSSH(opts: {
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      const client = await connectToVPS({
-        host: opts.host,
-        privateKeyPath: opts.privateKeyPath,
-        username: sshUsername,
-      });
-
-      try {
-        const stagingDir = `/opt/nex/state/packages/staging/${operationId}`;
-        const remoteTarball = `${stagingDir}/${opts.kind}-${opts.packageId}-${opts.version}.tar.gz`;
-        const tempTarball = `/tmp/${operationId}-${opts.kind}-${opts.packageId}-${opts.version}.tar.gz`;
-        const mkdirCommand = sshUsername === "root"
-          ? `mkdir -p ${stagingDir}`
-          : `sudo mkdir -p ${stagingDir}`;
-        const mkdirResult = await execCommand({
-          client,
-          command: mkdirCommand,
-        });
-        if (mkdirResult.code !== 0) {
-          client.end();
-          lastError = `mkdir_failed: ${mkdirResult.stderr}`;
-          continue;
-        }
-
-        await scpFile({
-          client,
-          localPath: opts.localTarballPath,
-          remotePath: sshUsername === "root" ? remoteTarball : tempTarball,
-        });
-        if (sshUsername !== "root") {
-          const moveResult = await execCommand({
-            client,
-            command: `sudo mv ${tempTarball} ${remoteTarball} && sudo chown nex:nex ${remoteTarball}`,
-          });
-          if (moveResult.code !== 0) {
-            client.end();
-            lastError = `stage_move_failed: ${moveResult.stderr}`;
-            continue;
-          }
-        }
-
-        client.end();
-      } catch (sshErr) {
-        client.end();
-        throw sshErr;
+      const staged = await stagePackage(opts, sshUsername, operationId, opts.version);
+      if (!staged.ok) {
+        lastError = `${staged.error}: ${staged.detail}`;
+        continue;
       }
 
       const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
-      const installRes = await fetch(`${runtimeUrl}/api/operator/packages/install`, {
-        method: "POST",
-        headers: packageHeaders(opts.runtimeBearerToken),
-        body: JSON.stringify({
-          kind: opts.kind,
-          package_id: opts.packageId,
-          version: opts.version,
-          release_id: opts.releaseId ?? null,
-          operation_id: operationId,
-          staged_artifact: {
-            server_path: `/opt/nex/state/packages/staging/${operationId}/${opts.kind}-${opts.packageId}-${opts.version}.tar.gz`,
-            sha256,
-            size_bytes: stats.size,
-          },
-        }),
-      });
+      const installRes = await fetch(`${runtimeUrl}/api/operator/packages/install`, deliveryRequest(
+        opts, operationId, staged.remoteTarball, sha256, stats.size, { version: opts.version },
+      ));
 
       if (installRes.ok) {
         return { ok: true };
@@ -278,7 +301,7 @@ export async function installPackageViaSSH(opts: {
   return { ok: false, error: "ssh_delivery_failed", detail: lastError };
 }
 
-export async function installPackageViaRuntimeHttp(opts: {
+type HttpInstallOptions = {
   runtimeUrl: string;
   localTarballPath: string;
   kind: "runtime" | "app" | "adapter" | "service";
@@ -286,46 +309,43 @@ export async function installPackageViaRuntimeHttp(opts: {
   version: string;
   releaseId?: string;
   runtimeBearerToken: string;
-}): Promise<PackageResult> {
+};
+
+export async function installPackageViaRuntimeHttp(opts: HttpInstallOptions): Promise<PackageResult> {
+  return deliverViaHttp(opts, "install", opts.version);
+}
+
+async function deliverViaHttp(
+  opts: HttpDelivery,
+  operation: "install" | "upgrade",
+  version: string,
+): Promise<PackageResult> {
   try {
     const operationId = `op-${randomUUID()}`;
     const stagingRoot =
       process.env.NEXUS_PACKAGE_STAGING_DIR?.trim() || "/opt/nex/state/packages/staging";
     const stagedDir = `${stagingRoot.replace(/\/+$/g, "")}/${operationId}`;
-    const stagedPath = `${stagedDir}/${opts.kind}-${opts.packageId}-${opts.version}.tar.gz`;
+    const stagedPath = `${stagedDir}/${opts.kind}-${opts.packageId}-${version}.tar.gz`;
     fs.mkdirSync(stagedDir, { recursive: true });
     fs.copyFileSync(opts.localTarballPath, stagedPath);
 
     const sha256 = await hashFileSha256(opts.localTarballPath);
     const stats = fs.statSync(opts.localTarballPath);
-    const installRes = await fetch(`${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/install`, {
-      method: "POST",
-      headers: packageHeaders(opts.runtimeBearerToken),
-      body: JSON.stringify({
-        kind: opts.kind,
-        package_id: opts.packageId,
-        version: opts.version,
-        release_id: opts.releaseId ?? null,
-        operation_id: operationId,
-        staged_artifact: {
-          server_path: stagedPath,
-          sha256,
-          size_bytes: stats.size,
-        },
-      }),
-    });
-
-    if (installRes.ok) {
+    const url = `${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/${operation}`;
+    const response = await fetch(url, deliveryRequest(
+      opts, operationId, stagedPath, sha256, stats.size,
+      operation === "install" ? { version } : { target_version: version },
+    ));
+    if (response.ok) {
       return { ok: true };
     }
-
     return {
       ok: false,
-      error: "runtime_install_failed",
-      detail: (await installRes.text()).slice(0, 200),
+      error: `runtime_${operation}_failed`,
+      detail: (await response.text()).slice(0, 200),
     };
   } catch (err) {
-    return { ok: false, error: "runtime_install_unreachable", detail: String(err) };
+    return { ok: false, error: `runtime_${operation}_unreachable`, detail: String(err) };
   }
 }
 
@@ -333,7 +353,7 @@ export async function installPackageViaRuntimeHttp(opts: {
 // upgradePackageViaSSH — SCP tarball into staging + call runtime operator API
 // ---------------------------------------------------------------------------
 
-export async function upgradePackageViaSSH(opts: {
+type SshUpgradeOptions = {
   host: string;
   privateKeyPath: string;
   username?: string;
@@ -344,70 +364,23 @@ export async function upgradePackageViaSSH(opts: {
   releaseId?: string;
   runtimePort: number;
   runtimeBearerToken: string;
-}): Promise<PackageResult> {
+};
+
+export async function upgradePackageViaSSH(opts: SshUpgradeOptions): Promise<PackageResult> {
   const sshUsername = opts.username ?? "root";
   const operationId = `op-${randomUUID()}`;
   const sha256 = await hashFileSha256(opts.localTarballPath);
   const stats = fs.statSync(opts.localTarballPath);
   try {
-    const client = await connectToVPS({
-      host: opts.host,
-      privateKeyPath: opts.privateKeyPath,
-      username: sshUsername,
-    });
-  try {
-      const stagingDir = `/opt/nex/state/packages/staging/${operationId}`;
-      const remoteTarball = `${stagingDir}/${opts.kind}-${opts.packageId}-${opts.targetVersion}.tar.gz`;
-      const tempTarball = `/tmp/${operationId}-${opts.kind}-${opts.packageId}-${opts.targetVersion}.tar.gz`;
-      const mkdirCommand = sshUsername === "root"
-        ? `mkdir -p ${stagingDir}`
-        : `sudo mkdir -p ${stagingDir}`;
-      const mkdirResult = await execCommand({
-        client,
-        command: mkdirCommand,
-      });
-      if (mkdirResult.code !== 0) {
-        client.end();
-        return { ok: false, error: "mkdir_failed", detail: mkdirResult.stderr };
-      }
-      await scpFile({
-        client,
-        localPath: opts.localTarballPath,
-        remotePath: sshUsername === "root" ? remoteTarball : tempTarball,
-      });
-      if (sshUsername !== "root") {
-        const moveResult = await execCommand({
-          client,
-          command: `sudo mv ${tempTarball} ${remoteTarball} && sudo chown nex:nex ${remoteTarball}`,
-        });
-        if (moveResult.code !== 0) {
-          client.end();
-          return { ok: false, error: "stage_move_failed", detail: moveResult.stderr };
-        }
-      }
-      client.end();
-    } catch (sshErr) {
-      client.end();
-      throw sshErr;
+    const staged = await stagePackage(opts, sshUsername, operationId, opts.targetVersion);
+    if (!staged.ok) {
+      return staged;
     }
 
     const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
-    const upgradeRes = await fetch(`${runtimeUrl}/api/operator/packages/upgrade`, {
-      method: "POST",
-      headers: packageHeaders(opts.runtimeBearerToken),
-        body: JSON.stringify({
-        kind: opts.kind,
-        package_id: opts.packageId,
-        target_version: opts.targetVersion,
-        release_id: opts.releaseId ?? null,
-        operation_id: operationId,
-          staged_artifact: {
-            server_path: `/opt/nex/state/packages/staging/${operationId}/${opts.kind}-${opts.packageId}-${opts.targetVersion}.tar.gz`,
-            sha256,
-            size_bytes: stats.size,
-          },
-        }),
-    });
+    const upgradeRes = await fetch(`${runtimeUrl}/api/operator/packages/upgrade`, deliveryRequest(
+      opts, operationId, staged.remoteTarball, sha256, stats.size, { target_version: opts.targetVersion },
+    ));
 
     if (upgradeRes.ok) {
       return { ok: true };
@@ -423,7 +396,7 @@ export async function upgradePackageViaSSH(opts: {
   }
 }
 
-export async function upgradePackageViaRuntimeHttp(opts: {
+type HttpUpgradeOptions = {
   runtimeUrl: string;
   localTarballPath: string;
   kind: "runtime" | "app" | "adapter" | "service";
@@ -431,47 +404,10 @@ export async function upgradePackageViaRuntimeHttp(opts: {
   targetVersion: string;
   releaseId?: string;
   runtimeBearerToken: string;
-}): Promise<PackageResult> {
-  try {
-    const operationId = `op-${randomUUID()}`;
-    const stagingRoot =
-      process.env.NEXUS_PACKAGE_STAGING_DIR?.trim() || "/opt/nex/state/packages/staging";
-    const stagedDir = `${stagingRoot.replace(/\/+$/g, "")}/${operationId}`;
-    const stagedPath = `${stagedDir}/${opts.kind}-${opts.packageId}-${opts.targetVersion}.tar.gz`;
-    fs.mkdirSync(stagedDir, { recursive: true });
-    fs.copyFileSync(opts.localTarballPath, stagedPath);
+};
 
-    const sha256 = await hashFileSha256(opts.localTarballPath);
-    const stats = fs.statSync(opts.localTarballPath);
-    const upgradeRes = await fetch(`${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/upgrade`, {
-      method: "POST",
-      headers: packageHeaders(opts.runtimeBearerToken),
-      body: JSON.stringify({
-        kind: opts.kind,
-        package_id: opts.packageId,
-        target_version: opts.targetVersion,
-        release_id: opts.releaseId ?? null,
-        operation_id: operationId,
-        staged_artifact: {
-          server_path: stagedPath,
-          sha256,
-          size_bytes: stats.size,
-        },
-      }),
-    });
-
-    if (upgradeRes.ok) {
-      return { ok: true };
-    }
-
-    return {
-      ok: false,
-      error: "runtime_upgrade_failed",
-      detail: (await upgradeRes.text()).slice(0, 200),
-    };
-  } catch (err) {
-    return { ok: false, error: "runtime_upgrade_unreachable", detail: String(err) };
-  }
+export async function upgradePackageViaRuntimeHttp(opts: HttpUpgradeOptions): Promise<PackageResult> {
+  return deliverViaHttp(opts, "upgrade", opts.targetVersion);
 }
 
 // ---------------------------------------------------------------------------

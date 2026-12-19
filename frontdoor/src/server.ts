@@ -12,6 +12,7 @@ import {
   HetznerProvider,
   getServerPlanMonthlyCostCents,
   type CloudProvider,
+  type CreateServerResult,
   type HostedBootstrapSpec,
 } from "./cloud-provider.js";
 import { DockerSandboxProvider } from "./sandbox-provider.js";
@@ -2665,6 +2666,31 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     });
   }
 
+  function bootstrapSettings(transport: NonNullable<ReturnType<typeof resolveBootstrapTransportConfig>>) {
+    return {
+      frontdoorUrl: transport.frontdoorUrl,
+      runtimeBundleBaseUrl: transport.runtimeBundleBaseUrl,
+      bootstrapProgressBaseUrl: transport.bootstrapProgressBaseUrl,
+      runtimeTokenIssuer: config.runtimeTokenIssuer,
+      runtimeTokenSecret: config.runtimeTokenSecret,
+      runtimeTokenActiveKid: config.runtimeTokenActiveKid,
+      tailscaleAuthKey: transport.tailscaleAuthKey,
+      tailscaleHostname: transport.tailscaleHostname,
+    };
+  }
+
+  function recordProvisionedServer(serverId: string, result: CreateServerResult) {
+    store.updateServer(serverId, {
+      providerServerId: result.providerServerId,
+      privateIp: result.privateIp || undefined,
+      transportHost: result.privateIp || undefined,
+      publicIp: result.publicIp || undefined,
+      backupEnabled: result.backupEnabled,
+      deleteProtectionEnabled: result.deleteProtectionEnabled,
+      rebuildProtectionEnabled: result.rebuildProtectionEnabled,
+    });
+  }
+
   async function beginReplacementRecovery(params: {
     server: ServerRecord;
     recoveryPoint: ServerRecoveryPointRecord;
@@ -2692,14 +2718,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       serverId: currentServer.serverId,
       runtimeAuthToken,
       provisionToken,
-      frontdoorUrl: bootstrapTransport.frontdoorUrl,
-      runtimeBundleBaseUrl: bootstrapTransport.runtimeBundleBaseUrl,
-      bootstrapProgressBaseUrl: bootstrapTransport.bootstrapProgressBaseUrl,
-      runtimeTokenIssuer: config.runtimeTokenIssuer,
-      runtimeTokenSecret: config.runtimeTokenSecret,
-      runtimeTokenActiveKid: config.runtimeTokenActiveKid,
-      tailscaleAuthKey: bootstrapTransport.tailscaleAuthKey,
-      tailscaleHostname: bootstrapTransport.tailscaleHostname,
+      ...bootstrapSettings(bootstrapTransport),
     });
     const providerServerName = `nex-${currentServer.tenantId}-recover-${Date.now().toString(36)}`;
     try {
@@ -3438,14 +3457,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         serverId,
         runtimeAuthToken,
         provisionToken,
-        frontdoorUrl: bootstrapTransport.frontdoorUrl,
-        runtimeBundleBaseUrl: bootstrapTransport.runtimeBundleBaseUrl,
-        bootstrapProgressBaseUrl: bootstrapTransport.bootstrapProgressBaseUrl,
-        runtimeTokenIssuer: config.runtimeTokenIssuer,
-        runtimeTokenSecret: config.runtimeTokenSecret,
-        runtimeTokenActiveKid: config.runtimeTokenActiveKid,
-        tailscaleAuthKey: bootstrapTransport.tailscaleAuthKey,
-        tailscaleHostname: bootstrapTransport.tailscaleHostname,
+        ...bootstrapSettings(bootstrapTransport),
         bootstrapSeedYaml: renderHostedOwnerBootstrapSeed({
           displayName: user.displayName ?? params.session.principal.displayName ?? undefined,
           email: user.email ?? params.session.principal.email ?? undefined,
@@ -3458,15 +3470,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           planId: "cax11",
           hostedBootstrap,
         });
-        store.updateServer(serverId, {
-          providerServerId: result.providerServerId,
-          privateIp: result.privateIp || undefined,
-          transportHost: result.privateIp || undefined,
-          publicIp: result.publicIp || undefined,
-          backupEnabled: result.backupEnabled,
-          deleteProtectionEnabled: result.deleteProtectionEnabled,
-          rebuildProtectionEnabled: result.rebuildProtectionEnabled,
-        });
+        recordProvisionedServer(serverId, result);
         console.log(`[entry-provision] VPS created for ${serverId}: provider=${result.providerServerId}`);
       } catch (err) {
         console.error(`[entry-provision] Managed provider failed:`, err);
@@ -4438,100 +4442,50 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     return mintPackageOperatorRuntimeBearerToken({ config, store, session, server });
   }
 
-  function installViaTransport(
-    server: ServerRecord, kind: FrontdoorPackageKind, packageId: string,
-    variant: ResolvedPackagePlanStep["variant"], runtimeBearerToken: string,
+  async function deliverPackage(
+    operation: "install" | "upgrade",
+    server: ServerRecord,
+    kind: FrontdoorPackageKind,
+    packageId: string,
+    variant: ResolvedPackagePlanStep["variant"],
+    runtimeBearerToken: string,
   ) {
-    function viaSsh(operatorTarget: NonNullable<ReturnType<typeof resolveServerOperatorHost>>) {
-      return installPackageViaSSH({
-        host: operatorTarget.host,
-        privateKeyPath: config.vpsAccess.sshKeyPath,
-        username: resolveServerOperatorSshUsername(server),
-        localTarballPath: variant.tarballPath,
-        kind,
-        packageId,
-        version: variant.version,
-        releaseId: variant.releaseId,
-        runtimePort: operatorTarget.runtimePort,
-        runtimeBearerToken,
-      });
+    const artifact = {
+      localTarballPath: variant.tarballPath,
+      kind,
+      packageId,
+      releaseId: variant.releaseId,
+      runtimeBearerToken,
+    };
+    let directResult;
+    if (shouldUseDirectRuntimeInstall(server, variant.tarballPath)) {
+      const direct = {
+        runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
+        ...artifact,
+        ...resolveDirectRuntimePackageStagingRoots(server),
+      };
+      directResult = operation === "install"
+        ? await installPackageViaRuntimeHttp({ ...direct, version: variant.version })
+        : await upgradePackageViaRuntimeHttp({ ...direct, targetVersion: variant.version });
+      if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
+        return directResult;
+      }
     }
-    return shouldUseDirectRuntimeInstall(server, variant.tarballPath)
-      ? (async () => {
-          const directResult = await installPackageViaRuntimeHttp({
-            runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
-            localTarballPath: variant.tarballPath,
-            kind,
-            packageId,
-            version: variant.version,
-            releaseId: variant.releaseId,
-            runtimeBearerToken,
-            ...resolveDirectRuntimePackageStagingRoots(server),
-          });
-          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
-            return directResult;
-          }
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return directResult;
-          }
-          return await viaSsh(operatorTarget);
-        })()
-      : (async () => {
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await viaSsh(operatorTarget);
-        })();
-  }
 
-  function upgradeViaTransport(
-    server: ServerRecord, kind: FrontdoorPackageKind, packageId: string,
-    variant: ResolvedPackagePlanStep["variant"], runtimeBearerToken: string,
-  ) {
-    function viaSsh(operatorTarget: NonNullable<ReturnType<typeof resolveServerOperatorHost>>) {
-      return upgradePackageViaSSH({
-        host: operatorTarget.host,
-        privateKeyPath: config.vpsAccess.sshKeyPath,
-        username: resolveServerOperatorSshUsername(server),
-        localTarballPath: variant.tarballPath,
-        kind,
-        packageId,
-        targetVersion: variant.version,
-        releaseId: variant.releaseId,
-        runtimePort: operatorTarget.runtimePort,
-        runtimeBearerToken,
-      });
+    const target = resolveServerOperatorHost(server);
+    if (!target) {
+      return directResult ?? { ok: false as const, error: "server_no_transport_host", detail: "" };
     }
-    return shouldUseDirectRuntimeInstall(server, variant.tarballPath)
-      ? (async () => {
-          const directResult = await upgradePackageViaRuntimeHttp({
-            runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
-            localTarballPath: variant.tarballPath,
-            kind,
-            packageId,
-            targetVersion: variant.version,
-            releaseId: variant.releaseId,
-            runtimeBearerToken,
-            ...resolveDirectRuntimePackageStagingRoots(server),
-          });
-          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
-            return directResult;
-          }
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return directResult;
-          }
-          return await viaSsh(operatorTarget);
-        })()
-      : (async () => {
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await viaSsh(operatorTarget);
-        })();
+    const ssh = {
+      host: target.host,
+      privateKeyPath: config.vpsAccess.sshKeyPath,
+      username: resolveServerOperatorSshUsername(server),
+      runtimePort: target.runtimePort,
+      ...artifact,
+    };
+    return operation === "install"
+      ? await installPackageViaSSH({ ...ssh, version: variant.version })
+      : await upgradePackageViaSSH({ ...ssh, targetVersion: variant.version });
   }
 
   function uninstallViaTransport(
@@ -4588,33 +4542,34 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return packageFailure("dependency_upgrade_required", `${params.packageStep.packageId}: ${existing.activeVersion ?? "unknown"} -> ${params.packageStep.variant.version}`, 409);
     }
 
-    store.upsertServerPackageInstall({
+    const install = {
       serverId: params.server.serverId,
       kind: params.packageStep.kind,
       packageId: params.packageStep.packageId,
-      status: "installing",
       desiredReleaseId: params.packageStep.variant.releaseId,
       desiredVersion: params.packageStep.variant.version,
       entryPath,
       installReason: params.installReason,
-    });
+    };
+    store.upsertServerPackageInstall({ ...install, status: "installing" });
 
     if (!fs.existsSync(params.packageStep.variant.tarballPath)) {
       store.upsertServerPackageInstall({
-        serverId: params.server.serverId,
-        kind: params.packageStep.kind,
-        packageId: params.packageStep.packageId,
+        ...install,
         status: "failed",
-        desiredReleaseId: params.packageStep.variant.releaseId,
-        desiredVersion: params.packageStep.variant.version,
-        entryPath,
         lastError: `package_not_found: ${params.packageStep.variant.tarballPath}`,
-        installReason: params.installReason,
       });
       return packageFailure("package_not_found", params.packageStep.variant.tarballPath, 404);
     }
 
-    const result = await installViaTransport(params.server, params.packageStep.kind, params.packageStep.packageId, params.packageStep.variant, params.runtimeBearerToken);
+    const result = await deliverPackage(
+      "install",
+      params.server,
+      params.packageStep.kind,
+      params.packageStep.packageId,
+      params.packageStep.variant,
+      params.runtimeBearerToken,
+    );
 
     const alreadyInstalledActive =
       !result.ok &&
@@ -4624,31 +4579,19 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
     if (result.ok || alreadyInstalledActive) {
       store.upsertServerPackageInstall({
-        serverId: params.server.serverId,
-        kind: params.packageStep.kind,
-        packageId: params.packageStep.packageId,
+        ...install,
         status: "installed",
-        desiredReleaseId: params.packageStep.variant.releaseId,
-        desiredVersion: params.packageStep.variant.version,
         activeReleaseId: params.packageStep.variant.releaseId,
         activeVersion: params.packageStep.variant.version,
-        entryPath,
-        installReason: params.installReason,
         lastError: undefined,
       });
       return { ok: true };
     }
 
     store.upsertServerPackageInstall({
-      serverId: params.server.serverId,
-      kind: params.packageStep.kind,
-      packageId: params.packageStep.packageId,
+      ...install,
       status: "failed",
-      desiredReleaseId: params.packageStep.variant.releaseId,
-      desiredVersion: params.packageStep.variant.version,
-      entryPath,
       lastError: `${result.error}: ${result.detail ?? ""}`,
-      installReason: params.installReason,
     });
     return { ok: false, error: result.error, detail: result.detail, status: 502 };
   }
@@ -4880,7 +4823,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return { ok: false, error: "package_not_found", detail: variant.tarballPath, status: 404 };
     }
 
-    const result = await installViaTransport(server, "adapter", params.adapterId, variant, runtimeBearerToken);
+    const result = await deliverPackage(
+      "install",
+      server, "adapter", params.adapterId, variant, runtimeBearerToken,
+    );
 
     if (result.ok) {
       store.upsertServerPackageInstall({
@@ -4913,54 +4859,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     | { ok: true }
     | { ok: false; error: string; detail?: string; status?: number }
   > {
-    const server = store.getServer(params.serverId);
-    if (!server) {
-      return { ok: false, error: "server_not_found", status: 404 };
-    }
-    const runtimeBearerToken = packageToken(params.session, server);
-    if (!runtimeBearerToken) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        installReason: "manual",
-        lastError: "runtime_operator_token_unavailable",
-      });
-      return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
-    }
-    store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "app",
-      packageId: params.appId,
-      status: "uninstalling",
-      installReason: "manual",
-    });
-
-    const result = await uninstallViaTransport(server, "app", params.appId, runtimeBearerToken);
-
-    if (!result.ok) {
-      console.error(`[app-uninstall] Failed to uninstall ${params.appId} from ${params.serverId}: ${result.error}`);
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        installReason: "manual",
-        lastError: `${result.error}: ${result.detail ?? ""}`,
-      });
-      return { ok: false, error: result.error, detail: result.detail, status: 502 };
-    }
-
-    store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "app",
-      packageId: params.appId,
-      status: "not_installed",
-      installReason: "manual",
-      lastError: "",
-    });
-    return { ok: true };
+    return uninstallPackage(params, "app", params.appId);
   }
 
   async function uninstallAdapterFromServer(params: {
@@ -4976,65 +4875,56 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return { ok: false, error: "not_installed", status: 404 };
     }
 
-    const server = store.getServer(params.serverId);
-    if (!server) {
-      return { ok: false, error: "server_not_found", status: 404 };
-    }
-    const runtimeBearerToken = packageToken(params.session, server);
-    if (!runtimeBearerToken) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredReleaseId: existing.desiredReleaseId ?? undefined,
-        desiredVersion: existing.desiredVersion ?? undefined,
-        activeReleaseId: existing.activeReleaseId ?? undefined,
-        activeVersion: existing.activeVersion ?? undefined,
-        installReason: "manual",
-        lastError: "runtime_operator_token_unavailable",
-      });
-      return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
-    }
-    store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "adapter",
-      packageId: params.adapterId,
-      status: "uninstalling",
+    return uninstallPackage(params, "adapter", params.adapterId, {
       desiredReleaseId: existing.desiredReleaseId ?? undefined,
       desiredVersion: existing.desiredVersion ?? undefined,
       activeReleaseId: existing.activeReleaseId ?? undefined,
       activeVersion: existing.activeVersion ?? undefined,
-      installReason: "manual",
     });
+  }
 
-    const result = await uninstallViaTransport(server, "adapter", params.adapterId, runtimeBearerToken);
-
-    if (!result.ok) {
+  async function uninstallPackage(
+    params: { serverId: string; session?: SessionRecord },
+    kind: "app" | "adapter",
+    packageId: string,
+    versions: {
+      desiredReleaseId?: string;
+      desiredVersion?: string;
+      activeReleaseId?: string;
+      activeVersion?: string;
+    } = {},
+  ) {
+    const server = store.getServer(params.serverId);
+    if (!server) {
+      return { ok: false as const, error: "server_not_found", status: 404 };
+    }
+    const install = { serverId: params.serverId, kind, packageId, installReason: "manual" };
+    const pending = { ...install, ...versions };
+    const runtimeBearerToken = packageToken(params.session, server);
+    if (!runtimeBearerToken) {
       store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
+        ...pending,
         status: "failed",
-        desiredReleaseId: existing.desiredReleaseId ?? undefined,
-        desiredVersion: existing.desiredVersion ?? undefined,
-        activeReleaseId: existing.activeReleaseId ?? undefined,
-        activeVersion: existing.activeVersion ?? undefined,
-        installReason: "manual",
+        lastError: "runtime_operator_token_unavailable",
+      });
+      return { ok: false as const, error: "runtime_operator_token_unavailable", status: 502 };
+    }
+    store.upsertServerPackageInstall({ ...pending, status: "uninstalling" });
+    const result = await uninstallViaTransport(server, kind, packageId, runtimeBearerToken);
+    if (!result.ok) {
+      if (kind === "app") {
+        console.error(`[app-uninstall] Failed to uninstall ${packageId} from ${params.serverId}: ${result.error}`);
+      }
+      store.upsertServerPackageInstall({
+        ...pending,
+        status: "failed",
         lastError: `${result.error}: ${result.detail ?? ""}`,
       });
-      return { ok: false, error: result.error, detail: result.detail, status: 502 };
+      return { ok: false as const, error: result.error, detail: result.detail, status: 502 };
     }
 
-    store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "adapter",
-      packageId: params.adapterId,
-      status: "not_installed",
-      installReason: "manual",
-      lastError: "",
-    });
-    return { ok: true };
+    store.upsertServerPackageInstall({ ...install, status: "not_installed", lastError: "" });
+    return { ok: true as const };
   }
 
   async function upgradeAppOnServer(params: {
@@ -5052,85 +4942,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return { ok: false, error: "not_installed", status: 404 };
     }
 
-    const server = store.getServer(params.serverId);
-    if (!server) {
-      return { ok: false, error: "server_not_found", status: 404 };
-    }
-    const runtimeBearerToken = packageToken(params.session, server);
-    if (!runtimeBearerToken) {
-      return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
-    }
-    const platform = await resolveServerRuntimePlatform(server, runtimeBearerToken);
-    if (!platform) {
-      return { ok: false, error: "server_runtime_platform_unavailable", status: 502 };
-    }
-    const variant = store.getPackageReleaseVariantForTarget(
-      "app",
-      params.appId,
-      params.targetVersion,
-      platform.os,
-      platform.arch,
-    );
-    if (!variant) {
-      const anyVariant = store.getPackageReleaseVariant("app", params.appId, params.targetVersion);
-      if (!anyVariant) {
-        return packageFailure("package_not_found", `${params.appId}@${params.targetVersion}`, 404);
-      }
-      return packageFailure("package_variant_not_found", `${params.appId}@${params.targetVersion} for ${platform.os}/${platform.arch}`, 404);
-    }
-    const policyValidation = validatePackageInstallPolicyForServer({
-      server,
-      packageId: params.appId,
-      releaseId: variant.releaseId,
-    });
-    if (!policyValidation.ok) {
-      return policyValidation;
-    }
-
-    store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "app",
-      packageId: params.appId,
-      status: "installing",
-      desiredReleaseId: variant.releaseId,
-      desiredVersion: variant.version,
+    return upgradePackage(params, "app", params.appId, {
       activeVersion: existing.version,
-      entryPath: defaultEntryPathForApp(params.appId),
-      installReason: params.source,
     });
-
-    const result = await upgradeViaTransport(server, "app", params.appId, variant, runtimeBearerToken);
-
-    if (!result.ok) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        desiredReleaseId: variant.releaseId,
-        desiredVersion: variant.version,
-        activeVersion: existing.version,
-        entryPath: defaultEntryPathForApp(params.appId),
-        installReason: params.source,
-        lastError: `${result.error}: ${result.detail ?? ""}`,
-      });
-      return { ok: false, error: result.error, detail: result.detail, status: 502 };
-    }
-
-    store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "app",
-      packageId: params.appId,
-      status: "installed",
-      desiredReleaseId: variant.releaseId,
-      desiredVersion: variant.version,
-      activeReleaseId: variant.releaseId,
-      activeVersion: variant.version,
-      entryPath: defaultEntryPathForApp(params.appId),
-      installReason: params.source,
-      lastError: "",
-    });
-    return { ok: true, version: variant.version };
   }
 
   async function upgradeAdapterOnServer(params: {
@@ -5148,84 +4962,87 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return { ok: false, error: "not_installed", status: 404 };
     }
 
+    return upgradePackage(params, "adapter", params.adapterId, {
+      activeReleaseId: existing.activeReleaseId ?? undefined,
+      activeVersion: existing.activeVersion ?? undefined,
+    });
+  }
+
+  async function upgradePackage(
+    params: {
+      serverId: string;
+      targetVersion: string;
+      source: "manual" | "api";
+      session?: SessionRecord;
+    },
+    kind: "app" | "adapter",
+    packageId: string,
+    current: { activeReleaseId?: string; activeVersion?: string },
+  ) {
     const server = store.getServer(params.serverId);
     if (!server) {
-      return { ok: false, error: "server_not_found", status: 404 };
+      return { ok: false as const, error: "server_not_found", status: 404 };
     }
     const runtimeBearerToken = packageToken(params.session, server);
     if (!runtimeBearerToken) {
-      return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
+      return { ok: false as const, error: "runtime_operator_token_unavailable", status: 502 };
     }
     const platform = await resolveServerRuntimePlatform(server, runtimeBearerToken);
     if (!platform) {
-      return { ok: false, error: "server_runtime_platform_unavailable", status: 502 };
+      return { ok: false as const, error: "server_runtime_platform_unavailable", status: 502 };
     }
     const variant = store.getPackageReleaseVariantForTarget(
-      "adapter",
-      params.adapterId,
+      kind,
+      packageId,
       params.targetVersion,
       platform.os,
       platform.arch,
     );
     if (!variant) {
-      const anyVariant = store.getPackageReleaseVariant("adapter", params.adapterId, params.targetVersion);
+      const anyVariant = store.getPackageReleaseVariant(kind, packageId, params.targetVersion);
       if (!anyVariant) {
-        return packageFailure("package_not_found", `${params.adapterId}@${params.targetVersion}`, 404);
+        return packageFailure("package_not_found", `${packageId}@${params.targetVersion}`, 404);
       }
-      return packageFailure("package_variant_not_found", `${params.adapterId}@${params.targetVersion} for ${platform.os}/${platform.arch}`, 404);
+      return packageFailure("package_variant_not_found", `${packageId}@${params.targetVersion} for ${platform.os}/${platform.arch}`, 404);
     }
     const policyValidation = validatePackageInstallPolicyForServer({
       server,
-      packageId: params.adapterId,
+      packageId,
       releaseId: variant.releaseId,
     });
     if (!policyValidation.ok) {
       return policyValidation;
     }
 
-    store.upsertServerPackageInstall({
+    const install = {
       serverId: params.serverId,
-      kind: "adapter",
-      packageId: params.adapterId,
-      status: "installing",
+      kind,
+      packageId,
       desiredReleaseId: variant.releaseId,
       desiredVersion: variant.version,
-      activeReleaseId: existing.activeReleaseId ?? undefined,
-      activeVersion: existing.activeVersion ?? undefined,
+      ...(kind === "app" ? { entryPath: defaultEntryPathForApp(packageId) } : {}),
       installReason: params.source,
-    });
-
-    const result = await upgradeViaTransport(server, "adapter", params.adapterId, variant, runtimeBearerToken);
-
+    };
+    store.upsertServerPackageInstall({ ...install, ...current, status: "installing" });
+    const result = await deliverPackage("upgrade", server, kind, packageId, variant, runtimeBearerToken);
     if (!result.ok) {
       store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
+        ...install,
+        ...current,
         status: "failed",
-        desiredReleaseId: variant.releaseId,
-        desiredVersion: variant.version,
-        activeReleaseId: existing.activeReleaseId ?? undefined,
-        activeVersion: existing.activeVersion ?? undefined,
-        installReason: params.source,
         lastError: `${result.error}: ${result.detail ?? ""}`,
       });
-      return { ok: false, error: result.error, detail: result.detail, status: 502 };
+      return { ok: false as const, error: result.error, detail: result.detail, status: 502 };
     }
 
     store.upsertServerPackageInstall({
-      serverId: params.serverId,
-      kind: "adapter",
-      packageId: params.adapterId,
+      ...install,
       status: "installed",
-      desiredReleaseId: variant.releaseId,
-      desiredVersion: variant.version,
       activeReleaseId: variant.releaseId,
       activeVersion: variant.version,
-      installReason: params.source,
       lastError: "",
     });
-    return { ok: true, version: variant.version };
+    return { ok: true as const, version: variant.version };
   }
 
   // DELETED: ensureRuntimeAppInstalled — legacy config injection code removed (hard cutover).
@@ -6007,14 +5824,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId,
           runtimeAuthToken,
           provisionToken,
-          frontdoorUrl: bootstrapTransport.frontdoorUrl,
-          runtimeBundleBaseUrl: bootstrapTransport.runtimeBundleBaseUrl,
-          bootstrapProgressBaseUrl: bootstrapTransport.bootstrapProgressBaseUrl,
-          runtimeTokenIssuer: config.runtimeTokenIssuer,
-          runtimeTokenSecret: config.runtimeTokenSecret,
-          runtimeTokenActiveKid: config.runtimeTokenActiveKid,
-          tailscaleAuthKey: bootstrapTransport.tailscaleAuthKey,
-          tailscaleHostname: bootstrapTransport.tailscaleHostname,
+          ...bootstrapSettings(bootstrapTransport),
           bootstrapSeedYaml,
         });
 
@@ -6024,15 +5834,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             planId: plan,
             hostedBootstrap,
           });
-          store.updateServer(serverId, {
-            providerServerId: result.providerServerId,
-            privateIp: result.privateIp || undefined,
-            transportHost: result.privateIp || undefined,
-            publicIp: result.publicIp || undefined,
-            backupEnabled: result.backupEnabled,
-            deleteProtectionEnabled: result.deleteProtectionEnabled,
-            rebuildProtectionEnabled: result.rebuildProtectionEnabled,
-          });
+          recordProvisionedServer(serverId, result);
         } catch (err) {
           console.error(`[mcp create-server] Hetzner API failed:`, err);
           store.updateServer(serverId, { status: "failed" });
@@ -7316,124 +7118,60 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverAdapterUpgradeRouteMatch = pathname.match(
         /^\/api\/servers\/([^/]+)\/adapters\/([^/]+)\/upgrade$/,
       );
-      if (method === "POST" && serverAdapterUpgradeRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverAdapterUpgradeRouteMatch[1] ?? "").trim();
-        const adapterId = decodeURIComponent(serverAdapterUpgradeRouteMatch[2] ?? "").trim();
-        if (!serverId || !adapterId) return sendJsonError(res, 400, "invalid_upgrade_request");
-        const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) return sendJsonError(res, access.status, access.error);
-        const body = (await readJsonBody<{ target_version?: string }>(req)) ?? {};
-        const targetVersion =
-          typeof body.target_version === "string" ? body.target_version.trim() : "";
-        if (!targetVersion) return sendJsonError(res, 400, "missing_target_version");
-        const upgraded = await upgradeAdapterOnServer({
-          serverId,
-          adapterId,
-          targetVersion,
-          source: "manual",
-          session,
-        });
-        if (!upgraded.ok) {
-          sendPackageFailure(res, upgraded, { adapter_id: adapterId }, serverId);
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          server_id: serverId,
-          adapter_id: adapterId,
-          install_status: "installed",
-          version: upgraded.version,
-        });
-        return;
-      }
-
-      if (method === "DELETE" && serverAdapterInstallRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverAdapterInstallRouteMatch[1] ?? "").trim();
-        const adapterId = decodeURIComponent(serverAdapterInstallRouteMatch[2] ?? "").trim();
-        if (!serverId || !adapterId) return sendJsonError(res, 400, "invalid_uninstall_request");
-        const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) return sendJsonError(res, access.status, access.error);
-        const uninstalled = await uninstallAdapterFromServer({
-          serverId,
-          adapterId,
-          session,
-        });
-        if (!uninstalled.ok) {
-          sendPackageFailure(res, uninstalled, { adapter_id: adapterId }, serverId);
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          server_id: serverId,
-          adapter_id: adapterId,
-          install_status: "not_installed",
-        });
-        return;
-      }
-
       const serverAppUpgradeRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/apps\/([^/]+)\/upgrade$/);
-      if (method === "POST" && serverAppUpgradeRouteMatch) {
+      const upgradeMatch = method === "POST" && (serverAdapterUpgradeRouteMatch ?? serverAppUpgradeRouteMatch);
+      const uninstallMatch = method === "DELETE" && (serverAdapterInstallRouteMatch ?? serverAppInstallRouteMatch);
+      const packageMatch = upgradeMatch || uninstallMatch;
+      if (packageMatch) {
         const session = readSession({ req, config, sessions, store });
         if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverAppUpgradeRouteMatch[1] ?? "").trim();
-        const appId = normalizeAppId(decodeURIComponent(serverAppUpgradeRouteMatch[2] ?? ""));
-        if (!serverId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_upgrade_request");
-        if (appId === "console") return sendJsonError(res, 400, "system_app_upgrade_not_allowed");
+        const serverId = decodeURIComponent(packageMatch[1] ?? "").trim();
+        const rawId = decodeURIComponent(packageMatch[2] ?? "");
+        const isApp = packageMatch === serverAppUpgradeRouteMatch || packageMatch === serverAppInstallRouteMatch;
+        const packageId = isApp ? normalizeAppId(rawId) : rawId.trim();
+        if (!serverId || (isApp ? !isValidAppId(packageId) : !packageId)) {
+          return sendJsonError(res, 400, upgradeMatch ? "invalid_upgrade_request" : "invalid_uninstall_request");
+        }
+        if (isApp && packageId === "console") {
+          return sendJsonError(res, 400, upgradeMatch ? "system_app_upgrade_not_allowed" : "system_app_uninstall_not_allowed");
+        }
         const access = resolveServerAdminAccess({ session, serverId });
         if (!access.ok) return sendJsonError(res, access.status, access.error);
-        const body = (await readJsonBody<{ target_version?: string }>(req)) ?? {};
-        const targetVersion =
-          typeof body.target_version === "string" ? body.target_version.trim() : "";
-        if (!targetVersion) return sendJsonError(res, 400, "missing_target_version");
-        const upgraded = await upgradeAppOnServer({
-          serverId,
-          appId,
-          targetVersion,
-          source: "manual",
-          session,
-        });
-        if (!upgraded.ok) {
-          sendPackageFailure(res, upgraded, { app_id: appId }, serverId);
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          server_id: serverId,
-          app_id: appId,
-          install_status: "installed",
-          version: upgraded.version,
-        });
-        return;
-      }
+        const target = isApp ? { app_id: packageId } : { adapter_id: packageId };
 
-      // App uninstall: DELETE /api/servers/:id/apps/:appId/install
-      if (method === "DELETE" && serverAppInstallRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverAppInstallRouteMatch[1] ?? "").trim();
-        const appId = normalizeAppId(decodeURIComponent(serverAppInstallRouteMatch[2] ?? ""));
-        if (!serverId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_uninstall_request");
-        if (appId === "console") return sendJsonError(res, 400, "system_app_uninstall_not_allowed");
-        const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) return sendJsonError(res, access.status, access.error);
-        // Use new SSH-based uninstall
-        const uninstalled = await uninstallAppFromServer({
-          serverId,
-          appId,
-          session,
-        });
+        if (upgradeMatch) {
+          const body = (await readJsonBody<{ target_version?: string }>(req)) ?? {};
+          const targetVersion = typeof body.target_version === "string" ? body.target_version.trim() : "";
+          if (!targetVersion) return sendJsonError(res, 400, "missing_target_version");
+          const params = { serverId, targetVersion, source: "manual" as const, session };
+          const upgraded = isApp
+            ? await upgradeAppOnServer({ ...params, appId: packageId })
+            : await upgradeAdapterOnServer({ ...params, adapterId: packageId });
+          if (!upgraded.ok) {
+            sendPackageFailure(res, upgraded, target, serverId);
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            server_id: serverId,
+            ...target,
+            install_status: "installed",
+            version: upgraded.version,
+          });
+          return;
+        }
+
+        const uninstalled = isApp
+          ? await uninstallAppFromServer({ serverId, appId: packageId, session })
+          : await uninstallAdapterFromServer({ serverId, adapterId: packageId, session });
         if (!uninstalled.ok) {
-          sendPackageFailure(res, uninstalled, { app_id: appId }, serverId);
+          sendPackageFailure(res, uninstalled, target, serverId);
           return;
         }
         sendJson(res, 200, {
           ok: true,
           server_id: serverId,
-          app_id: appId,
+          ...target,
           install_status: "not_installed",
         });
         return;
@@ -7812,100 +7550,55 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverRuntimeTokenRouteMatch = pathname.match(
         /^\/api\/servers\/([^/]+)\/runtime-auth-token$/,
       );
-      if (serverRuntimeTokenRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverRuntimeTokenRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const access = resolveServerAdminAccess({
-          session,
-          serverId: serverId,
-        });
-        if (!access.ok) return sendJsonError(res, access.status, access.error);
-        if (method === "DELETE") {
-          store.updateServer(access.server.serverId, {
-            runtimeAuthToken: "",
-          });
-          const updated = store.getServer(access.server.serverId) ?? access.server;
-          syncServerRuntimeProjection(updated);
-          sendJson(res, 200, {
-            ok: true,
-            server_id: updated.serverId,
-            has_runtime_auth_token: false,
-          });
-          logFrontdoorEvent("server_runtime_auth_token_cleared", {
-            request_id: requestId,
-            user_id: session.principal.userId,
-            server_id: updated.serverId,
-          });
-          return;
-        }
-        sendJsonError(res, 405, "method_not_allowed");
-        return;
-      }
-
       const serverRuntimeTokenSetRouteMatch = pathname.match(
         /^\/api\/servers\/([^/]+)\/runtime-auth-token\/set$/,
       );
-      if (method === "POST" && serverRuntimeTokenSetRouteMatch) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverRuntimeTokenSetRouteMatch[1] ?? "").trim();
-        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const access2 = resolveServerAdminAccess({
-          session,
-          serverId: serverId,
-        });
-        if (!access2.ok) return sendJsonError(res, access2.status, access2.error);
-        const body = (await readJsonBody<{ token?: string }>(req)) ?? {};
-        const token = typeof body.token === "string" ? body.token.trim() : "";
-        if (!token) return sendJsonError(res, 400, "missing_runtime_auth_token");
-        store.updateServer(access2.server.serverId, {
-          runtimeAuthToken: token,
-        });
-        const updated2 = store.getServer(access2.server.serverId) ?? access2.server;
-        syncServerRuntimeProjection(updated2);
-        sendJson(res, 200, {
-          ok: true,
-          server_id: updated2.serverId,
-          has_runtime_auth_token: true,
-        });
-        logFrontdoorEvent("server_runtime_auth_token_set", {
-          request_id: requestId,
-          user_id: session.principal.userId,
-          server_id: updated2.serverId,
-        });
-        return;
-      }
-
       const serverRuntimeTokenRotateRouteMatch = pathname.match(
         /^\/api\/servers\/([^/]+)\/runtime-auth-token\/rotate$/,
       );
-      if (method === "POST" && serverRuntimeTokenRotateRouteMatch) {
+      const tokenChange = method === "POST" && (serverRuntimeTokenSetRouteMatch ?? serverRuntimeTokenRotateRouteMatch);
+      const tokenRoute = serverRuntimeTokenRouteMatch || tokenChange;
+      if (tokenRoute) {
         const session = readSession({ req, config, sessions, store });
         if (!session) return sendJsonError(res, 401, "unauthorized");
-        const serverId = decodeURIComponent(serverRuntimeTokenRotateRouteMatch[1] ?? "").trim();
+        const serverId = decodeURIComponent(tokenRoute[1] ?? "").trim();
         if (!serverId) return sendJsonError(res, 400, "missing_server_id");
-        const access3 = resolveServerAdminAccess({
-          session,
-          serverId: serverId,
-        });
-        if (!access3.ok) return sendJsonError(res, access3.status, access3.error);
-        const rotatedToken = randomToken(40);
-        store.updateServer(access3.server.serverId, {
-          runtimeAuthToken: rotatedToken,
-        });
-        const updated3 = store.getServer(access3.server.serverId) ?? access3.server;
-        syncServerRuntimeProjection(updated3);
+        const access = resolveServerAdminAccess({ session, serverId });
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
+
+        let token: string;
+        let event: string;
+        if (serverRuntimeTokenRouteMatch) {
+          if (method !== "DELETE") {
+            sendJsonError(res, 405, "method_not_allowed");
+            return;
+          }
+          token = "";
+          event = "server_runtime_auth_token_cleared";
+        } else if (serverRuntimeTokenSetRouteMatch) {
+          const body = (await readJsonBody<{ token?: string }>(req)) ?? {};
+          token = typeof body.token === "string" ? body.token.trim() : "";
+          if (!token) return sendJsonError(res, 400, "missing_runtime_auth_token");
+          event = "server_runtime_auth_token_set";
+        } else {
+          token = randomToken(40);
+          event = "server_runtime_auth_token_rotated";
+        }
+
+        store.updateServer(access.server.serverId, { runtimeAuthToken: token });
+        const updated = store.getServer(access.server.serverId) ?? access.server;
+        syncServerRuntimeProjection(updated);
         sendJson(res, 200, {
           ok: true,
-          server_id: updated3.serverId,
-          runtime_auth_token: rotatedToken,
+          server_id: updated.serverId,
+          ...(serverRuntimeTokenRotateRouteMatch
+            ? { runtime_auth_token: token }
+            : { has_runtime_auth_token: Boolean(serverRuntimeTokenSetRouteMatch) }),
         });
-        logFrontdoorEvent("server_runtime_auth_token_rotated", {
+        logFrontdoorEvent(event, {
           request_id: requestId,
           user_id: session.principal.userId,
-          server_id: updated3.serverId,
+          server_id: updated.serverId,
         });
         return;
       }
@@ -8390,14 +8083,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           serverId,
           runtimeAuthToken,
           provisionToken,
-          frontdoorUrl: bootstrapTransport.frontdoorUrl,
-          runtimeBundleBaseUrl: bootstrapTransport.runtimeBundleBaseUrl,
-          bootstrapProgressBaseUrl: bootstrapTransport.bootstrapProgressBaseUrl,
-          runtimeTokenIssuer: config.runtimeTokenIssuer,
-          runtimeTokenSecret: config.runtimeTokenSecret,
-          runtimeTokenActiveKid: config.runtimeTokenActiveKid,
-          tailscaleAuthKey: bootstrapTransport.tailscaleAuthKey,
-          tailscaleHostname: bootstrapTransport.tailscaleHostname,
+          ...bootstrapSettings(bootstrapTransport),
           bootstrapSeedYaml,
         });
 
@@ -8408,15 +8094,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             planId: plan,
             hostedBootstrap,
           });
-          store.updateServer(serverId, {
-            providerServerId: result.providerServerId,
-            privateIp: result.privateIp || undefined,
-            transportHost: result.privateIp || undefined,
-            publicIp: result.publicIp || undefined,
-            backupEnabled: result.backupEnabled,
-            deleteProtectionEnabled: result.deleteProtectionEnabled,
-            rebuildProtectionEnabled: result.rebuildProtectionEnabled,
-          });
+          recordProvisionedServer(serverId, result);
         } catch (err) {
           console.error(`[create-server] Hetzner API failed:`, err);
           store.updateServer(serverId, { status: "failed" });
@@ -9176,6 +8854,49 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         return;
       }
 
+      function managedProfileOwner(
+        managedContext: ManagedConnectionRuntimeContext,
+        rejectionEvent: string,
+      ) {
+        const install = store.getServerAppInstall(managedContext.server.serverId, managedContext.appId);
+        if (!install || install.status !== "installed") {
+          sendJsonError(res, 403, "app_not_installed_on_server");
+          logFrontdoorEvent(rejectionEvent, {
+            ...managedEventFields(requestId, managedContext),
+            managed_profile_id: managedContext.managedProfileId,
+            error: "app_not_installed_on_server",
+          });
+          return null;
+        }
+        const result = resolveManagedConnectionOwner({ store, context: managedContext });
+        if (!result.ok) {
+          sendJsonError(res, result.status, result.error);
+          logFrontdoorEvent(rejectionEvent, {
+            ...managedEventFields(requestId, managedContext),
+            managed_profile_id: managedContext.managedProfileId,
+            error: result.error,
+          });
+          return null;
+        }
+        const owner = result.value;
+        if (owner.ownerKind === "platform_control_plane") {
+          const profile = owner.profile;
+          const mismatch = profile.service !== managedContext.service;
+          if (mismatch || profile.flowKind !== "oauth2") {
+            const error = mismatch ? "service_mismatch" : "managed_profile_flow_not_supported";
+            sendJsonError(res, mismatch ? 400 : 409, error);
+            logFrontdoorEvent(rejectionEvent, {
+              ...managedEventFields(requestId, managedContext),
+              managed_profile_id: profile.managedProfileId,
+              owner_kind: owner.ownerKind,
+              error,
+            });
+            return null;
+          }
+        }
+        return owner;
+      }
+
       if (method === "GET" && pathname === "/api/internal/managed-connections/profile") {
         const contextResult = resolveManagedConnectionRuntimeContext({
           req,
@@ -9197,52 +8918,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           return;
         }
         const managedContext = contextResult.value;
-        const install = store.getServerAppInstall(managedContext.server.serverId, managedContext.appId);
-        if (!install || install.status !== "installed") {
-          sendJsonError(res, 403, "app_not_installed_on_server");
-          logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-            ...managedEventFields(requestId, managedContext),
-            managed_profile_id: managedContext.managedProfileId,
-            error: "app_not_installed_on_server",
-          });
+        const owner = managedProfileOwner(managedContext, "managed_connection_profile_metadata_rejected");
+        if (!owner) {
           return;
         }
-        const ownerResult = resolveManagedConnectionOwner({
-          store,
-          context: managedContext,
-        });
-        if (!ownerResult.ok) {
-          sendJsonError(res, ownerResult.status, ownerResult.error);
-          logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-            ...managedEventFields(requestId, managedContext),
-            managed_profile_id: managedContext.managedProfileId,
-            error: ownerResult.error,
-          });
-          return;
-        }
-        const owner = ownerResult.value;
         if (owner.ownerKind === "platform_control_plane") {
           const profile = owner.profile;
-          if (profile.service !== managedContext.service) {
-            sendJsonError(res, 400, "service_mismatch");
-            logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-              ...managedEventFields(requestId, managedContext),
-              managed_profile_id: profile.managedProfileId,
-              owner_kind: owner.ownerKind,
-              error: "service_mismatch",
-            });
-            return;
-          }
-          if (profile.flowKind !== "oauth2") {
-            sendJsonError(res, 409, "managed_profile_flow_not_supported");
-            logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-              ...managedEventFields(requestId, managedContext),
-              managed_profile_id: profile.managedProfileId,
-              owner_kind: owner.ownerKind,
-              error: "managed_profile_flow_not_supported",
-            });
-            return;
-          }
           sendJson(res, 200, buildManagedConnectionMetadataResponse(profile));
           logFrontdoorEvent("managed_connection_profile_metadata_resolved", {
             ...managedEventFields(requestId, managedContext),
@@ -9321,52 +9002,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           return;
         }
-        const install = store.getServerAppInstall(managedContext.server.serverId, managedContext.appId);
-        if (!install || install.status !== "installed") {
-          sendJsonError(res, 403, "app_not_installed_on_server");
-          logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-            ...managedEventFields(requestId, managedContext),
-            managed_profile_id: managedContext.managedProfileId,
-            error: "app_not_installed_on_server",
-          });
+        const owner = managedProfileOwner(managedContext, "managed_connection_profile_exchange_rejected");
+        if (!owner) {
           return;
         }
-        const ownerResult = resolveManagedConnectionOwner({
-          store,
-          context: managedContext,
-        });
-        if (!ownerResult.ok) {
-          sendJsonError(res, ownerResult.status, ownerResult.error);
-          logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-            ...managedEventFields(requestId, managedContext),
-            managed_profile_id: managedContext.managedProfileId,
-            error: ownerResult.error,
-          });
-          return;
-        }
-        const owner = ownerResult.value;
         if (owner.ownerKind === "platform_control_plane") {
           const profile = owner.profile;
-          if (profile.service !== managedContext.service) {
-            sendJsonError(res, 400, "service_mismatch");
-            logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-              ...managedEventFields(requestId, managedContext),
-              managed_profile_id: profile.managedProfileId,
-              owner_kind: owner.ownerKind,
-              error: "service_mismatch",
-            });
-            return;
-          }
-          if (profile.flowKind !== "oauth2") {
-            sendJsonError(res, 409, "managed_profile_flow_not_supported");
-            logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-              ...managedEventFields(requestId, managedContext),
-              managed_profile_id: profile.managedProfileId,
-              owner_kind: owner.ownerKind,
-              error: "managed_profile_flow_not_supported",
-            });
-            return;
-          }
           try {
             const exchanged = await exchangeManagedOAuthCode({
               profile,

@@ -393,21 +393,14 @@ func buildTransactionChanges(now func() time.Time, added []Transaction, modified
 		changes = append(changes, change)
 	}
 	for _, transaction := range removed {
-		canonical, err := canonicalJSON(transaction.Raw)
+		change, err := transactionChange("removed", Transaction{
+			ProviderTransactionID: transaction.ProviderTransactionID,
+			Raw:                   transaction.Raw,
+		}, observedAt)
 		if err != nil {
 			return nil, err
 		}
-		payloadSHA := payloadDigest(canonical)
-		changeDigest := changeIdentityDigest("removed", canonical)
-		changes = append(changes, TransactionChange{
-			ProviderEventID:       changeEventID(transaction.ProviderTransactionID, "removed", changeDigest),
-			ChangeAction:          "removed",
-			ProviderTransactionID: transaction.ProviderTransactionID,
-			SourcePayloadSHA256:   payloadSHA,
-			ChangeIdentitySHA256:  changeDigest,
-			ObservedAt:            observedAt,
-			Raw:                   transaction.Raw,
-		})
+		changes = append(changes, change)
 	}
 	return changes, nil
 }
