@@ -84,22 +84,6 @@ function nowMs(): number {
   return Date.now();
 }
 
-function canonicalizeRuntimeUrl(raw: string): string {
-  const value = raw.trim();
-  if (!value) {
-    return "";
-  }
-  try {
-    const parsed = new URL(value);
-    parsed.hash = "";
-    parsed.search = "";
-    const noTrailingSlash = parsed.toString().replace(/\/+$/g, "");
-    return noTrailingSlash.toLowerCase();
-  } catch {
-    return value.replace(/\/+$/g, "").toLowerCase();
-  }
-}
-
 function canonicalizeBaseUrl(raw: string): string {
   const value = raw.trim();
   if (!value) {
@@ -604,6 +588,130 @@ export type ResolvedEntitlements = {
   planId: string;
   entitlements: Record<string, string>;
   usage: Record<string, string>;
+};
+
+type StoredUserRow = {
+  user_id: string;
+  entity_id: string | null;
+  username: string | null;
+  password_hash: string | null;
+  email: string | null;
+  display_name: string | null;
+  disabled: number;
+};
+
+type StoredAccountRow = {
+  account_id: string;
+  display_name: string;
+  owner_user_id: string;
+  status: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+};
+
+type StoredRecoveryPointRow = {
+  recovery_point_id: string;
+  server_id: string;
+  tenant_id: string;
+  provider: string;
+  provider_artifact_id: string;
+  capture_type: string;
+  label: string;
+  notes: string | null;
+  created_at_ms: number;
+};
+
+type StoredManagedProfileRow = {
+  managed_profile_id: string;
+  app_id: string;
+  adapter_id: string;
+  auth_method_id: string;
+  flow_kind: string;
+  service: string;
+  display_name: string;
+  status: string;
+  authorize_url: string | null;
+  token_url: string | null;
+  client_id: string | null;
+  client_secret_ref: string | null;
+  scopes_json: string | null;
+  authorize_params_json: string | null;
+  token_params_json: string | null;
+  config_json: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+};
+
+type StoredSubscriptionRow = {
+  server_id: string;
+  account_id: string;
+  tier: string;
+  status: string;
+  provider: string;
+  customer_id: string | null;
+  subscription_id: string | null;
+  period_start_ms: number | null;
+  period_end_ms: number | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+};
+
+type StoredEntitlementRow = {
+  account_id: string;
+  app_id: string;
+  plan_id: string;
+  status: string;
+  provider: string;
+  customer_id: string | null;
+  subscription_id: string | null;
+  period_start_ms: number | null;
+  period_end_ms: number | null;
+  cancelled_at_ms: number | null;
+  cancel_at_ms: number | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+};
+
+type StoredReleaseVariantRow = {
+  variant_id: string;
+  release_id: string;
+  version: string;
+  target_os: string;
+  target_arch: string;
+  package_format: string;
+  tarball_path: string;
+  sha256: string | null;
+  size_bytes: number | null;
+  created_at_ms: number;
+};
+
+type StoredProductRow = {
+  product_id: string;
+  display_name: string;
+  visibility: "customer" | "operator";
+  tagline: string | null;
+  accent_color: string | null;
+  logo_svg: string | null;
+  icon_svg: string | null;
+  manifest_version: string | null;
+  homepage_url: string | null;
+  onboarding_origin: string | null;
+};
+
+type StoredPlanRow = {
+  plan_id: string;
+  product_id: string;
+  display_name: string;
+  description: string | null;
+  price_monthly: number;
+  price_yearly: number | null;
+  stripe_price_id_monthly: string | null;
+  stripe_price_id_yearly: string | null;
+  features_json: string | null;
+  limits_json: string | null;
+  is_default: number;
+  sort_order: number;
+  status: string;
 };
 
 // ── FrontdoorStore ──────────────────────────────────────────────────
@@ -1310,15 +1418,7 @@ export class FrontdoorStore {
 
   // ── User Methods ──────────────────────────────────────────────────
 
-  private mapUserRow(row: {
-    user_id: string;
-    entity_id: string | null;
-    username: string | null;
-    password_hash: string | null;
-    email: string | null;
-    display_name: string | null;
-    disabled: number;
-  }): FrontdoorUserRecord {
+  private mapUserRow(row: StoredUserRow): FrontdoorUserRecord {
     return {
       userId: row.user_id,
       entityId: row.entity_id ?? `entity:${row.user_id}`,
@@ -1386,15 +1486,7 @@ export class FrontdoorStore {
       `,
       )
       .get(userId) as
-      | {
-          user_id: string;
-          entity_id: string | null;
-          username: string | null;
-          password_hash: string | null;
-          email: string | null;
-          display_name: string | null;
-          disabled: number;
-        }
+      | StoredUserRow
       | undefined;
     return row ? this.mapUserRow(row) : null;
   }
@@ -1414,15 +1506,7 @@ export class FrontdoorStore {
       `,
       )
       .get(normalized) as
-      | {
-          user_id: string;
-          entity_id: string | null;
-          username: string | null;
-          password_hash: string | null;
-          email: string | null;
-          display_name: string | null;
-          disabled: number;
-        }
+      | StoredUserRow
       | undefined;
     return row ? this.mapUserRow(row) : null;
   }
@@ -1442,15 +1526,7 @@ export class FrontdoorStore {
       `,
       )
       .get(normalized) as
-      | {
-          user_id: string;
-          entity_id: string | null;
-          username: string | null;
-          password_hash: string | null;
-          email: string | null;
-          display_name: string | null;
-          disabled: number;
-        }
+      | StoredUserRow
       | undefined;
     return row ? this.mapUserRow(row) : null;
   }
@@ -1506,15 +1582,7 @@ export class FrontdoorStore {
       `,
       )
       .get(normalizedProvider, normalizedSubject) as
-      | {
-          user_id: string;
-          entity_id: string | null;
-          username: string | null;
-          password_hash: string | null;
-          email: string | null;
-          display_name: string | null;
-          disabled: number;
-        }
+      | StoredUserRow
       | undefined;
     return row ? this.mapUserRow(row) : null;
   }
@@ -1625,14 +1693,7 @@ export class FrontdoorStore {
       `,
       )
       .get(accountId) as
-      | {
-          account_id: string;
-          display_name: string;
-          owner_user_id: string;
-          status: string;
-          created_at_ms: number;
-          updated_at_ms: number;
-        }
+      | StoredAccountRow
       | undefined;
     if (!row) {
       return null;
@@ -1664,14 +1725,7 @@ export class FrontdoorStore {
         ORDER BY a.display_name ASC
       `,
       )
-      .all(userId) as Array<{
-      account_id: string;
-      display_name: string;
-      owner_user_id: string;
-      status: string;
-      created_at_ms: number;
-      updated_at_ms: number;
-    }>;
+      .all(userId) as Array<StoredAccountRow>;
     return rows.map((row) => ({
       accountId: row.account_id,
       displayName: row.display_name,
@@ -1697,14 +1751,7 @@ export class FrontdoorStore {
         ORDER BY display_name ASC
       `,
       )
-      .all() as Array<{
-      account_id: string;
-      display_name: string;
-      owner_user_id: string;
-      status: string;
-      created_at_ms: number;
-      updated_at_ms: number;
-    }>;
+      .all() as Array<StoredAccountRow>;
     return rows.map((row) => ({
       accountId: row.account_id,
       displayName: row.display_name,
@@ -2385,17 +2432,7 @@ export class FrontdoorStore {
         ORDER BY created_at_ms DESC
       `,
       )
-      .all(serverId) as Array<{
-      recovery_point_id: string;
-      server_id: string;
-      tenant_id: string;
-      provider: string;
-      provider_artifact_id: string;
-      capture_type: string;
-      label: string;
-      notes: string | null;
-      created_at_ms: number;
-    }>;
+      .all(serverId) as Array<StoredRecoveryPointRow>;
     return rows.map((row) => ({
       recoveryPointId: row.recovery_point_id,
       serverId: row.server_id,
@@ -2432,17 +2469,7 @@ export class FrontdoorStore {
       `,
       )
       .get(serverId, recoveryPointId) as
-      | {
-          recovery_point_id: string;
-          server_id: string;
-          tenant_id: string;
-          provider: string;
-          provider_artifact_id: string;
-          capture_type: string;
-          label: string;
-          notes: string | null;
-          created_at_ms: number;
-        }
+      | StoredRecoveryPointRow
       | undefined;
     if (!row) {
       return null;
@@ -2463,26 +2490,7 @@ export class FrontdoorStore {
     };
   }
 
-  private mapPlatformManagedConnectionProfileRow(row: {
-    managed_profile_id: string;
-    app_id: string;
-    adapter_id: string;
-    auth_method_id: string;
-    flow_kind: string;
-    service: string;
-    display_name: string;
-    status: string;
-    authorize_url: string | null;
-    token_url: string | null;
-    client_id: string | null;
-    client_secret_ref: string | null;
-    scopes_json: string | null;
-    authorize_params_json: string | null;
-    token_params_json: string | null;
-    config_json: string | null;
-    created_at_ms: number;
-    updated_at_ms: number;
-  }): PlatformManagedConnectionProfileRecord {
+  private mapPlatformManagedConnectionProfileRow(row: StoredManagedProfileRow): PlatformManagedConnectionProfileRecord {
     return {
       managedProfileId: row.managed_profile_id,
       appId: row.app_id,
@@ -2628,26 +2636,7 @@ export class FrontdoorStore {
       `,
       )
       .get(normalizedId) as
-      | {
-          managed_profile_id: string;
-          app_id: string;
-          adapter_id: string;
-          auth_method_id: string;
-          flow_kind: string;
-          service: string;
-          display_name: string;
-          status: string;
-          authorize_url: string | null;
-          token_url: string | null;
-          client_id: string | null;
-          client_secret_ref: string | null;
-          scopes_json: string | null;
-          authorize_params_json: string | null;
-          token_params_json: string | null;
-          config_json: string | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-        }
+      | StoredManagedProfileRow
       | undefined;
     return row ? this.mapPlatformManagedConnectionProfileRow(row) : null;
   }
@@ -2696,26 +2685,7 @@ export class FrontdoorStore {
           authMethodId,
           status,
         ) as
-        | {
-            managed_profile_id: string;
-            app_id: string;
-            adapter_id: string;
-            auth_method_id: string;
-            flow_kind: string;
-            service: string;
-            display_name: string;
-            status: string;
-            authorize_url: string | null;
-            token_url: string | null;
-            client_id: string | null;
-            client_secret_ref: string | null;
-            scopes_json: string | null;
-            authorize_params_json: string | null;
-            token_params_json: string | null;
-            config_json: string | null;
-            created_at_ms: number;
-            updated_at_ms: number;
-          }
+        | StoredManagedProfileRow
         | undefined;
       return row ? this.mapPlatformManagedConnectionProfileRow(row) : null;
     }
@@ -2736,26 +2706,7 @@ export class FrontdoorStore {
         LIMIT 2
       `,
       )
-      .all(appId, adapterId, authMethodId, status) as Array<{
-      managed_profile_id: string;
-      app_id: string;
-      adapter_id: string;
-      auth_method_id: string;
-      flow_kind: string;
-      service: string;
-      display_name: string;
-      status: string;
-      authorize_url: string | null;
-      token_url: string | null;
-      client_id: string | null;
-      client_secret_ref: string | null;
-      scopes_json: string | null;
-      authorize_params_json: string | null;
-      token_params_json: string | null;
-      config_json: string | null;
-      created_at_ms: number;
-      updated_at_ms: number;
-    }>;
+      .all(appId, adapterId, authMethodId, status) as Array<StoredManagedProfileRow>;
     if (rows.length !== 1) {
       return null;
     }
@@ -3100,19 +3051,7 @@ export class FrontdoorStore {
       `,
       )
       .get(serverId) as
-      | {
-          server_id: string;
-          account_id: string;
-          tier: string;
-          status: string;
-          provider: string;
-          customer_id: string | null;
-          subscription_id: string | null;
-          period_start_ms: number | null;
-          period_end_ms: number | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-        }
+      | StoredSubscriptionRow
       | undefined;
     if (!row) {
       return null;
@@ -3146,19 +3085,7 @@ export class FrontdoorStore {
         ORDER BY created_at_ms DESC
       `,
       )
-      .all(accountId) as Array<{
-      server_id: string;
-      account_id: string;
-      tier: string;
-      status: string;
-      provider: string;
-      customer_id: string | null;
-      subscription_id: string | null;
-      period_start_ms: number | null;
-      period_end_ms: number | null;
-      created_at_ms: number;
-      updated_at_ms: number;
-    }>;
+      .all(accountId) as Array<StoredSubscriptionRow>;
     return rows.map((row) => ({
       serverId: row.server_id,
       accountId: row.account_id,
@@ -3252,21 +3179,7 @@ export class FrontdoorStore {
       `,
       )
       .get(accountId, normalizedAppId) as
-      | {
-          account_id: string;
-          app_id: string;
-          plan_id: string;
-          status: string;
-          provider: string;
-          customer_id: string | null;
-          subscription_id: string | null;
-          period_start_ms: number | null;
-          period_end_ms: number | null;
-          cancelled_at_ms: number | null;
-          cancel_at_ms: number | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-        }
+      | StoredEntitlementRow
       | undefined;
     if (!row) {
       return null;
@@ -3303,21 +3216,7 @@ export class FrontdoorStore {
         ORDER BY app_id ASC
       `,
       )
-      .all(accountId) as Array<{
-      account_id: string;
-      app_id: string;
-      plan_id: string;
-      status: string;
-      provider: string;
-      customer_id: string | null;
-      subscription_id: string | null;
-      period_start_ms: number | null;
-      period_end_ms: number | null;
-      cancelled_at_ms: number | null;
-      cancel_at_ms: number | null;
-      created_at_ms: number;
-      updated_at_ms: number;
-    }>;
+      .all(accountId) as Array<StoredEntitlementRow>;
     return rows.map((row) => ({
       accountId: row.account_id,
       appId: row.app_id,
@@ -3891,18 +3790,7 @@ export class FrontdoorStore {
       ORDER BY rv.created_at_ms DESC
       LIMIT 1
     `).get(kind, normalizeIdentifier(packageId), version.trim()) as
-      | {
-          variant_id: string;
-          release_id: string;
-          version: string;
-          target_os: string;
-          target_arch: string;
-          package_format: string;
-          tarball_path: string;
-          sha256: string | null;
-          size_bytes: number | null;
-          created_at_ms: number;
-        }
+      | StoredReleaseVariantRow
       | undefined;
     return row
       ? {
@@ -3956,18 +3844,7 @@ export class FrontdoorStore {
       targetOs.trim(),
       targetArch.trim(),
     ) as
-      | {
-          variant_id: string;
-          release_id: string;
-          version: string;
-          target_os: string;
-          target_arch: string;
-          package_format: string;
-          tarball_path: string;
-          sha256: string | null;
-          size_bytes: number | null;
-          created_at_ms: number;
-        }
+      | StoredReleaseVariantRow
       | undefined;
     return row
       ? {
@@ -4008,18 +3885,7 @@ export class FrontdoorStore {
       ORDER BY pr.published_at_ms DESC, rv.created_at_ms DESC
       LIMIT 1
     `).get(kind, normalizeIdentifier(packageId)) as
-      | {
-          variant_id: string;
-          release_id: string;
-          version: string;
-          target_os: string;
-          target_arch: string;
-          package_format: string;
-          tarball_path: string;
-          sha256: string | null;
-          size_bytes: number | null;
-          created_at_ms: number;
-        }
+      | StoredReleaseVariantRow
       | undefined;
     return row
       ? {
@@ -4071,18 +3937,7 @@ export class FrontdoorStore {
       targetOs.trim(),
       targetArch.trim(),
     ) as
-      | {
-          variant_id: string;
-          release_id: string;
-          version: string;
-          target_os: string;
-          target_arch: string;
-          package_format: string;
-          tarball_path: string;
-          sha256: string | null;
-          size_bytes: number | null;
-          created_at_ms: number;
-        }
+      | StoredReleaseVariantRow
       | undefined;
     return row
       ? {
@@ -5399,18 +5254,7 @@ export class FrontdoorStore {
       `,
       )
       .get(productId) as
-      | {
-          product_id: string;
-          display_name: string;
-          visibility: "customer" | "operator";
-          tagline: string | null;
-          accent_color: string | null;
-          logo_svg: string | null;
-          icon_svg: string | null;
-          manifest_version: string | null;
-          homepage_url: string | null;
-          onboarding_origin: string | null;
-        }
+      | StoredProductRow
       | undefined;
     if (!row) {
       return null;
@@ -5448,18 +5292,7 @@ export class FrontdoorStore {
         ORDER BY display_name ASC
       `,
       )
-      .all() as Array<{
-      product_id: string;
-      display_name: string;
-      visibility: "customer" | "operator";
-      tagline: string | null;
-      accent_color: string | null;
-      logo_svg: string | null;
-      icon_svg: string | null;
-      manifest_version: string | null;
-      homepage_url: string | null;
-      onboarding_origin: string | null;
-    }>;
+      .all() as Array<StoredProductRow>;
     return rows.map((row) => ({
       productId: row.product_id,
       displayName: row.display_name,
@@ -5549,21 +5382,7 @@ export class FrontdoorStore {
       `,
       )
       .get(planId) as
-      | {
-          plan_id: string;
-          product_id: string;
-          display_name: string;
-          description: string | null;
-          price_monthly: number;
-          price_yearly: number | null;
-          stripe_price_id_monthly: string | null;
-          stripe_price_id_yearly: string | null;
-          features_json: string | null;
-          limits_json: string | null;
-          is_default: number;
-          sort_order: number;
-          status: string;
-        }
+      | StoredPlanRow
       | undefined;
     if (!row) {
       return null;
@@ -5600,21 +5419,7 @@ export class FrontdoorStore {
         ORDER BY sort_order ASC
       `,
       )
-      .all(productId) as Array<{
-      plan_id: string;
-      product_id: string;
-      display_name: string;
-      description: string | null;
-      price_monthly: number;
-      price_yearly: number | null;
-      stripe_price_id_monthly: string | null;
-      stripe_price_id_yearly: string | null;
-      features_json: string | null;
-      limits_json: string | null;
-      is_default: number;
-      sort_order: number;
-      status: string;
-    }>;
+      .all(productId) as Array<StoredPlanRow>;
     return rows.map((row) => ({
       planId: row.plan_id,
       productId: row.product_id,

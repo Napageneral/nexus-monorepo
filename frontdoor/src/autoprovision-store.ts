@@ -39,6 +39,39 @@ export type ProvisionRequestRecord = {
   completedAtMs?: number;
 };
 
+type ProvisionRequestRow = {
+  request_id: string;
+  user_id: string;
+  provider: string;
+  subject: string;
+  tenant_id: string | null;
+  status: string;
+  stage: string | null;
+  error_text: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+  completed_at_ms: number | null;
+};
+
+function mapProvisionRequestRow(row: ProvisionRequestRow | undefined): ProvisionRequestRecord | null {
+  if (!row) {
+    return null;
+  }
+  return {
+    requestId: row.request_id,
+    userId: row.user_id,
+    provider: row.provider,
+    subject: row.subject,
+    tenantId: row.tenant_id ?? undefined,
+    status: (row.status || "failed") as ProvisionRequestRecord["status"],
+    stage: row.stage ?? undefined,
+    errorText: row.error_text ?? undefined,
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+    completedAtMs: row.completed_at_ms ?? undefined,
+  };
+}
+
 function parseJsonArray(raw: unknown): string[] {
   if (typeof raw !== "string" || !raw.trim()) {
     return [];
@@ -397,37 +430,8 @@ export class AutoProvisionStore {
         LIMIT 1
       `,
       )
-      .get(requestId) as
-      | {
-          request_id: string;
-          user_id: string;
-          provider: string;
-          subject: string;
-          tenant_id: string | null;
-          status: string;
-          stage: string | null;
-          error_text: string | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-          completed_at_ms: number | null;
-        }
-      | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      requestId: row.request_id,
-      userId: row.user_id,
-      provider: row.provider,
-      subject: row.subject,
-      tenantId: row.tenant_id ?? undefined,
-      status: (row.status || "failed") as ProvisionRequestRecord["status"],
-      stage: row.stage ?? undefined,
-      errorText: row.error_text ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-      completedAtMs: row.completed_at_ms ?? undefined,
-    };
+      .get(requestId) as ProvisionRequestRow | undefined;
+    return mapProvisionRequestRow(row);
   }
 
   getLatestProvisionRequestByUser(userId: string): ProvisionRequestRecord | null {
@@ -452,37 +456,8 @@ export class AutoProvisionStore {
         LIMIT 1
       `,
       )
-      .get(userId) as
-      | {
-          request_id: string;
-          user_id: string;
-          provider: string;
-          subject: string;
-          tenant_id: string | null;
-          status: string;
-          stage: string | null;
-          error_text: string | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-          completed_at_ms: number | null;
-        }
-      | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      requestId: row.request_id,
-      userId: row.user_id,
-      provider: row.provider,
-      subject: row.subject,
-      tenantId: row.tenant_id ?? undefined,
-      status: (row.status || "failed") as ProvisionRequestRecord["status"],
-      stage: row.stage ?? undefined,
-      errorText: row.error_text ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-      completedAtMs: row.completed_at_ms ?? undefined,
-    };
+      .get(userId) as ProvisionRequestRow | undefined;
+    return mapProvisionRequestRow(row);
   }
 
   getLatestProvisionRequestByOidcIdentity(params: {
@@ -515,37 +490,8 @@ export class AutoProvisionStore {
         LIMIT 1
       `,
       )
-      .get(provider, subject) as
-      | {
-          request_id: string;
-          user_id: string;
-          provider: string;
-          subject: string;
-          tenant_id: string | null;
-          status: string;
-          stage: string | null;
-          error_text: string | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-          completed_at_ms: number | null;
-        }
-      | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      requestId: row.request_id,
-      userId: row.user_id,
-      provider: row.provider,
-      subject: row.subject,
-      tenantId: row.tenant_id ?? undefined,
-      status: (row.status || "failed") as ProvisionRequestRecord["status"],
-      stage: row.stage ?? undefined,
-      errorText: row.error_text ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-      completedAtMs: row.completed_at_ms ?? undefined,
-    };
+      .get(provider, subject) as ProvisionRequestRow | undefined;
+    return mapProvisionRequestRow(row);
   }
 
   getOidcAccount(params: { provider: string; subject: string }): OidcAccountRecord | null {
