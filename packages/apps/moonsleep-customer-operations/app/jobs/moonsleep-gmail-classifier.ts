@@ -39,14 +39,6 @@ function parseAddresses(value: unknown): string[] {
   );
 }
 
-export function isMoonSleepGmailMessageSourceRecordId(sourceRecordId: string): boolean {
-  return (
-    /^record_[0-9a-f]{64}$/.test(sourceRecordId) ||
-    sourceRecordId.startsWith("gmail:message:") ||
-    sourceRecordId.startsWith("gmail:message-observation:")
-  );
-}
-
 export function isMoonSleepGmailMessageRecord(
   sourceRecordId: string,
   record: GmailRecord,
@@ -62,18 +54,6 @@ export function isMoonSleepGmailMessageRecord(
   }
   return GMAIL_MESSAGE_SOURCE_RECORD_TYPES.has(
     asTrimmedString(record.source_record_type).toLowerCase(),
-  );
-}
-
-export function isMoonSleepGmailDraftRecord(record: GmailRecord): boolean {
-  const metadata = asObject(record.metadata);
-  const labelIds = Array.isArray(metadata.label_ids)
-    ? metadata.label_ids.map((value) => asTrimmedString(value).toUpperCase())
-    : [];
-  return (
-    metadata.gmail_draft_label === true ||
-    asTrimmedString(metadata.direction).toLowerCase() === "draft" ||
-    labelIds.includes("DRAFT")
   );
 }
 

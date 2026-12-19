@@ -85,10 +85,10 @@ type imessageSendRequest struct {
 }
 
 type imessageMethodResult struct {
-	Success    bool                     `json:"success"`
-	MessageIDs []string                 `json:"message_ids"`
-	ChunksSent int                      `json:"chunks_sent"`
-	TotalChars int                      `json:"total_chars,omitempty"`
+	Success    bool                      `json:"success"`
+	MessageIDs []string                  `json:"message_ids"`
+	ChunksSent int                       `json:"chunks_sent"`
+	TotalChars int                       `json:"total_chars,omitempty"`
 	Error      *nexadapter.DeliveryError `json:"error,omitempty"`
 }
 
@@ -374,64 +374,26 @@ func eveMonitor(ctx context.Context, connectionID string, emit nexadapter.EmitFu
 			}
 		}
 
-		// Step 2: Query warehouse for messages newer than our cursor.
-		events, newLastID, err := queryNewMessages(warehouseDB, lastSeenID, meIdentifier)
-		if err != nil {
-			nexadapter.LogError("failed to query new messages: %v", err)
-		} else {
+		// Poll all three streams independently. Errors leave that cursor unchanged.
+		poll := func(label, plural string, cursor *int64,
+			query func(*sql.DB, int64, string) ([]nexadapter.AdapterInboundRecord, int64, error),
+		) {
+			events, next, err := query(warehouseDB, *cursor, meIdentifier)
+			if err != nil {
+				nexadapter.LogError("failed to query new %s: %v", plural, err)
+				return
+			}
 			for _, event := range events {
 				emit(bindConnection(event, connectionID))
 			}
-			if newLastID > lastSeenID {
-				nexadapter.LogDebug(
-					"emitted %d message events (cursor %d → %d)",
-					len(events),
-					lastSeenID,
-					newLastID,
-				)
-				lastSeenID = newLastID
+			if next > *cursor {
+				nexadapter.LogDebug("emitted %d %s events (cursor %d → %d)", len(events), label, *cursor, next)
+				*cursor = next
 			}
 		}
-
-		reactions, newLastReactionID, err := queryNewReactions(warehouseDB, lastSeenReactionID, meIdentifier)
-		if err != nil {
-			nexadapter.LogError("failed to query new reactions: %v", err)
-		} else {
-			for _, event := range reactions {
-				emit(bindConnection(event, connectionID))
-			}
-			if newLastReactionID > lastSeenReactionID {
-				nexadapter.LogDebug(
-					"emitted %d reaction events (cursor %d → %d)",
-					len(reactions),
-					lastSeenReactionID,
-					newLastReactionID,
-				)
-				lastSeenReactionID = newLastReactionID
-			}
-		}
-
-		membership, newLastMembershipID, err := queryNewMembershipEvents(
-			warehouseDB,
-			lastSeenMembershipID,
-			meIdentifier,
-		)
-		if err != nil {
-			nexadapter.LogError("failed to query new membership events: %v", err)
-		} else {
-			for _, event := range membership {
-				emit(bindConnection(event, connectionID))
-			}
-			if newLastMembershipID > lastSeenMembershipID {
-				nexadapter.LogDebug(
-					"emitted %d membership events (cursor %d → %d)",
-					len(membership),
-					lastSeenMembershipID,
-					newLastMembershipID,
-				)
-				lastSeenMembershipID = newLastMembershipID
-			}
-		}
+		poll("message", "messages", &lastSeenID, queryNewMessages)
+		poll("reaction", "reactions", &lastSeenReactionID, queryNewReactions)
+		poll("membership", "membership events", &lastSeenMembershipID, queryNewMembershipEvents)
 	}
 }
 
@@ -721,35 +683,15 @@ func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit
 	const batchSize = 5000
 	totalEmitted := 0
 
-	// Messages
-	{
-		var lastID int64
-		for {
-			select {
-			case <-ctx.Done():
-				nexadapter.LogInfo("backfill cancelled after %d events", totalEmitted)
-				return nil
-			default:
-			}
-
-			events, newLastID, err := queryMessagesSince(warehouseDB, since, lastID, batchSize, meIdentifier)
-			if err != nil {
-				return fmt.Errorf("backfill message query failed: %w", err)
-			}
-			if len(events) == 0 {
-				break
-			}
-			for _, event := range events {
-				emit(bindConnection(event, connectionID))
-			}
-			totalEmitted += len(events)
-			lastID = newLastID
-			nexadapter.LogDebug("backfill progress: %d events emitted", totalEmitted)
-		}
+	streams := []struct {
+		name  string
+		query func(*sql.DB, time.Time, int64, int, string) ([]nexadapter.AdapterInboundRecord, int64, error)
+	}{
+		{"message", queryMessagesSince},
+		{"reaction", queryReactionsSince},
+		{"membership", queryMembershipEventsSince},
 	}
-
-	// Reactions
-	{
+	for _, stream := range streams {
 		var lastID int64
 		for {
 			select {
@@ -759,42 +701,9 @@ func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit
 			default:
 			}
 
-			events, newLastID, err := queryReactionsSince(warehouseDB, since, lastID, batchSize, meIdentifier)
+			events, newLastID, err := stream.query(warehouseDB, since, lastID, batchSize, meIdentifier)
 			if err != nil {
-				return fmt.Errorf("backfill reaction query failed: %w", err)
-			}
-			if len(events) == 0 {
-				break
-			}
-			for _, event := range events {
-				emit(bindConnection(event, connectionID))
-			}
-			totalEmitted += len(events)
-			lastID = newLastID
-			nexadapter.LogDebug("backfill progress: %d events emitted", totalEmitted)
-		}
-	}
-
-	// Membership events
-	{
-		var lastID int64
-		for {
-			select {
-			case <-ctx.Done():
-				nexadapter.LogInfo("backfill cancelled after %d events", totalEmitted)
-				return nil
-			default:
-			}
-
-			events, newLastID, err := queryMembershipEventsSince(
-				warehouseDB,
-				since,
-				lastID,
-				batchSize,
-				meIdentifier,
-			)
-			if err != nil {
-				return fmt.Errorf("backfill membership query failed: %w", err)
+				return fmt.Errorf("backfill %s query failed: %w", stream.name, err)
 			}
 			if len(events) == 0 {
 				break
@@ -1150,6 +1059,41 @@ func scanWarehouseRow(rows *sql.Rows, row *warehouseRow) error {
 // Resolved once, used for all is_from_me messages.
 var cachedFullName string
 
+func warehouseSender(fromMe bool, meIdentifier string, identifier, name sql.NullString) (string, string) {
+	if fromMe {
+		if meIdentifier == "" {
+			meIdentifier = preferredSelfIdentifier(getSelfIdentity())
+		}
+		return meIdentifier, getFullName()
+	}
+	var senderID, senderName string
+	if identifier.Valid {
+		senderID = identifier.String
+	}
+	if name.Valid {
+		senderName = name.String
+	}
+	return senderID, senderName
+}
+
+func warehousePeer(group bool, identifier string, chatID int64) (string, string) {
+	peerKind := "direct"
+	if group {
+		peerKind = "group"
+	}
+	peerID := strings.TrimSpace(identifier)
+	if peerID == "" {
+		peerID = fmt.Sprintf("chat_id:%d", chatID)
+	}
+	return peerID, peerKind
+}
+
+func warehouseTimestamp(timestamp sql.NullString) int64 {
+	if timestamp.Valid {
+		return parseTimestampMs(timestamp.String)
+	}
+	return 0
+}
 func convertWarehouseMessage(
 	row warehouseRow,
 	attachments []nexadapter.Attachment,
@@ -1160,11 +1104,7 @@ func convertWarehouseMessage(
 		peerKind = "group"
 	}
 
-	// Parse timestamp.
-	var timestampMs int64
-	if row.Timestamp.Valid {
-		timestampMs = parseTimestampMs(row.Timestamp.String)
-	}
+	timestampMs := warehouseTimestamp(row.Timestamp)
 
 	content := ""
 	if row.Content.Valid {
@@ -1175,21 +1115,7 @@ func convertWarehouseMessage(
 	// In chat.db, is_from_me messages have handle_id pointing to the recipient
 	// (in DMs) or NULL (in groups). The warehouse inherits this, so sender_id
 	// is wrong for outgoing messages. We correct it here.
-	var senderID, senderName string
-	if row.IsFromMe {
-		senderID = meIdentifier
-		if senderID == "" {
-			senderID = preferredSelfIdentifier(getSelfIdentity())
-		}
-		senderName = getFullName()
-	} else {
-		if row.SenderIdentifier.Valid {
-			senderID = row.SenderIdentifier.String
-		}
-		if row.SenderName.Valid {
-			senderName = row.SenderName.String
-		}
-	}
+	senderID, senderName := warehouseSender(row.IsFromMe, meIdentifier, row.SenderIdentifier, row.SenderName)
 
 	serviceName := ""
 	if row.ServiceName.Valid {
@@ -1408,38 +1334,11 @@ func collectWarehouseReactions(rows *sql.Rows, lastID int64, meIdentifier string
 }
 
 func convertWarehouseReaction(row warehouseReactionRow, meIdentifier string) nexadapter.AdapterInboundRecord {
-	peerKind := "direct"
-	if row.IsGroup {
-		peerKind = "group"
-	}
-
-	// Parse timestamp.
-	var timestampMs int64
-	if row.Timestamp.Valid {
-		timestampMs = parseTimestampMs(row.Timestamp.String)
-	}
-
-	peerID := strings.TrimSpace(row.ChatIdentifier)
-	if peerID == "" {
-		peerID = fmt.Sprintf("chat_id:%d", row.ChatID)
-	}
+	peerID, peerKind := warehousePeer(row.IsGroup, row.ChatIdentifier, row.ChatID)
+	timestampMs := warehouseTimestamp(row.Timestamp)
 
 	// Determine sender.
-	var senderID, senderName string
-	if row.IsFromMe {
-		senderID = meIdentifier
-		if senderID == "" {
-			senderID = preferredSelfIdentifier(getSelfIdentity())
-		}
-		senderName = getFullName()
-	} else {
-		if row.SenderIdentifier.Valid {
-			senderID = row.SenderIdentifier.String
-		}
-		if row.SenderName.Valid {
-			senderName = row.SenderName.String
-		}
-	}
+	senderID, senderName := warehouseSender(row.IsFromMe, meIdentifier, row.SenderIdentifier, row.SenderName)
 	if strings.TrimSpace(senderID) == "" {
 		senderID = "unknown"
 	}
@@ -1575,40 +1474,13 @@ func collectWarehouseMemberships(rows *sql.Rows, lastID int64, meIdentifier stri
 }
 
 func convertWarehouseMembership(row warehouseMembershipRow, meIdentifier string) nexadapter.AdapterInboundRecord {
-	peerKind := "direct"
-	if row.IsGroup {
-		peerKind = "group"
-	}
-
-	// Parse timestamp.
-	var timestampMs int64
-	if row.Timestamp.Valid {
-		timestampMs = parseTimestampMs(row.Timestamp.String)
-	}
-
-	peerID := strings.TrimSpace(row.ChatIdentifier)
-	if peerID == "" {
-		peerID = fmt.Sprintf("chat_id:%d", row.ChatID)
-	}
+	peerID, peerKind := warehousePeer(row.IsGroup, row.ChatIdentifier, row.ChatID)
+	timestampMs := warehouseTimestamp(row.Timestamp)
 
 	action := mapGroupActionType(row.ActionType.Int64)
 
 	// Determine sender.
-	var senderID, senderName string
-	if row.IsFromMe {
-		senderID = meIdentifier
-		if senderID == "" {
-			senderID = preferredSelfIdentifier(getSelfIdentity())
-		}
-		senderName = getFullName()
-	} else {
-		if row.ActorIdentifier.Valid {
-			senderID = row.ActorIdentifier.String
-		}
-		if row.ActorName.Valid {
-			senderName = row.ActorName.String
-		}
-	}
+	senderID, senderName := warehouseSender(row.IsFromMe, meIdentifier, row.ActorIdentifier, row.ActorName)
 	if strings.TrimSpace(senderID) == "" {
 		senderID = "unknown"
 	}

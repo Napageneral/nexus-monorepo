@@ -400,44 +400,29 @@ export function createMcpServer(): McpServer {
     },
   );
 
-  // -- nexus.servers.archive ------------------------------------------------
+  function serverStateChange(action: "archiveServer" | "restoreServer"): McpToolHandler {
+    return async (params, ctx) => {
+      const serverId = typeof params.serverId === "string" ? params.serverId : "";
+      if (!serverId) return errorResult("serverId is required");
+
+      const result = await ctx.helpers[action]({ session: ctx.session, serverId });
+      if (!result.ok) {
+        return errorResult(result.error);
+      }
+      return textResult({ ok: true, status: result.status });
+    };
+  }
+
   register("nexus.servers.archive",
     "Archive a server. This is the default non-destructive offboarding action.",
     serverIdInput("The server ID to archive"),
-    async (params, ctx) => {
-      const serverId = typeof params.serverId === "string" ? params.serverId : "";
-      if (!serverId) return errorResult("serverId is required");
-
-      const result = await ctx.helpers.archiveServer({
-        session: ctx.session,
-        serverId,
-      });
-
-      if (!result.ok) {
-        return errorResult(result.error);
-      }
-
-      return textResult({ ok: true, status: result.status });
-    },
+    serverStateChange("archiveServer"),
   );
 
-  // -- nexus.servers.restore ------------------------------------------------
   register("nexus.servers.restore",
     "Restore an archived, suspended, or failed server back to running.",
     serverIdInput("The server ID to restore"),
-    async (params, ctx) => {
-      const serverId = typeof params.serverId === "string" ? params.serverId : "";
-      if (!serverId) return errorResult("serverId is required");
-
-      const result = await ctx.helpers.restoreServer({
-        session: ctx.session,
-        serverId,
-      });
-      if (!result.ok) {
-        return errorResult(result.error);
-      }
-      return textResult({ ok: true, status: result.status });
-    },
+    serverStateChange("restoreServer"),
   );
 
   // -- nexus.servers.destroy ------------------------------------------------

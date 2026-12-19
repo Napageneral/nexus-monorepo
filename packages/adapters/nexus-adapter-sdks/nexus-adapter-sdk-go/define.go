@@ -86,6 +86,20 @@ func DefineAdapter[T any](config DefineAdapterConfig[T]) Adapter {
 		declaredMethods[name] = buildMethodDescriptor(config, name, declaration)
 	}
 
+	setup := func(
+		handler func(AdapterContext[T], AdapterSetupRequest) (*AdapterSetupResult, error),
+	) func(context.Context, AdapterSetupRequest) (*AdapterSetupResult, error) {
+		return func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
+			if handler == nil {
+				return nil, nil
+			}
+			adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
+			if err != nil {
+				return nil, err
+			}
+			return handler(adapterCtx, req)
+		}
+	}
 	return Adapter{
 		DeclaredMethods: declaredMethods,
 		Operations: AdapterOperations{
@@ -159,48 +173,12 @@ func DefineAdapter[T any](config DefineAdapterConfig[T]) Adapter {
 				}
 				return nil
 			},
-			AdapterSetupStart: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Start == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
-				if err != nil {
-					return nil, err
-				}
-				return config.Setup.Start(adapterCtx, req)
-			},
-			AdapterSetupSubmit: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Submit == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
-				if err != nil {
-					return nil, err
-				}
-				return config.Setup.Submit(adapterCtx, req)
-			},
-			AdapterSetupStatus: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Status == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
-				if err != nil {
-					return nil, err
-				}
-				return config.Setup.Status(adapterCtx, req)
-			},
-			AdapterSetupCancel: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Cancel == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
-				if err != nil {
-					return nil, err
-				}
-				return config.Setup.Cancel(adapterCtx, req)
-			},
-			ServeStart: config.ServeStart,
-			Methods:    buildMethodHandlers(config, methods),
+			AdapterSetupStart:  setup(config.Setup.Start),
+			AdapterSetupSubmit: setup(config.Setup.Submit),
+			AdapterSetupStatus: setup(config.Setup.Status),
+			AdapterSetupCancel: setup(config.Setup.Cancel),
+			ServeStart:         config.ServeStart,
+			Methods:            buildMethodHandlers(config, methods),
 		},
 	}
 }

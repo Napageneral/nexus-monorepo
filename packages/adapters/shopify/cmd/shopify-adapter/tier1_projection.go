@@ -484,76 +484,136 @@ const tier1CustomersDocument = `query Tier1Customers($first: Int!, $after: Strin
     }` + projectionPageEnd
 
 func fetchCustomersSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLCustomer, shopifySourceRequest, time.Time, error) {
-	document := tier1CustomersDocument
-	query := shopifyUpdatedSinceFilter(since)
-	localFilterSince := time.Time{}
-	if mode == shopifySyncModeMonitor {
-		// Shopify customer updated_at search did not reliably surface tag churn during live monitor proof.
-		// Snapshot the current customer window and apply the updatedAt cursor locally instead.
-		query = ""
-		localFilterSince = since.UTC()
-	}
-	sourceRequest := shopifySourceRequest{
-		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
-		Path:       shopifyGraphQLProjectionPath,
-		Request: map[string]any{
-			"operation":           "Tier1Customers",
-			"document":            document,
-			"query":               emptyToNil(query),
-			"sortKey":             "UPDATED_AT",
-			"reverse":             false,
-			"page_size":           shopifyGraphQLPageSize,
-			"api_version":         state.APIVersion,
-			"cursor_since":        since.UTC().Format(time.RFC3339),
-			"local_snapshot_scan": mode == shopifySyncModeMonitor,
-		},
-	}
-
-	customers := make([]shopifyGraphQLCustomer, 0, shopifyGraphQLPageSize)
-	latestUpdatedAt := time.Time{}
+	scan := snapshotRequest(state, since, mode, "Tier1Customers", tier1CustomersDocument, "UPDATED_AT")
+	rows := projectionRows[shopifyGraphQLCustomer]{localSince: scan.localSince}
+	rows.items = make([]shopifyGraphQLCustomer, 0, shopifyGraphQLPageSize)
 	after := ""
-
 	for {
-		page, err := fetchCustomerPage(ctx, state, query, after)
+		page, err := fetchCustomerPage(ctx, state, scan.query, after)
 		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
+			return nil, scan.request, time.Time{}, err
 		}
 		for _, customer := range page.Customers {
-			includeCustomer := localFilterSince.IsZero()
-			if parsed := parseShopifyUpdatedAt(customer.UpdatedAt); !parsed.IsZero() {
-				if parsed.After(latestUpdatedAt) {
-					latestUpdatedAt = parsed
-				}
-				if !localFilterSince.IsZero() && parsed.After(localFilterSince) {
-					includeCustomer = true
-				}
-			}
-			if includeCustomer {
-				customers = append(customers, customer)
-			}
+			rows.add(customer, customer.ID, customer.UpdatedAt)
 		}
 		if page.Complete {
-			break
+			return rows.items, scan.request, rows.latest, nil
 		}
 		after = page.NextCursor
 	}
-
-	return customers, sourceRequest, latestUpdatedAt, nil
 }
 
-func fetchCustomerPage(ctx context.Context, state *shopifyState, query string, after string) (shopifyCustomerPage, error) {
+type projectionRows[T any] struct {
+	items      []T
+	localSince time.Time
+	latest     time.Time
+}
+
+func (rows *projectionRows[T]) observe(value string) bool {
+	updated := parseShopifyUpdatedAt(value)
+	if !updated.IsZero() && updated.After(rows.latest) {
+		rows.latest = updated
+	}
+	return rows.localSince.IsZero() || (!updated.IsZero() && updated.After(rows.localSince))
+}
+
+func (rows *projectionRows[T]) add(item T, id, updatedAt string) {
+	if strings.TrimSpace(id) != "" && rows.observe(updatedAt) {
+		rows.items = append(rows.items, item)
+	}
+}
+
+type projectionScan struct {
+	operation  string
+	document   string
+	query      string
+	sortKey    string
+	localSince time.Time
+	request    shopifySourceRequest
+}
+
+func projectionRequest(state *shopifyState, operation, document, query, sortKey string) projectionScan {
+	request := shopifySourceRequest{
+		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
+		Path:       shopifyGraphQLProjectionPath,
+		Request: map[string]any{
+			"operation":   operation,
+			"document":    document,
+			"query":       query,
+			"reverse":     false,
+			"page_size":   shopifyGraphQLPageSize,
+			"api_version": state.APIVersion,
+		},
+	}
+	if sortKey != "" {
+		request.Request["sortKey"] = sortKey
+	}
+	return projectionScan{
+		operation: operation,
+		document:  document,
+		query:     query,
+		sortKey:   sortKey,
+		request:   request,
+	}
+}
+
+// Monitor searches can miss tag, title and inventory level changes.
+// Scan the snapshot and compare timestamps locally for those families.
+func snapshotRequest(state *shopifyState, since time.Time, mode shopifySyncMode, operation, document, sortKey string) projectionScan {
+	query := shopifyUpdatedSinceFilter(since)
+	var localSince time.Time
+	if mode == shopifySyncModeMonitor {
+		query = ""
+		localSince = since.UTC()
+	}
+	scan := projectionRequest(state, operation, document, query, sortKey)
+	scan.localSince = localSince
+	request := scan.request
+	request.Request["query"] = emptyToNil(query)
+	request.Request["cursor_since"] = since.UTC().Format(time.RFC3339)
+	request.Request["local_snapshot_scan"] = mode == shopifySyncModeMonitor
+	return scan
+}
+
+func projectionVariables(query, after, sortKey string) map[string]any {
 	variables := map[string]any{
 		"first":   shopifyGraphQLPageSize,
 		"after":   emptyToNil(after),
 		"query":   query,
 		"reverse": false,
-		"sortKey": "UPDATED_AT",
 	}
-	response, err := executeShopifyGraphQL(ctx, state, tier1CustomersDocument, variables, "Tier1Customers")
-	if err != nil {
-		return shopifyCustomerPage{}, err
+	if sortKey != "" {
+		variables["sortKey"] = sortKey
 	}
-	connection, err := decodeGraphQLField[shopifyCustomerConnection](response, "customers")
+	return variables
+}
+
+func scanProjection[Page, T any](
+	ctx context.Context, state *shopifyState, scan projectionScan, field string,
+	collect func(*Page, *projectionRows[T]) shopifyGraphQLPageInfo,
+) ([]T, shopifySourceRequest, time.Time, error) {
+	rows := projectionRows[T]{items: make([]T, 0, shopifyGraphQLPageSize), localSince: scan.localSince}
+	after := ""
+	for {
+		variables := projectionVariables(scan.query, after, scan.sortKey)
+		if field == "products" {
+			variables["savedSearchId"] = nil
+		}
+		page, err := projectionPage[Page](ctx, state, scan.document, variables, scan.operation, field)
+		if err != nil {
+			return nil, scan.request, time.Time{}, err
+		}
+		info := collect(page, &rows)
+		if !info.HasNextPage || strings.TrimSpace(info.EndCursor) == "" {
+			return rows.items, scan.request, rows.latest, nil
+		}
+		after = info.EndCursor
+	}
+}
+
+func fetchCustomerPage(ctx context.Context, state *shopifyState, query string, after string) (shopifyCustomerPage, error) {
+	variables := projectionVariables(query, after, "UPDATED_AT")
+	connection, err := projectionPage[shopifyCustomerConnection](ctx, state, tier1CustomersDocument, variables, "Tier1Customers", "customers")
 	if err != nil {
 		return shopifyCustomerPage{}, err
 	}
@@ -601,72 +661,14 @@ func fetchProductsSince(ctx context.Context, state *shopifyState, since time.Tim
         productType
       }
     }` + projectionPageEnd
-	query := shopifyUpdatedSinceFilter(since)
-	localFilterSince := time.Time{}
-	if mode == shopifySyncModeMonitor {
-		// Shopify product updated_at search did not reliably surface tag churn during live monitor proof.
-		// Snapshot the current product window and apply updatedAt locally instead.
-		query = ""
-		localFilterSince = since.UTC()
-	}
-	sourceRequest := shopifySourceRequest{
-		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
-		Path:       shopifyGraphQLProjectionPath,
-		Request: map[string]any{
-			"operation":           "Tier1Products",
-			"document":            document,
-			"query":               emptyToNil(query),
-			"sortKey":             "UPDATED_AT",
-			"reverse":             false,
-			"page_size":           shopifyGraphQLPageSize,
-			"api_version":         state.APIVersion,
-			"cursor_since":        since.UTC().Format(time.RFC3339),
-			"local_snapshot_scan": mode == shopifySyncModeMonitor,
-		},
-	}
-
-	products := make([]shopifyGraphQLProduct, 0, shopifyGraphQLPageSize)
-	latestUpdatedAt := time.Time{}
-	after := ""
-
-	for {
-		variables := map[string]any{
-			"first":         shopifyGraphQLPageSize,
-			"after":         emptyToNil(after),
-			"query":         query,
-			"reverse":       false,
-			"sortKey":       "UPDATED_AT",
-			"savedSearchId": nil,
-		}
-		connection, err := projectionPage[shopifyProductConnection](ctx, state, document, variables, "Tier1Products", "products")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		for _, edge := range connection.Edges {
-			product := edge.Node
-			if strings.TrimSpace(product.ID) == "" {
-				continue
+	scan := snapshotRequest(state, since, mode, "Tier1Products", document, "UPDATED_AT")
+	return scanProjection(ctx, state, scan, "products",
+		func(page *shopifyProductConnection, rows *projectionRows[shopifyGraphQLProduct]) shopifyGraphQLPageInfo {
+			for _, edge := range page.Edges {
+				rows.add(edge.Node, edge.Node.ID, edge.Node.UpdatedAt)
 			}
-			includeProduct := localFilterSince.IsZero()
-			if parsed := parseShopifyUpdatedAt(product.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-				latestUpdatedAt = parsed
-			}
-			if !localFilterSince.IsZero() {
-				if parsed := parseShopifyUpdatedAt(product.UpdatedAt); !parsed.IsZero() && parsed.After(localFilterSince) {
-					includeProduct = true
-				}
-			}
-			if includeProduct {
-				products = append(products, product)
-			}
-		}
-		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
-			break
-		}
-		after = connection.PageInfo.EndCursor
-	}
-
-	return products, sourceRequest, latestUpdatedAt, nil
+			return page.PageInfo
+		})
 }
 
 func fetchCollectionsSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLCollection, shopifySourceRequest, time.Time, error) {
@@ -693,71 +695,14 @@ func fetchCollectionsSince(ctx context.Context, state *shopifyState, since time.
         }
       }
     }` + projectionPageEnd
-	query := shopifyUpdatedSinceFilter(since)
-	localFilterSince := time.Time{}
-	if mode == shopifySyncModeMonitor {
-		// Shopify collection updated_at search did not reliably surface title changes during live monitor proof.
-		// Snapshot the current collections window and apply the updatedAt cursor locally instead.
-		query = ""
-		localFilterSince = since.UTC()
-	}
-	sourceRequest := shopifySourceRequest{
-		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
-		Path:       shopifyGraphQLProjectionPath,
-		Request: map[string]any{
-			"operation":           "Tier1Collections",
-			"document":            document,
-			"query":               emptyToNil(query),
-			"sortKey":             "UPDATED_AT",
-			"reverse":             false,
-			"page_size":           shopifyGraphQLPageSize,
-			"api_version":         state.APIVersion,
-			"cursor_since":        since.UTC().Format(time.RFC3339),
-			"local_snapshot_scan": mode == shopifySyncModeMonitor,
-		},
-	}
-
-	collections := make([]shopifyGraphQLCollection, 0, shopifyGraphQLPageSize)
-	latestUpdatedAt := time.Time{}
-	after := ""
-
-	for {
-		variables := map[string]any{
-			"first":   shopifyGraphQLPageSize,
-			"after":   emptyToNil(after),
-			"query":   query,
-			"reverse": false,
-			"sortKey": "UPDATED_AT",
-		}
-		connection, err := projectionPage[shopifyCollectionConnection](ctx, state, document, variables, "Tier1Collections", "collections")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		for _, edge := range connection.Edges {
-			collection := edge.Node
-			if strings.TrimSpace(collection.ID) == "" {
-				continue
+	scan := snapshotRequest(state, since, mode, "Tier1Collections", document, "UPDATED_AT")
+	return scanProjection(ctx, state, scan, "collections",
+		func(page *shopifyCollectionConnection, rows *projectionRows[shopifyGraphQLCollection]) shopifyGraphQLPageInfo {
+			for _, edge := range page.Edges {
+				rows.add(edge.Node, edge.Node.ID, edge.Node.UpdatedAt)
 			}
-			includeCollection := localFilterSince.IsZero()
-			if parsed := parseShopifyUpdatedAt(collection.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-				latestUpdatedAt = parsed
-			}
-			if !localFilterSince.IsZero() {
-				if parsed := parseShopifyUpdatedAt(collection.UpdatedAt); !parsed.IsZero() && parsed.After(localFilterSince) {
-					includeCollection = true
-				}
-			}
-			if includeCollection {
-				collections = append(collections, collection)
-			}
-		}
-		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
-			break
-		}
-		after = connection.PageInfo.EndCursor
-	}
-
-	return collections, sourceRequest, latestUpdatedAt, nil
+			return page.PageInfo
+		})
 }
 
 func fetchInventoryItemsSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLInventoryItem, shopifySourceRequest, time.Time, error) {
@@ -788,80 +733,26 @@ func fetchInventoryItemsSince(ctx context.Context, state *shopifyState, since ti
         }
       }
     }` + projectionPageEnd
-	query := shopifyUpdatedSinceFilter(since)
-	localFilterSince := time.Time{}
-	if mode == shopifySyncModeMonitor {
-		// Shopify does not surface inventory level freshness through inventoryItems.updated_at
-		// reliably enough for monitor use. Scan the current inventory snapshot and apply
-		// the cursor locally against both item.updatedAt and inventoryLevel.updatedAt.
-		query = ""
-		localFilterSince = since.UTC()
-	}
-	sourceRequest := shopifySourceRequest{
-		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
-		Path:       shopifyGraphQLProjectionPath,
-		Request: map[string]any{
-			"operation":           "Tier1Inventory",
-			"document":            document,
-			"query":               emptyToNil(query),
-			"reverse":             false,
-			"page_size":           shopifyGraphQLPageSize,
-			"api_version":         state.APIVersion,
-			"cursor_since":        since.UTC().Format(time.RFC3339),
-			"local_snapshot_scan": mode == shopifySyncModeMonitor,
-		},
-	}
-
-	items := make([]shopifyGraphQLInventoryItem, 0, shopifyGraphQLPageSize)
-	latestUpdatedAt := time.Time{}
-	after := ""
-
-	for {
-		variables := map[string]any{
-			"first":   shopifyGraphQLPageSize,
-			"after":   emptyToNil(after),
-			"query":   query,
-			"reverse": false,
-		}
-		connection, err := projectionPage[shopifyInventoryItemConnection](ctx, state, document, variables, "Tier1Inventory", "inventoryItems")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		for _, edge := range connection.Edges {
-			item := edge.Node
-			if strings.TrimSpace(item.ID) == "" {
-				continue
-			}
-			includeItem := localFilterSince.IsZero()
-			if parsed := parseShopifyUpdatedAt(item.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-				latestUpdatedAt = parsed
-			}
-			if !localFilterSince.IsZero() {
-				if parsed := parseShopifyUpdatedAt(item.UpdatedAt); !parsed.IsZero() && parsed.After(localFilterSince) {
-					includeItem = true
+	scan := snapshotRequest(state, since, mode, "Tier1Inventory", document, "")
+	return scanProjection(ctx, state, scan, "inventoryItems",
+		func(page *shopifyInventoryItemConnection, rows *projectionRows[shopifyGraphQLInventoryItem]) shopifyGraphQLPageInfo {
+			for _, edge := range page.Edges {
+				item := edge.Node
+				if strings.TrimSpace(item.ID) == "" {
+					continue
 				}
-			}
-			for _, levelEdge := range item.InventoryLevels.Edges {
-				if parsed := parseShopifyUpdatedAt(levelEdge.Node.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-					latestUpdatedAt = parsed
-				}
-				if !localFilterSince.IsZero() {
-					if parsed := parseShopifyUpdatedAt(levelEdge.Node.UpdatedAt); !parsed.IsZero() && parsed.After(localFilterSince) {
-						includeItem = true
+				include := rows.observe(item.UpdatedAt)
+				for _, level := range item.InventoryLevels.Edges {
+					if rows.observe(level.Node.UpdatedAt) {
+						include = true
 					}
 				}
+				if include {
+					rows.items = append(rows.items, item)
+				}
 			}
-			if includeItem {
-				items = append(items, item)
-			}
-		}
-		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
-			break
-		}
-		after = connection.PageInfo.EndCursor
-	}
-
-	return items, sourceRequest, latestUpdatedAt, nil
+			return page.PageInfo
+		})
 }
 
 func fetchFulfillmentOrdersSince(ctx context.Context, state *shopifyState, since time.Time) ([]shopifyGraphQLFulfillmentOrder, shopifySourceRequest, time.Time, error) {
@@ -879,54 +770,14 @@ func fetchFulfillmentOrdersSince(ctx context.Context, state *shopifyState, since
         orderId
       }
     }` + projectionPageEnd
-	query := shopifyUpdatedSinceFilter(since)
-	sourceRequest := shopifySourceRequest{
-		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
-		Path:       shopifyGraphQLProjectionPath,
-		Request: map[string]any{
-			"operation":   "Tier1Fulfillments",
-			"document":    document,
-			"query":       query,
-			"sortKey":     "UPDATED_AT",
-			"reverse":     false,
-			"page_size":   shopifyGraphQLPageSize,
-			"api_version": state.APIVersion,
-		},
-	}
-
-	fulfillmentOrders := make([]shopifyGraphQLFulfillmentOrder, 0, shopifyGraphQLPageSize)
-	latestUpdatedAt := time.Time{}
-	after := ""
-
-	for {
-		variables := map[string]any{
-			"first":   shopifyGraphQLPageSize,
-			"after":   emptyToNil(after),
-			"query":   query,
-			"reverse": false,
-			"sortKey": "UPDATED_AT",
-		}
-		connection, err := projectionPage[shopifyFulfillmentOrderConnection](ctx, state, document, variables, "Tier1Fulfillments", "fulfillmentOrders")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		for _, edge := range connection.Edges {
-			fulfillment := edge.Node
-			if strings.TrimSpace(fulfillment.ID) == "" {
-				continue
+	scan := projectionRequest(state, "Tier1Fulfillments", document, shopifyUpdatedSinceFilter(since), "UPDATED_AT")
+	return scanProjection(ctx, state, scan, "fulfillmentOrders",
+		func(page *shopifyFulfillmentOrderConnection, rows *projectionRows[shopifyGraphQLFulfillmentOrder]) shopifyGraphQLPageInfo {
+			for _, edge := range page.Edges {
+				rows.add(edge.Node, edge.Node.ID, edge.Node.UpdatedAt)
 			}
-			fulfillmentOrders = append(fulfillmentOrders, fulfillment)
-			if parsed := parseShopifyUpdatedAt(fulfillment.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-				latestUpdatedAt = parsed
-			}
-		}
-		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
-			break
-		}
-		after = connection.PageInfo.EndCursor
-	}
-
-	return fulfillmentOrders, sourceRequest, latestUpdatedAt, nil
+			return page.PageInfo
+		})
 }
 
 func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Time) ([]shopifyGraphQLDiscountRecord, shopifySourceRequest, time.Time, error) {
@@ -985,41 +836,34 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
 		},
 	}
 
-	records := make([]shopifyGraphQLDiscountRecord, 0, 32)
-	latestUpdatedAt := time.Time{}
+	rows := projectionRows[shopifyGraphQLDiscountRecord]{items: make([]shopifyGraphQLDiscountRecord, 0, 32)}
+	addDiscount := func(id string, details shopifyGraphQLDiscountDetails, events shopifyDiscountEventConnection, raw json.RawMessage, payload map[string]any) {
+		if strings.TrimSpace(id) == "" {
+			return
+		}
+		updatedAt := discountUpdatedAt(details.UpdatedAt, events, details.StartsAt, details.EndsAt)
+		rows.add(shopifyGraphQLDiscountRecord{
+			NodeGID:            id,
+			DiscountType:       details.TypeName,
+			Title:              details.Title,
+			Status:             details.Status,
+			StartsAt:           details.StartsAt,
+			EndsAt:             details.EndsAt,
+			UpdatedAt:          updatedAt,
+			rawProviderJSON:    raw,
+			rawProviderPayload: payload,
+		}, id, updatedAt)
+	}
 	codeAfter := ""
 	for {
-		variables := map[string]any{
-			"first":   shopifyGraphQLPageSize,
-			"after":   emptyToNil(codeAfter),
-			"query":   query,
-			"reverse": false,
-			"sortKey": "UPDATED_AT",
-		}
+		variables := projectionVariables(query, codeAfter, "UPDATED_AT")
 		connection, err := projectionPage[shopifyCodeDiscountNodeConnection](ctx, state, codeDocument, variables, "Tier1CodeDiscounts", "codeDiscountNodes")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
 		for _, edge := range connection.Edges {
 			node := edge.Node
-			if strings.TrimSpace(node.ID) == "" {
-				continue
-			}
-			record := shopifyGraphQLDiscountRecord{
-				NodeGID:            node.ID,
-				DiscountType:       node.CodeDiscount.TypeName,
-				Title:              node.CodeDiscount.Title,
-				Status:             node.CodeDiscount.Status,
-				StartsAt:           node.CodeDiscount.StartsAt,
-				EndsAt:             node.CodeDiscount.EndsAt,
-				UpdatedAt:          discountUpdatedAt(node.CodeDiscount.UpdatedAt, node.Events, node.CodeDiscount.StartsAt, node.CodeDiscount.EndsAt),
-				rawProviderJSON:    node.rawProviderJSON,
-				rawProviderPayload: node.rawProviderPayload,
-			}
-			records = append(records, record)
-			if parsed := parseShopifyUpdatedAt(record.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-				latestUpdatedAt = parsed
-			}
+			addDiscount(node.ID, node.CodeDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
 		}
 		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
 			break
@@ -1029,36 +873,14 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
 
 	autoAfter := ""
 	for {
-		variables := map[string]any{
-			"first":   shopifyGraphQLPageSize,
-			"after":   emptyToNil(autoAfter),
-			"query":   query,
-			"reverse": false,
-		}
+		variables := projectionVariables(query, autoAfter, "")
 		connection, err := projectionPage[shopifyAutomaticDiscountNodeConnection](ctx, state, autoDocument, variables, "Tier1AutomaticDiscounts", "automaticDiscountNodes")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
 		for _, edge := range connection.Edges {
 			node := edge.Node
-			if strings.TrimSpace(node.ID) == "" {
-				continue
-			}
-			record := shopifyGraphQLDiscountRecord{
-				NodeGID:            node.ID,
-				DiscountType:       node.AutomaticDiscount.TypeName,
-				Title:              node.AutomaticDiscount.Title,
-				Status:             node.AutomaticDiscount.Status,
-				StartsAt:           node.AutomaticDiscount.StartsAt,
-				EndsAt:             node.AutomaticDiscount.EndsAt,
-				UpdatedAt:          discountUpdatedAt(node.AutomaticDiscount.UpdatedAt, node.Events, node.AutomaticDiscount.StartsAt, node.AutomaticDiscount.EndsAt),
-				rawProviderJSON:    node.rawProviderJSON,
-				rawProviderPayload: node.rawProviderPayload,
-			}
-			records = append(records, record)
-			if parsed := parseShopifyUpdatedAt(record.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-				latestUpdatedAt = parsed
-			}
+			addDiscount(node.ID, node.AutomaticDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
 		}
 		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
 			break
@@ -1066,7 +888,7 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
 		autoAfter = connection.PageInfo.EndCursor
 	}
 
-	return records, sourceRequest, latestUpdatedAt, nil
+	return rows.items, sourceRequest, rows.latest, nil
 }
 
 func fetchMarketingActivitiesSince(ctx context.Context, state *shopifyState, since time.Time) ([]shopifyGraphQLMarketingActivity, shopifySourceRequest, time.Time, error) {
@@ -1083,55 +905,15 @@ func fetchMarketingActivitiesSince(ctx context.Context, state *shopifyState, sin
         tactic
       }
     }` + projectionPageEnd
-	query := shopifyUpdatedSinceFilter(since)
-	sourceRequest := shopifySourceRequest{
-		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
-		Path:       shopifyGraphQLProjectionPath,
-		Request: map[string]any{
-			"operation": "Tier1Marketing",
-			"document":  document,
-			"query":     query,
-			// Shopify does not expose UPDATED_AT as a supported marketing sort key.
-			// The updated_at query filter remains the authoritative freshness gate.
-			"sortKey":     "ID",
-			"reverse":     false,
-			"page_size":   shopifyGraphQLPageSize,
-			"api_version": state.APIVersion,
-		},
-	}
-
-	activities := make([]shopifyGraphQLMarketingActivity, 0, shopifyGraphQLPageSize)
-	latestUpdatedAt := time.Time{}
-	after := ""
-	for {
-		variables := map[string]any{
-			"first":   shopifyGraphQLPageSize,
-			"after":   emptyToNil(after),
-			"query":   query,
-			"reverse": false,
-			"sortKey": "ID",
-		}
-		connection, err := projectionPage[shopifyMarketingActivityConnection](ctx, state, document, variables, "Tier1Marketing", "marketingActivities")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		for _, edge := range connection.Edges {
-			activity := edge.Node
-			if strings.TrimSpace(activity.ID) == "" {
-				continue
+	// Marketing supports ID sorting only. The query controls freshness.
+	scan := projectionRequest(state, "Tier1Marketing", document, shopifyUpdatedSinceFilter(since), "ID")
+	return scanProjection(ctx, state, scan, "marketingActivities",
+		func(page *shopifyMarketingActivityConnection, rows *projectionRows[shopifyGraphQLMarketingActivity]) shopifyGraphQLPageInfo {
+			for _, edge := range page.Edges {
+				rows.add(edge.Node, edge.Node.ID, edge.Node.UpdatedAt)
 			}
-			activities = append(activities, activity)
-			if parsed := parseShopifyUpdatedAt(activity.UpdatedAt); !parsed.IsZero() && parsed.After(latestUpdatedAt) {
-				latestUpdatedAt = parsed
-			}
-		}
-		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
-			break
-		}
-		after = connection.PageInfo.EndCursor
-	}
-
-	return activities, sourceRequest, latestUpdatedAt, nil
+			return page.PageInfo
+		})
 }
 
 func projectionRecord(

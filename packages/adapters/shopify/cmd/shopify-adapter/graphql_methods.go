@@ -210,6 +210,21 @@ func shopifyProjection() *nexadapter.AdapterProjection {
 	}
 }
 
+func sourceCaptureParams() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"family": map[string]any{
+				"type": "string",
+				"enum": shopifySourceFamilyValues,
+			},
+			"capture_id": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$"},
+		},
+		"required":             []string{"family", "capture_id"},
+		"additionalProperties": false,
+	}
+}
+
 func declaredShopifyMethods() map[string]nexadapter.DeclaredMethod[struct{}] {
 	methods := graphQLBackboneMethods()
 	for name, method := range graphQLQueryMethods() {
@@ -372,18 +387,7 @@ func declaredShopifyMethods() map[string]nexadapter.DeclaredMethod[struct{}] {
 	methods["shopify.source.commit"] = nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
 		Description: "Advance one Shopify source-family cursor only after every captured Nex record was durably ingested.",
 		Action:      "write",
-		Params: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"family": map[string]any{
-					"type": "string",
-					"enum": shopifySourceFamilyValues,
-				},
-				"capture_id": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$"},
-			},
-			"required":             []string{"family", "capture_id"},
-			"additionalProperties": false,
-		},
+		Params:      sourceCaptureParams(),
 		Response: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -456,18 +460,7 @@ func declaredShopifyMethods() map[string]nexadapter.DeclaredMethod[struct{}] {
 	methods["shopify.source.abort"] = nexadapter.Method(nexadapter.DeclaredMethod[struct{}]{
 		Description: "Release one exact Shopify source capture after a downstream Nex ingest failure without advancing its cursor.",
 		Action:      "write",
-		Params: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"family": map[string]any{
-					"type": "string",
-					"enum": shopifySourceFamilyValues,
-				},
-				"capture_id": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$"},
-			},
-			"required":             []string{"family", "capture_id"},
-			"additionalProperties": false,
-		},
+		Params:      sourceCaptureParams(),
 		Response: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

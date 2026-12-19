@@ -657,67 +657,24 @@ func fetchShopifyRecords(ctx context.Context, state *shopifyState, since time.Ti
 			}
 		}
 	}
-	for _, customer := range customers {
-		customerRecord := buildCustomerRecord(state, customer, customerSourceRequest)
-		if customerRecord.Operation != "" {
-			records = append(records, customerRecord)
-		}
-	}
-	for _, product := range products {
-		productRecord := buildProductRecord(state, product, productSourceRequest)
-		if productRecord.Operation != "" {
-			records = append(records, productRecord)
-		}
-	}
-	for _, collection := range collections {
-		collectionRecord := buildCollectionRecord(state, collection, collectionSourceRequest)
-		if collectionRecord.Operation != "" {
-			records = append(records, collectionRecord)
-		}
-	}
+	records = appendProjectionRecords(records, state, customers, customerSourceRequest, buildCustomerRecord)
+	records = appendProjectionRecords(records, state, products, productSourceRequest, buildProductRecord)
+	records = appendProjectionRecords(records, state, collections, collectionSourceRequest, buildCollectionRecord)
 	for _, item := range inventoryItems {
 		records = append(records, buildInventoryRecords(state, item, inventorySourceRequest)...)
 	}
-	for _, fulfillment := range fulfillmentOrders {
-		fulfillmentRecord := buildFulfillmentRecord(state, fulfillment, fulfillmentSourceRequest)
-		if fulfillmentRecord.Operation != "" {
-			records = append(records, fulfillmentRecord)
-		}
-	}
-	for _, discount := range discounts {
-		discountRecord := buildDiscountRecord(state, discount, discountSourceRequest)
-		if discountRecord.Operation != "" {
-			records = append(records, discountRecord)
-		}
-	}
-	for _, activity := range marketingActivities {
-		marketingRecord := buildMarketingRecord(state, activity, marketingSourceRequest)
-		if marketingRecord.Operation != "" {
-			records = append(records, marketingRecord)
-		}
-	}
+	records = appendProjectionRecords(records, state, fulfillmentOrders, fulfillmentSourceRequest, buildFulfillmentRecord)
+	records = appendProjectionRecords(records, state, discounts, discountSourceRequest, buildDiscountRecord)
+	records = appendProjectionRecords(records, state, marketingActivities, marketingSourceRequest, buildMarketingRecord)
 
 	newCursor := latestUpdatedAt
-	if customerLatestUpdatedAt.After(newCursor) {
-		newCursor = customerLatestUpdatedAt
-	}
-	if productLatestUpdatedAt.After(newCursor) {
-		newCursor = productLatestUpdatedAt
-	}
-	if collectionLatestUpdatedAt.After(newCursor) {
-		newCursor = collectionLatestUpdatedAt
-	}
-	if inventoryLatestUpdatedAt.After(newCursor) {
-		newCursor = inventoryLatestUpdatedAt
-	}
-	if fulfillmentLatestUpdatedAt.After(newCursor) {
-		newCursor = fulfillmentLatestUpdatedAt
-	}
-	if discountLatestUpdatedAt.After(newCursor) {
-		newCursor = discountLatestUpdatedAt
-	}
-	if marketingLatestUpdatedAt.After(newCursor) {
-		newCursor = marketingLatestUpdatedAt
+	for _, candidate := range []time.Time{
+		customerLatestUpdatedAt, productLatestUpdatedAt, collectionLatestUpdatedAt,
+		inventoryLatestUpdatedAt, fulfillmentLatestUpdatedAt, discountLatestUpdatedAt, marketingLatestUpdatedAt,
+	} {
+		if candidate.After(newCursor) {
+			newCursor = candidate
+		}
 	}
 	if newCursor.IsZero() {
 		newCursor = asOf
@@ -725,6 +682,18 @@ func fetchShopifyRecords(ctx context.Context, state *shopifyState, since time.Ti
 	return records, newCursor, nil
 }
 
+func appendProjectionRecords[T any](
+	records []nexadapter.AdapterInboundRecord, state *shopifyState, items []T, request shopifySourceRequest,
+	build func(*shopifyState, T, shopifySourceRequest) nexadapter.AdapterInboundRecord,
+) []nexadapter.AdapterInboundRecord {
+	for _, item := range items {
+		record := build(state, item, request)
+		if record.Operation != "" {
+			records = append(records, record)
+		}
+	}
+	return records
+}
 func newStagedChunkWriter(stageDir string) *stagedChunkWriter {
 	writer := &stagedChunkWriter{
 		stageDir:  stageDir,

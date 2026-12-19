@@ -120,14 +120,10 @@ func inSourceWindow(value string, since, through time.Time) bool {
 }
 
 func captureShopifyProductsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
-	response, err := executeShopifyGraphQL(ctx, state, shopifyProductsSourceDocument, map[string]any{
+	connection, err := projectionPage[shopifyProductConnection](ctx, state, shopifyProductsSourceDocument, map[string]any{
 		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": "", "reverse": false,
 		"sortKey": "UPDATED_AT", "savedSearchId": nil,
-	}, "SourceProducts")
-	if err != nil {
-		return nil, "", false, err
-	}
-	connection, err := decodeGraphQLField[shopifyProductConnection](response, "products")
+	}, "SourceProducts", "products")
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -142,13 +138,9 @@ func captureShopifyProductsPage(ctx context.Context, state *shopifyState, since,
 }
 
 func captureShopifyCollectionsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
-	response, err := executeShopifyGraphQL(ctx, state, shopifyCollectionsSourceDocument, map[string]any{
+	connection, err := projectionPage[shopifyCollectionConnection](ctx, state, shopifyCollectionsSourceDocument, map[string]any{
 		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": "", "reverse": false, "sortKey": "UPDATED_AT",
-	}, "SourceCollections")
-	if err != nil {
-		return nil, "", false, err
-	}
-	connection, err := decodeGraphQLField[shopifyCollectionConnection](response, "collections")
+	}, "SourceCollections", "collections")
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -164,13 +156,9 @@ func captureShopifyCollectionsPage(ctx context.Context, state *shopifyState, sin
 
 func captureShopifyFulfillmentsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
 	query := shopifyUpdatedWindowFilter(since, through)
-	response, err := executeShopifyGraphQL(ctx, state, shopifyFulfillmentsSourceDocument, map[string]any{
+	connection, err := projectionPage[shopifyFulfillmentOrderConnection](ctx, state, shopifyFulfillmentsSourceDocument, map[string]any{
 		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": query, "reverse": false, "sortKey": "UPDATED_AT",
-	}, "SourceFulfillments")
-	if err != nil {
-		return nil, "", false, err
-	}
-	connection, err := decodeGraphQLField[shopifyFulfillmentOrderConnection](response, "fulfillmentOrders")
+	}, "SourceFulfillments", "fulfillmentOrders")
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -217,13 +205,9 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 	}
 	query := shopifyUpdatedWindowFilter(since, through)
 	if cursor.Stream == "code" {
-		response, err := executeShopifyGraphQL(ctx, state, shopifyCodeDiscountsSourceDocument, map[string]any{
+		connection, err := projectionPage[shopifyCodeDiscountNodeConnection](ctx, state, shopifyCodeDiscountsSourceDocument, map[string]any{
 			"first": shopifyGraphQLPageSize, "after": emptyToNil(cursor.After), "query": query, "reverse": false, "sortKey": "UPDATED_AT",
-		}, "SourceCodeDiscounts")
-		if err != nil {
-			return nil, "", false, err
-		}
-		connection, err := decodeGraphQLField[shopifyCodeDiscountNodeConnection](response, "codeDiscountNodes")
+		}, "SourceCodeDiscounts", "codeDiscountNodes")
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -249,13 +233,9 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 		return records, formatDiscountSourceCursor("automatic", ""), false, nil
 	}
 
-	response, err := executeShopifyGraphQL(ctx, state, shopifyAutomaticDiscountsSourceDocument, map[string]any{
+	connection, err := projectionPage[shopifyAutomaticDiscountNodeConnection](ctx, state, shopifyAutomaticDiscountsSourceDocument, map[string]any{
 		"first": shopifyGraphQLPageSize, "after": emptyToNil(cursor.After), "query": query, "reverse": false,
-	}, "SourceAutomaticDiscounts")
-	if err != nil {
-		return nil, "", false, err
-	}
-	connection, err := decodeGraphQLField[shopifyAutomaticDiscountNodeConnection](response, "automaticDiscountNodes")
+	}, "SourceAutomaticDiscounts", "automaticDiscountNodes")
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -286,13 +266,9 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 
 func captureShopifyMarketingPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
 	query := shopifyUpdatedWindowFilter(since, through)
-	response, err := executeShopifyGraphQL(ctx, state, shopifyMarketingSourceDocument, map[string]any{
+	connection, err := projectionPage[shopifyMarketingActivityConnection](ctx, state, shopifyMarketingSourceDocument, map[string]any{
 		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": query, "reverse": false, "sortKey": "ID",
-	}, "SourceMarketing")
-	if err != nil {
-		return nil, "", false, err
-	}
-	connection, err := decodeGraphQLField[shopifyMarketingActivityConnection](response, "marketingActivities")
+	}, "SourceMarketing", "marketingActivities")
 	if err != nil {
 		return nil, "", false, err
 	}

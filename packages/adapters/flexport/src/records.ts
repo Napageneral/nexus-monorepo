@@ -5,8 +5,10 @@ import {
   type FlexportBundle,
   type FlexportNetwork,
   type FlexportRow,
+  asRecord,
   documentFileName,
   isFinalDocument,
+  textValue,
 } from "./client.ts";
 
 type UnknownRecord = Record<string, unknown>;
@@ -20,18 +22,6 @@ export const NETWORK_RECORD_ID = "network:me";
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
 export type Snapshot = { json: string; sha256: string };
-
-function asRecord(value: unknown): UnknownRecord {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return value as UnknownRecord;
-}
-
-function textValue(value: unknown): string | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
 
 function oneLine(value: string): string {
   return value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
