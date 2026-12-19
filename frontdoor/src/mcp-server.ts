@@ -356,21 +356,20 @@ export function createMcpServer(): McpServer {
     },
   );
 
+  function serverIdInput(description: string) {
+    return {
+      type: "object",
+      properties: { serverId: { type: "string", description } },
+      required: ["serverId"],
+    };
+  }
+
   // -- nexus.servers.get ----------------------------------------------------
   mcp.registerTool(
     {
       name: "nexus.servers.get",
       description: "Get detailed information about a specific server",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: {
-            type: "string",
-            description: "The server ID (e.g. srv-xxxx)",
-          },
-        },
-        required: ["serverId"],
-      },
+      inputSchema: serverIdInput("The server ID (e.g. srv-xxxx)"),
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -413,16 +412,7 @@ export function createMcpServer(): McpServer {
       name: "nexus.servers.archive",
       description:
         "Archive a server. This is the default non-destructive offboarding action.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: {
-            type: "string",
-            description: "The server ID to archive",
-          },
-        },
-        required: ["serverId"],
-      },
+      inputSchema: serverIdInput("The server ID to archive"),
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -446,16 +436,7 @@ export function createMcpServer(): McpServer {
     {
       name: "nexus.servers.restore",
       description: "Restore an archived, suspended, or failed server back to running.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: {
-            type: "string",
-            description: "The server ID to restore",
-          },
-        },
-        required: ["serverId"],
-      },
+      inputSchema: serverIdInput("The server ID to restore"),
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";
@@ -521,16 +502,7 @@ export function createMcpServer(): McpServer {
     {
       name: "nexus.servers.recovery_points.list",
       description: "List named recovery points for a server.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          serverId: {
-            type: "string",
-            description: "The server ID whose recovery points should be listed",
-          },
-        },
-        required: ["serverId"],
-      },
+      inputSchema: serverIdInput("The server ID whose recovery points should be listed"),
     },
     async (params, ctx) => {
       const serverId = typeof params.serverId === "string" ? params.serverId : "";

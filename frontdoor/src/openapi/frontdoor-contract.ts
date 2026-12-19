@@ -341,7 +341,21 @@ function frontdoorPathParameter(name: string) {
 }
 
 function frontdoorErrorResponse(description: string) {
-  return { description, content: { "application/json": { schema: errorResponseSchema } } };
+  return jsonResponse(description, errorResponseSchema);
+}
+
+function jsonResponse(description: string, schema: OpenApiSchema) {
+  return { description, content: { "application/json": { schema } } };
+}
+
+function stringBody(required: string[], optional: string[] = []) {
+  const properties = Object.fromEntries([...required, ...optional].map(name => [name, { type: "string" }]));
+  const schema = required.length ? { type: "object", required, properties } : { type: "object", properties };
+  return { required: required.length > 0, content: { "application/json": { schema } } };
+}
+
+function revokedResponse(description: string) {
+  return jsonResponse(description, { type: "object", required: ["ok"], properties: { ok: okBooleanSchema } });
 }
 
 export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
@@ -351,26 +365,9 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     operationId: "frontdoor.auth.login",
     summary: "Authenticate a frontdoor user session",
     tags: ["Auth"],
-    requestBody: {
-      required: true,
-      content: {
-        "application/json": {
-          schema: {
-            type: "object",
-            required: ["username", "password"],
-            properties: {
-              username: { type: "string" },
-              password: { type: "string" },
-            },
-          },
-        },
-      },
-    },
+    requestBody: stringBody(["username", "password"]),
     responses: {
-      "200": {
-        description: "Authenticated session details",
-        content: { "application/json": { schema: loginSuccessSchema } },
-      },
+      "200": jsonResponse("Authenticated session details", loginSuccessSchema),
       "401": frontdoorErrorResponse("Invalid credentials"),
       "429": frontdoorErrorResponse("Login rate limited"),
     },
@@ -383,10 +380,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     tags: ["Auth"],
     security: [{ cookieSession: [] }],
     responses: {
-      "200": {
-        description: "Authenticated user context",
-        content: { "application/json": { schema: authMeSchema } },
-      },
+      "200": jsonResponse("Authenticated user context", authMeSchema),
       "401": frontdoorErrorResponse("Not authenticated"),
     },
   },
@@ -397,10 +391,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     summary: "List installable apps from the frontdoor product catalog",
     tags: ["Apps"],
     responses: {
-      "200": {
-        description: "App catalog",
-        content: { "application/json": { schema: appsCatalogSchema } },
-      },
+      "200": jsonResponse("App catalog", appsCatalogSchema),
     },
   },
   {
@@ -410,10 +401,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     summary: "List published adapters from the frontdoor package registry",
     tags: ["Adapters"],
     responses: {
-      "200": {
-        description: "Published adapter catalog",
-        content: { "application/json": { schema: adaptersCatalogSchema } },
-      },
+      "200": jsonResponse("Published adapter catalog", adaptersCatalogSchema),
     },
   },
   {
@@ -423,25 +411,9 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     summary: "Mint a runtime access token for the active server context",
     tags: ["Runtime"],
     security: [{ cookieSession: [] }],
-    requestBody: {
-      required: false,
-      content: {
-        "application/json": {
-          schema: {
-            type: "object",
-            properties: {
-              client_id: { type: "string" },
-              server_id: { type: "string" },
-            },
-          },
-        },
-      },
-    },
+    requestBody: stringBody([], ["client_id", "server_id"]),
     responses: {
-      "200": {
-        description: "Runtime access token response",
-        content: { "application/json": { schema: runtimeTokenResponseSchema } },
-      },
+      "200": jsonResponse("Runtime access token response", runtimeTokenResponseSchema),
       "401": frontdoorErrorResponse("Not authenticated"),
       "400": frontdoorErrorResponse("Invalid server context"),
     },
@@ -452,27 +424,9 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     operationId: "frontdoor.runtime.token.refresh",
     summary: "Refresh a runtime access token using a refresh token",
     tags: ["Runtime"],
-    requestBody: {
-      required: true,
-      content: {
-        "application/json": {
-          schema: {
-            type: "object",
-            required: ["refresh_token"],
-            properties: {
-              refresh_token: { type: "string" },
-              client_id: { type: "string" },
-              server_id: { type: "string" },
-            },
-          },
-        },
-      },
-    },
+    requestBody: stringBody(["refresh_token"], ["client_id", "server_id"]),
     responses: {
-      "200": {
-        description: "Refreshed runtime token response",
-        content: { "application/json": { schema: runtimeTokenResponseSchema } },
-      },
+      "200": jsonResponse("Refreshed runtime token response", runtimeTokenResponseSchema),
       "400": frontdoorErrorResponse("Invalid request"),
       "401": frontdoorErrorResponse("Invalid refresh token"),
     },
@@ -483,49 +437,10 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     operationId: "frontdoor.runtime.token.revoke",
     summary: "Revoke a runtime refresh token",
     tags: ["Runtime"],
-    requestBody: {
-      required: true,
-      content: {
-        "application/json": {
-          schema: {
-            type: "object",
-            required: ["refresh_token"],
-            properties: {
-              refresh_token: { type: "string" },
-            },
-          },
-        },
-      },
-    },
+    requestBody: stringBody(["refresh_token"]),
     responses: {
-      "200": {
-        description: "Refresh token revoked",
-        content: {
-          "application/json": {
-            schema: {
-              type: "object",
-              required: ["ok"],
-              properties: {
-                ok: okBooleanSchema,
-              },
-            },
-          },
-        },
-      },
-      "404": {
-        description: "Refresh token not found",
-        content: {
-          "application/json": {
-            schema: {
-              type: "object",
-              required: ["ok"],
-              properties: {
-                ok: okBooleanSchema,
-              },
-            },
-          },
-        },
-      },
+      "200": revokedResponse("Refresh token revoked"),
+      "404": revokedResponse("Refresh token not found"),
     },
   },
   {
@@ -537,10 +452,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId")],
     responses: {
-      "200": {
-        description: "Server details",
-        content: { "application/json": { schema: serverResponseSchema } },
-      },
+      "200": jsonResponse("Server details", serverResponseSchema),
       "401": frontdoorErrorResponse("Not authenticated"),
       "400": frontdoorErrorResponse("Missing server id"),
     },
@@ -554,10 +466,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("appId")],
     responses: {
-      "200": {
-        description: "Install status",
-        content: { "application/json": { schema: installStatusSchema } },
-      },
+      "200": jsonResponse("Install status", installStatusSchema),
       "401": frontdoorErrorResponse("Not authenticated"),
       "400": frontdoorErrorResponse("Invalid request"),
     },
@@ -571,10 +480,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("appId")],
     responses: {
-      "200": {
-        description: "App install result",
-        content: { "application/json": { schema: installResponseSchema } },
-      },
+      "200": jsonResponse("App install result", installResponseSchema),
       "403": frontdoorErrorResponse("Install blocked by entitlement or access policy"),
       "401": frontdoorErrorResponse("Not authenticated"),
       "400": frontdoorErrorResponse("Invalid install request"),
@@ -589,25 +495,9 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     tags: ["Servers"],
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("appId")],
-    requestBody: {
-      required: true,
-      content: {
-        "application/json": {
-          schema: {
-            type: "object",
-            required: ["target_version"],
-            properties: {
-              target_version: { type: "string" },
-            },
-          },
-        },
-      },
-    },
+    requestBody: stringBody(["target_version"]),
     responses: {
-      "200": {
-        description: "App upgrade result",
-        content: { "application/json": { schema: upgradeResponseSchema } },
-      },
+      "200": jsonResponse("App upgrade result", upgradeResponseSchema),
       "400": frontdoorErrorResponse("Invalid upgrade request"),
       "401": frontdoorErrorResponse("Not authenticated"),
       "404": frontdoorErrorResponse("App not found"),
@@ -622,10 +512,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("appId")],
     responses: {
-      "200": {
-        description: "App uninstall result",
-        content: { "application/json": { schema: uninstallResponseSchema } },
-      },
+      "200": jsonResponse("App uninstall result", uninstallResponseSchema),
       "400": frontdoorErrorResponse("Invalid uninstall request"),
       "401": frontdoorErrorResponse("Not authenticated"),
     },
@@ -639,10 +526,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("adapterId")],
     responses: {
-      "200": {
-        description: "Adapter install status",
-        content: { "application/json": { schema: adapterInstallStatusSchema } },
-      },
+      "200": jsonResponse("Adapter install status", adapterInstallStatusSchema),
       "400": frontdoorErrorResponse("Invalid install status request"),
       "401": frontdoorErrorResponse("Not authenticated"),
     },
@@ -655,25 +539,9 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     tags: ["Servers"],
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("adapterId")],
-    requestBody: {
-      required: true,
-      content: {
-        "application/json": {
-          schema: {
-            type: "object",
-            required: ["version"],
-            properties: {
-              version: { type: "string" },
-            },
-          },
-        },
-      },
-    },
+    requestBody: stringBody(["version"]),
     responses: {
-      "200": {
-        description: "Adapter install result",
-        content: { "application/json": { schema: adapterInstallResponseSchema } },
-      },
+      "200": jsonResponse("Adapter install result", adapterInstallResponseSchema),
       "400": frontdoorErrorResponse("Invalid install request"),
       "401": frontdoorErrorResponse("Not authenticated"),
       "404": frontdoorErrorResponse("Adapter not found"),
@@ -687,25 +555,9 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     tags: ["Servers"],
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("adapterId")],
-    requestBody: {
-      required: true,
-      content: {
-        "application/json": {
-          schema: {
-            type: "object",
-            required: ["target_version"],
-            properties: {
-              target_version: { type: "string" },
-            },
-          },
-        },
-      },
-    },
+    requestBody: stringBody(["target_version"]),
     responses: {
-      "200": {
-        description: "Adapter upgrade result",
-        content: { "application/json": { schema: upgradeResponseSchema } },
-      },
+      "200": jsonResponse("Adapter upgrade result", upgradeResponseSchema),
       "400": frontdoorErrorResponse("Invalid upgrade request"),
       "401": frontdoorErrorResponse("Not authenticated"),
       "404": frontdoorErrorResponse("Adapter not found"),
@@ -720,10 +572,7 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     security: [{ cookieSession: [] }],
     parameters: [frontdoorPathParameter("serverId"), frontdoorPathParameter("adapterId")],
     responses: {
-      "200": {
-        description: "Adapter uninstall result",
-        content: { "application/json": { schema: uninstallResponseSchema } },
-      },
+      "200": jsonResponse("Adapter uninstall result", uninstallResponseSchema),
       "400": frontdoorErrorResponse("Invalid uninstall request"),
       "401": frontdoorErrorResponse("Not authenticated"),
     },

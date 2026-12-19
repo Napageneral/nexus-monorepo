@@ -5,6 +5,142 @@ import { DatabaseSync } from "node:sqlite";
 import { randomToken, tokenHash, verifyPasswordHash } from "./crypto.js";
 import type { FrontdoorConfig, Principal, TenantConfig } from "./types.js";
 
+const releaseVariantSelect = `SELECT
+        rv.variant_id,
+        rv.release_id,
+        pr.version,
+        rv.target_os,
+        rv.target_arch,
+        rv.package_format,
+        rv.tarball_path,
+        rv.sha256,
+        rv.size_bytes,
+        rv.created_at_ms
+      FROM frontdoor_release_variants rv
+      JOIN frontdoor_package_releases pr ON pr.release_id = rv.release_id
+      JOIN frontdoor_packages p ON p.package_id = pr.package_id`;
+
+const recoveryPointColumns = `recovery_point_id,
+          server_id,
+          tenant_id,
+          provider,
+          provider_artifact_id,
+          capture_type,
+          label,
+          notes,
+          created_at_ms`;
+
+const installSelect = `SELECT
+            server_id,
+            kind,
+            package_id,
+            desired_release_id,
+            desired_version,
+            active_release_id,
+            active_version,
+            status,
+            install_reason,
+            entry_path,
+            last_error,
+            installed_at_ms,
+            created_at_ms,
+            updated_at_ms
+          FROM frontdoor_server_package_installs`;
+
+const installColumns = `server_id,
+        kind,
+        package_id,
+        desired_release_id,
+        desired_version,
+        active_release_id,
+        active_version,
+        status,
+        install_reason,
+        entry_path,
+        last_error,
+        installed_at_ms,
+        created_at_ms,
+        updated_at_ms`;
+
+const accountColumns = `account_id,
+          display_name,
+          owner_user_id,
+          status,
+          created_at_ms,
+          updated_at_ms`;
+
+const requirementsSelect = `SELECT
+              server_id,
+              requiring_kind,
+              requiring_package_id,
+              required_kind,
+              required_package_id,
+              version_constraint,
+              created_at_ms
+            FROM frontdoor_server_package_requirements`;
+
+const packageColumns = `package_id,
+        kind,
+        display_name,
+        description,
+        product_id,
+        status,
+        created_at_ms,
+        updated_at_ms`;
+
+const releaseColumns = `release_id,
+        package_id,
+        version,
+        manifest_json,
+        channel,
+        status,
+        published_at_ms,
+        created_at_ms`;
+
+const profileSelect = `SELECT
+          managed_profile_id, app_id, adapter_id,
+          auth_method_id, flow_kind, service, display_name, status,
+          authorize_url, token_url, client_id, client_secret_ref,
+          scopes_json, authorize_params_json, token_params_json, config_json,
+          created_at_ms, updated_at_ms
+        FROM frontdoor_platform_managed_connection_profiles`;
+
+const appSubscriptionSelect = `SELECT
+          account_id, app_id, plan_id, status, provider,
+          customer_id, subscription_id,
+          period_start_ms, period_end_ms,
+          cancelled_at_ms, cancel_at_ms,
+          created_at_ms, updated_at_ms
+        FROM frontdoor_app_subscriptions`;
+
+const productPlanSelect = `SELECT
+          plan_id, product_id, display_name, description,
+          price_monthly, price_yearly,
+          stripe_price_id_monthly, stripe_price_id_yearly,
+          features_json, limits_json,
+          is_default, sort_order, status
+        FROM frontdoor_product_plans`;
+
+const serverSubscriptionSelect = `SELECT
+          server_id, account_id, tier, status, provider,
+          customer_id, subscription_id,
+          period_start_ms, period_end_ms,
+          created_at_ms, updated_at_ms
+        FROM frontdoor_server_subscriptions`;
+
+const productSelect = `SELECT
+          product_id,
+          display_name,
+          visibility,
+          tagline,
+          accent_color,
+          logo_svg,
+          icon_svg,
+          manifest_version,
+          homepage_url,
+          onboarding_origin
+        FROM frontdoor_products`;
+
 // ── Utility Functions ───────────────────────────────────────────────
 
 function parseJsonArray(raw: unknown): string[] {
@@ -70,16 +206,6 @@ function normalizeIdentifier(value: string): string {
   return value.trim().toLowerCase();
 }
 
-function toSlug(value: string): string {
-  const normalized = value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+/g, "")
-    .replace(/-+$/g, "");
-  return normalized || "server";
-}
-
 function nowMs(): number {
   return Date.now();
 }
@@ -114,24 +240,6 @@ function endOfUtcMonthMs(ts: number): number {
 
 function toUtcDateKey(ts: number): string {
   return new Date(ts).toISOString().slice(0, 10);
-}
-
-function parseEntitlementCountLimit(raw: string | undefined): number | null {
-  if (typeof raw !== "string") {
-    return null;
-  }
-  const normalized = raw.trim().toLowerCase();
-  if (!normalized) {
-    return null;
-  }
-  if (normalized === "unlimited" || normalized === "infinite" || normalized === "infinity") {
-    return null;
-  }
-  const parsed = Number(normalized);
-  if (!Number.isFinite(parsed)) {
-    return null;
-  }
-  return Math.max(0, Math.floor(parsed));
 }
 
 // ── Type Definitions ────────────────────────────────────────────────
@@ -685,6 +793,21 @@ type StoredReleaseVariantRow = {
   created_at_ms: number;
 };
 
+function mapReleaseVariant(row: StoredReleaseVariantRow) {
+  return {
+    variantId: row.variant_id,
+    releaseId: row.release_id,
+    version: row.version,
+    targetOs: row.target_os,
+    targetArch: row.target_arch,
+    packageFormat: row.package_format,
+    tarballPath: row.tarball_path,
+    sha256: row.sha256 ?? undefined,
+    sizeBytes: row.size_bytes ?? undefined,
+    createdAtMs: row.created_at_ms,
+  };
+}
+
 type StoredProductRow = {
   product_id: string;
   display_name: string;
@@ -1194,91 +1317,30 @@ export class FrontdoorStore {
       CREATE INDEX IF NOT EXISTS idx_frontdoor_servers_runtime_auth_token
         ON frontdoor_servers(runtime_auth_token);
     `);
-    try {
-      this.db.exec("ALTER TABLE frontdoor_products ADD COLUMN visibility TEXT NOT NULL DEFAULT 'customer'");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_users ADD COLUMN entity_id TEXT");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN backup_enabled INTEGER NOT NULL DEFAULT 0");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN server_class TEXT NOT NULL DEFAULT 'standard'");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN deployment_class TEXT NOT NULL DEFAULT 'customer_server'");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN delete_protection_enabled INTEGER NOT NULL DEFAULT 0");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN rebuild_protection_enabled INTEGER NOT NULL DEFAULT 0");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN archived_at_ms INTEGER");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN destroyed_at_ms INTEGER");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN last_recovered_at_ms INTEGER");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN active_recovery_point_id TEXT");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN previous_provider_server_id TEXT");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN previous_private_ip TEXT");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN transport_host TEXT");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN previous_public_ip TEXT");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN runtime_os TEXT");
-    } catch {
-      // Already exists.
-    }
-    try {
-      this.db.exec("ALTER TABLE frontdoor_servers ADD COLUMN runtime_arch TEXT");
-    } catch {
-      // Already exists.
-    }
+    const addColumn = (statement: string) => {
+      try {
+        this.db.exec(statement);
+      } catch {
+        // Already exists.
+      }
+    };
+    addColumn("ALTER TABLE frontdoor_products ADD COLUMN visibility TEXT NOT NULL DEFAULT 'customer'");
+    addColumn("ALTER TABLE frontdoor_users ADD COLUMN entity_id TEXT");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN backup_enabled INTEGER NOT NULL DEFAULT 0");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN server_class TEXT NOT NULL DEFAULT 'standard'");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN deployment_class TEXT NOT NULL DEFAULT 'customer_server'");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN delete_protection_enabled INTEGER NOT NULL DEFAULT 0");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN rebuild_protection_enabled INTEGER NOT NULL DEFAULT 0");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN archived_at_ms INTEGER");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN destroyed_at_ms INTEGER");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN last_recovered_at_ms INTEGER");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN active_recovery_point_id TEXT");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN previous_provider_server_id TEXT");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN previous_private_ip TEXT");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN transport_host TEXT");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN previous_public_ip TEXT");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN runtime_os TEXT");
+    addColumn("ALTER TABLE frontdoor_servers ADD COLUMN runtime_arch TEXT");
     this.db.exec(`
       UPDATE frontdoor_servers
       SET server_class = 'standard'
@@ -1650,12 +1712,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_accounts (
-          account_id,
-          display_name,
-          owner_user_id,
-          status,
-          created_at_ms,
-          updated_at_ms
+          ${accountColumns}
         ) VALUES (?, ?, ?, 'active', ?, ?)
         ON CONFLICT(account_id) DO NOTHING
       `,
@@ -1681,12 +1738,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          account_id,
-          display_name,
-          owner_user_id,
-          status,
-          created_at_ms,
-          updated_at_ms
+          ${accountColumns}
         FROM frontdoor_accounts
         WHERE account_id = ?
         LIMIT 1
@@ -1741,12 +1793,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          account_id,
-          display_name,
-          owner_user_id,
-          status,
-          created_at_ms,
-          updated_at_ms
+          ${accountColumns}
         FROM frontdoor_accounts
         ORDER BY display_name ASC
       `,
@@ -2192,22 +2239,19 @@ export class FrontdoorStore {
     const updatedAt = nowMs();
     const fields: string[] = [];
     const values: (string | number | null)[] = [];
+    const setField = (column: string, read: () => string | number | null | undefined) => {
+      if (read() !== undefined) {
+        fields.push(column + " = ?");
+        values.push(read()!);
+      }
+    };
     if (updates.displayName !== undefined) {
       fields.push("display_name = ?");
       values.push(updates.displayName.trim());
     }
-    if (updates.status !== undefined) {
-      fields.push("status = ?");
-      values.push(updates.status);
-    }
-    if (updates.serverClass !== undefined) {
-      fields.push("server_class = ?");
-      values.push(updates.serverClass);
-    }
-    if (updates.deploymentClass !== undefined) {
-      fields.push("deployment_class = ?");
-      values.push(updates.deploymentClass);
-    }
+    setField("status", () => updates.status);
+    setField("server_class", () => updates.serverClass);
+    setField("deployment_class", () => updates.deploymentClass);
     if (updates.plan !== undefined) {
       fields.push("plan = ?");
       values.push(updates.plan.trim());
@@ -2216,54 +2260,18 @@ export class FrontdoorStore {
       fields.push("provider = ?");
       values.push(updates.provider.trim());
     }
-    if (updates.providerServerId !== undefined) {
-      fields.push("provider_server_id = ?");
-      values.push(updates.providerServerId);
-    }
-    if (updates.previousProviderServerId !== undefined) {
-      fields.push("previous_provider_server_id = ?");
-      values.push(updates.previousProviderServerId);
-    }
-    if (updates.privateIp !== undefined) {
-      fields.push("private_ip = ?");
-      values.push(updates.privateIp);
-    }
-    if (updates.transportHost !== undefined) {
-      fields.push("transport_host = ?");
-      values.push(updates.transportHost);
-    }
-    if (updates.publicIp !== undefined) {
-      fields.push("public_ip = ?");
-      values.push(updates.publicIp);
-    }
-    if (updates.previousPrivateIp !== undefined) {
-      fields.push("previous_private_ip = ?");
-      values.push(updates.previousPrivateIp);
-    }
-    if (updates.previousPublicIp !== undefined) {
-      fields.push("previous_public_ip = ?");
-      values.push(updates.previousPublicIp);
-    }
-    if (updates.runtimePort !== undefined) {
-      fields.push("runtime_port = ?");
-      values.push(updates.runtimePort);
-    }
-    if (updates.runtimeAuthToken !== undefined) {
-      fields.push("runtime_auth_token = ?");
-      values.push(updates.runtimeAuthToken);
-    }
-    if (updates.runtimeOs !== undefined) {
-      fields.push("runtime_os = ?");
-      values.push(updates.runtimeOs);
-    }
-    if (updates.runtimeArch !== undefined) {
-      fields.push("runtime_arch = ?");
-      values.push(updates.runtimeArch);
-    }
-    if (updates.provisionToken !== undefined) {
-      fields.push("provision_token = ?");
-      values.push(updates.provisionToken);
-    }
+    setField("provider_server_id", () => updates.providerServerId);
+    setField("previous_provider_server_id", () => updates.previousProviderServerId);
+    setField("private_ip", () => updates.privateIp);
+    setField("transport_host", () => updates.transportHost);
+    setField("public_ip", () => updates.publicIp);
+    setField("previous_private_ip", () => updates.previousPrivateIp);
+    setField("previous_public_ip", () => updates.previousPublicIp);
+    setField("runtime_port", () => updates.runtimePort);
+    setField("runtime_auth_token", () => updates.runtimeAuthToken);
+    setField("runtime_os", () => updates.runtimeOs);
+    setField("runtime_arch", () => updates.runtimeArch);
+    setField("provision_token", () => updates.provisionToken);
     if (updates.backupEnabled !== undefined) {
       fields.push("backup_enabled = ?");
       values.push(updates.backupEnabled ? 1 : 0);
@@ -2276,22 +2284,10 @@ export class FrontdoorStore {
       fields.push("rebuild_protection_enabled = ?");
       values.push(updates.rebuildProtectionEnabled ? 1 : 0);
     }
-    if (updates.archivedAtMs !== undefined) {
-      fields.push("archived_at_ms = ?");
-      values.push(updates.archivedAtMs);
-    }
-    if (updates.destroyedAtMs !== undefined) {
-      fields.push("destroyed_at_ms = ?");
-      values.push(updates.destroyedAtMs);
-    }
-    if (updates.lastRecoveredAtMs !== undefined) {
-      fields.push("last_recovered_at_ms = ?");
-      values.push(updates.lastRecoveredAtMs);
-    }
-    if (updates.activeRecoveryPointId !== undefined) {
-      fields.push("active_recovery_point_id = ?");
-      values.push(updates.activeRecoveryPointId);
-    }
+    setField("archived_at_ms", () => updates.archivedAtMs);
+    setField("destroyed_at_ms", () => updates.destroyedAtMs);
+    setField("last_recovered_at_ms", () => updates.lastRecoveredAtMs);
+    setField("active_recovery_point_id", () => updates.activeRecoveryPointId);
     if (fields.length === 0) {
       return;
     }
@@ -2377,15 +2373,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_server_recovery_points (
-          recovery_point_id,
-          server_id,
-          tenant_id,
-          provider,
-          provider_artifact_id,
-          capture_type,
-          label,
-          notes,
-          created_at_ms
+          ${recoveryPointColumns}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       )
@@ -2418,15 +2406,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          recovery_point_id,
-          server_id,
-          tenant_id,
-          provider,
-          provider_artifact_id,
-          capture_type,
-          label,
-          notes,
-          created_at_ms
+          ${recoveryPointColumns}
         FROM frontdoor_server_recovery_points
         WHERE server_id = ?
         ORDER BY created_at_ms DESC
@@ -2454,15 +2434,7 @@ export class FrontdoorStore {
       .prepare(
         `
         SELECT
-          recovery_point_id,
-          server_id,
-          tenant_id,
-          provider,
-          provider_artifact_id,
-          capture_type,
-          label,
-          notes,
-          created_at_ms
+          ${recoveryPointColumns}
         FROM frontdoor_server_recovery_points
         WHERE server_id = ? AND recovery_point_id = ?
         LIMIT 1
@@ -2624,13 +2596,7 @@ export class FrontdoorStore {
     const row = this.db
       .prepare(
         `
-        SELECT
-          managed_profile_id, app_id, adapter_id,
-          auth_method_id, flow_kind, service, display_name, status,
-          authorize_url, token_url, client_id, client_secret_ref,
-          scopes_json, authorize_params_json, token_params_json, config_json,
-          created_at_ms, updated_at_ms
-        FROM frontdoor_platform_managed_connection_profiles
+        ${profileSelect}
         WHERE managed_profile_id = ?
         LIMIT 1
       `,
@@ -2692,13 +2658,7 @@ export class FrontdoorStore {
     const rows = this.db
       .prepare(
         `
-        SELECT
-          managed_profile_id, app_id, adapter_id,
-          auth_method_id, flow_kind, service, display_name, status,
-          authorize_url, token_url, client_id, client_secret_ref,
-          scopes_json, authorize_params_json, token_params_json, config_json,
-          created_at_ms, updated_at_ms
-        FROM frontdoor_platform_managed_connection_profiles
+        ${profileSelect}
         WHERE app_id = ?
           AND adapter_id = ?
           AND auth_method_id = ?
@@ -3040,12 +3000,7 @@ export class FrontdoorStore {
     const row = this.db
       .prepare(
         `
-        SELECT
-          server_id, account_id, tier, status, provider,
-          customer_id, subscription_id,
-          period_start_ms, period_end_ms,
-          created_at_ms, updated_at_ms
-        FROM frontdoor_server_subscriptions
+        ${serverSubscriptionSelect}
         WHERE server_id = ?
         LIMIT 1
       `,
@@ -3075,12 +3030,7 @@ export class FrontdoorStore {
     const rows = this.db
       .prepare(
         `
-        SELECT
-          server_id, account_id, tier, status, provider,
-          customer_id, subscription_id,
-          period_start_ms, period_end_ms,
-          created_at_ms, updated_at_ms
-        FROM frontdoor_server_subscriptions
+        ${serverSubscriptionSelect}
         WHERE account_id = ?
         ORDER BY created_at_ms DESC
       `,
@@ -3167,13 +3117,7 @@ export class FrontdoorStore {
     const row = this.db
       .prepare(
         `
-        SELECT
-          account_id, app_id, plan_id, status, provider,
-          customer_id, subscription_id,
-          period_start_ms, period_end_ms,
-          cancelled_at_ms, cancel_at_ms,
-          created_at_ms, updated_at_ms
-        FROM frontdoor_app_subscriptions
+        ${appSubscriptionSelect}
         WHERE account_id = ? AND app_id = ?
         LIMIT 1
       `,
@@ -3205,13 +3149,7 @@ export class FrontdoorStore {
     const rows = this.db
       .prepare(
         `
-        SELECT
-          account_id, app_id, plan_id, status, provider,
-          customer_id, subscription_id,
-          period_start_ms, period_end_ms,
-          cancelled_at_ms, cancel_at_ms,
-          created_at_ms, updated_at_ms
-        FROM frontdoor_app_subscriptions
+        ${appSubscriptionSelect}
         WHERE account_id = ?
         ORDER BY app_id ASC
       `,
@@ -3493,14 +3431,7 @@ export class FrontdoorStore {
     const createdAt = nowMs();
     this.db.prepare(`
       INSERT INTO frontdoor_packages (
-        package_id,
-        kind,
-        display_name,
-        description,
-        product_id,
-        status,
-        created_at_ms,
-        updated_at_ms
+        ${packageColumns}
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(package_id) DO UPDATE SET
         kind = excluded.kind,
@@ -3524,14 +3455,7 @@ export class FrontdoorStore {
   getPackage(packageId: string): FrontdoorPackageRecord | null {
     const row = this.db.prepare(`
       SELECT
-        package_id,
-        kind,
-        display_name,
-        description,
-        product_id,
-        status,
-        created_at_ms,
-        updated_at_ms
+        ${packageColumns}
       FROM frontdoor_packages
       WHERE package_id = ?
       LIMIT 1
@@ -3574,14 +3498,7 @@ export class FrontdoorStore {
     const createdAt = nowMs();
     this.db.prepare(`
       INSERT INTO frontdoor_package_releases (
-        release_id,
-        package_id,
-        version,
-        manifest_json,
-        channel,
-        status,
-        published_at_ms,
-        created_at_ms
+        ${releaseColumns}
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(release_id) DO UPDATE SET
         package_id = excluded.package_id,
@@ -3605,14 +3522,7 @@ export class FrontdoorStore {
   getPackageRelease(releaseId: string): FrontdoorPackageReleaseRecord | null {
     const row = this.db.prepare(`
       SELECT
-        release_id,
-        package_id,
-        version,
-        manifest_json,
-        channel,
-        status,
-        published_at_ms,
-        created_at_ms
+        ${releaseColumns}
       FROM frontdoor_package_releases
       WHERE release_id = ?
       LIMIT 1
@@ -3772,40 +3682,14 @@ export class FrontdoorStore {
     version: string,
   ): (FrontdoorPackageVariantRecord & { releaseId: string; version: string }) | null {
     const row = this.db.prepare(`
-      SELECT
-        rv.variant_id,
-        rv.release_id,
-        pr.version,
-        rv.target_os,
-        rv.target_arch,
-        rv.package_format,
-        rv.tarball_path,
-        rv.sha256,
-        rv.size_bytes,
-        rv.created_at_ms
-      FROM frontdoor_release_variants rv
-      JOIN frontdoor_package_releases pr ON pr.release_id = rv.release_id
-      JOIN frontdoor_packages p ON p.package_id = pr.package_id
+      ${releaseVariantSelect}
       WHERE p.kind = ? AND p.package_id = ? AND pr.version = ?
       ORDER BY rv.created_at_ms DESC
       LIMIT 1
     `).get(kind, normalizeIdentifier(packageId), version.trim()) as
       | StoredReleaseVariantRow
       | undefined;
-    return row
-      ? {
-          variantId: row.variant_id,
-          releaseId: row.release_id,
-          version: row.version,
-          targetOs: row.target_os,
-          targetArch: row.target_arch,
-          packageFormat: row.package_format,
-          tarballPath: row.tarball_path,
-          sha256: row.sha256 ?? undefined,
-          sizeBytes: row.size_bytes ?? undefined,
-          createdAtMs: row.created_at_ms,
-        }
-      : null;
+    return row ? mapReleaseVariant(row) : null;
   }
 
   getPackageReleaseVariantForTarget(
@@ -3816,20 +3700,7 @@ export class FrontdoorStore {
     targetArch: string,
   ): (FrontdoorPackageVariantRecord & { releaseId: string; version: string }) | null {
     const row = this.db.prepare(`
-      SELECT
-        rv.variant_id,
-        rv.release_id,
-        pr.version,
-        rv.target_os,
-        rv.target_arch,
-        rv.package_format,
-        rv.tarball_path,
-        rv.sha256,
-        rv.size_bytes,
-        rv.created_at_ms
-      FROM frontdoor_release_variants rv
-      JOIN frontdoor_package_releases pr ON pr.release_id = rv.release_id
-      JOIN frontdoor_packages p ON p.package_id = pr.package_id
+      ${releaseVariantSelect}
       WHERE p.kind = ?
         AND p.package_id = ?
         AND pr.version = ?
@@ -3846,20 +3717,7 @@ export class FrontdoorStore {
     ) as
       | StoredReleaseVariantRow
       | undefined;
-    return row
-      ? {
-          variantId: row.variant_id,
-          releaseId: row.release_id,
-          version: row.version,
-          targetOs: row.target_os,
-          targetArch: row.target_arch,
-          packageFormat: row.package_format,
-          tarballPath: row.tarball_path,
-          sha256: row.sha256 ?? undefined,
-          sizeBytes: row.size_bytes ?? undefined,
-          createdAtMs: row.created_at_ms,
-        }
-      : null;
+    return row ? mapReleaseVariant(row) : null;
   }
 
   getLatestPackageReleaseVariant(
@@ -3867,40 +3725,14 @@ export class FrontdoorStore {
     packageId: string,
   ): (FrontdoorPackageVariantRecord & { releaseId: string; version: string }) | null {
     const row = this.db.prepare(`
-      SELECT
-        rv.variant_id,
-        rv.release_id,
-        pr.version,
-        rv.target_os,
-        rv.target_arch,
-        rv.package_format,
-        rv.tarball_path,
-        rv.sha256,
-        rv.size_bytes,
-        rv.created_at_ms
-      FROM frontdoor_release_variants rv
-      JOIN frontdoor_package_releases pr ON pr.release_id = rv.release_id
-      JOIN frontdoor_packages p ON p.package_id = pr.package_id
+      ${releaseVariantSelect}
       WHERE p.kind = ? AND p.package_id = ? AND pr.status = 'published'
       ORDER BY pr.published_at_ms DESC, rv.created_at_ms DESC
       LIMIT 1
     `).get(kind, normalizeIdentifier(packageId)) as
       | StoredReleaseVariantRow
       | undefined;
-    return row
-      ? {
-          variantId: row.variant_id,
-          releaseId: row.release_id,
-          version: row.version,
-          targetOs: row.target_os,
-          targetArch: row.target_arch,
-          packageFormat: row.package_format,
-          tarballPath: row.tarball_path,
-          sha256: row.sha256 ?? undefined,
-          sizeBytes: row.size_bytes ?? undefined,
-          createdAtMs: row.created_at_ms,
-        }
-      : null;
+    return row ? mapReleaseVariant(row) : null;
   }
 
   getLatestPackageReleaseVariantForTarget(
@@ -3910,20 +3742,7 @@ export class FrontdoorStore {
     targetArch: string,
   ): (FrontdoorPackageVariantRecord & { releaseId: string; version: string }) | null {
     const row = this.db.prepare(`
-      SELECT
-        rv.variant_id,
-        rv.release_id,
-        pr.version,
-        rv.target_os,
-        rv.target_arch,
-        rv.package_format,
-        rv.tarball_path,
-        rv.sha256,
-        rv.size_bytes,
-        rv.created_at_ms
-      FROM frontdoor_release_variants rv
-      JOIN frontdoor_package_releases pr ON pr.release_id = rv.release_id
-      JOIN frontdoor_packages p ON p.package_id = pr.package_id
+      ${releaseVariantSelect}
       WHERE p.kind = ?
         AND p.package_id = ?
         AND pr.status = 'published'
@@ -3939,20 +3758,7 @@ export class FrontdoorStore {
     ) as
       | StoredReleaseVariantRow
       | undefined;
-    return row
-      ? {
-          variantId: row.variant_id,
-          releaseId: row.release_id,
-          version: row.version,
-          targetOs: row.target_os,
-          targetArch: row.target_arch,
-          packageFormat: row.package_format,
-          tarballPath: row.tarball_path,
-          sha256: row.sha256 ?? undefined,
-          sizeBytes: row.size_bytes ?? undefined,
-          createdAtMs: row.created_at_ms,
-        }
-      : null;
+    return row ? mapReleaseVariant(row) : null;
   }
 
   listPublishedAdapterCatalog(): FrontdoorAdapterCatalogRecord[] {
@@ -4094,20 +3900,7 @@ export class FrontdoorStore {
     const installedAtMs = params.status === "installed" ? createdAt : null;
     this.db.prepare(`
       INSERT INTO frontdoor_server_package_installs (
-        server_id,
-        kind,
-        package_id,
-        desired_release_id,
-        desired_version,
-        active_release_id,
-        active_version,
-        status,
-        install_reason,
-        entry_path,
-        last_error,
-        installed_at_ms,
-        created_at_ms,
-        updated_at_ms
+        ${installColumns}
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(server_id, kind, package_id) DO UPDATE SET
         desired_release_id = excluded.desired_release_id,
@@ -4145,20 +3938,7 @@ export class FrontdoorStore {
   ): ServerPackageInstallRecord | null {
     const row = this.db.prepare(`
       SELECT
-        server_id,
-        kind,
-        package_id,
-        desired_release_id,
-        desired_version,
-        active_release_id,
-        active_version,
-        status,
-        install_reason,
-        entry_path,
-        last_error,
-        installed_at_ms,
-        created_at_ms,
-        updated_at_ms
+        ${installColumns}
       FROM frontdoor_server_package_installs
       WHERE server_id = ? AND kind = ? AND package_id = ?
       LIMIT 1
@@ -4196,42 +3976,12 @@ export class FrontdoorStore {
     }
     const rows = (kind
       ? this.db.prepare(`
-          SELECT
-            server_id,
-            kind,
-            package_id,
-            desired_release_id,
-            desired_version,
-            active_release_id,
-            active_version,
-            status,
-            install_reason,
-            entry_path,
-            last_error,
-            installed_at_ms,
-            created_at_ms,
-            updated_at_ms
-          FROM frontdoor_server_package_installs
+          ${installSelect}
           WHERE server_id = ? AND kind = ?
           ORDER BY package_id ASC
         `).all(normalizedServerId, kind)
       : this.db.prepare(`
-          SELECT
-            server_id,
-            kind,
-            package_id,
-            desired_release_id,
-            desired_version,
-            active_release_id,
-            active_version,
-            status,
-            install_reason,
-            entry_path,
-            last_error,
-            installed_at_ms,
-            created_at_ms,
-            updated_at_ms
-          FROM frontdoor_server_package_installs
+          ${installSelect}
           WHERE server_id = ?
           ORDER BY kind ASC, package_id ASC
         `).all(normalizedServerId)) as Array<{
@@ -4303,28 +4053,12 @@ export class FrontdoorStore {
     const rows = (
       requiringKind && requiringPackageId
         ? this.db.prepare(`
-            SELECT
-              server_id,
-              requiring_kind,
-              requiring_package_id,
-              required_kind,
-              required_package_id,
-              version_constraint,
-              created_at_ms
-            FROM frontdoor_server_package_requirements
+            ${requirementsSelect}
             WHERE server_id = ? AND requiring_kind = ? AND requiring_package_id = ?
             ORDER BY required_kind ASC, required_package_id ASC
           `).all(normalizedServerId, requiringKind, normalizeIdentifier(requiringPackageId))
         : this.db.prepare(`
-            SELECT
-              server_id,
-              requiring_kind,
-              requiring_package_id,
-              required_kind,
-              required_package_id,
-              version_constraint,
-              created_at_ms
-            FROM frontdoor_server_package_requirements
+            ${requirementsSelect}
             WHERE server_id = ?
             ORDER BY requiring_kind ASC, requiring_package_id ASC, required_kind ASC, required_package_id ASC
           `).all(normalizedServerId)
@@ -5237,18 +4971,7 @@ export class FrontdoorStore {
     const row = this.db
       .prepare(
         `
-        SELECT
-          product_id,
-          display_name,
-          visibility,
-          tagline,
-          accent_color,
-          logo_svg,
-          icon_svg,
-          manifest_version,
-          homepage_url,
-          onboarding_origin
-        FROM frontdoor_products
+        ${productSelect}
         WHERE product_id = ?
         LIMIT 1
       `,
@@ -5277,18 +5000,7 @@ export class FrontdoorStore {
     const rows = this.db
       .prepare(
         `
-        SELECT
-          product_id,
-          display_name,
-          visibility,
-          tagline,
-          accent_color,
-          logo_svg,
-          icon_svg,
-          manifest_version,
-          homepage_url,
-          onboarding_origin
-        FROM frontdoor_products
+        ${productSelect}
         ORDER BY display_name ASC
       `,
       )
@@ -5370,13 +5082,7 @@ export class FrontdoorStore {
     const row = this.db
       .prepare(
         `
-        SELECT
-          plan_id, product_id, display_name, description,
-          price_monthly, price_yearly,
-          stripe_price_id_monthly, stripe_price_id_yearly,
-          features_json, limits_json,
-          is_default, sort_order, status
-        FROM frontdoor_product_plans
+        ${productPlanSelect}
         WHERE plan_id = ?
         LIMIT 1
       `,
@@ -5408,13 +5114,7 @@ export class FrontdoorStore {
     const rows = this.db
       .prepare(
         `
-        SELECT
-          plan_id, product_id, display_name, description,
-          price_monthly, price_yearly,
-          stripe_price_id_monthly, stripe_price_id_yearly,
-          features_json, limits_json,
-          is_default, sort_order, status
-        FROM frontdoor_product_plans
+        ${productPlanSelect}
         WHERE product_id = ?
         ORDER BY sort_order ASC
       `,
