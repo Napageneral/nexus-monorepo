@@ -3,6 +3,27 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { TenantConfig } from "./types.js";
 
+const provisionRequestColumns = `request_id,
+          user_id,
+          provider,
+          subject,
+          tenant_id,
+          status,
+          stage,
+          error_text,
+          created_at_ms,
+          updated_at_ms,
+          completed_at_ms`;
+
+const accountIdentityColumns = `provider,
+          subject,
+          user_id,
+          tenant_id,
+          entity_id,
+          email,
+          display_name,
+          roles_json,`;
+
 export type OidcAccountRecord = {
   provider: string;
   subject: string;
@@ -296,17 +317,7 @@ export class AutoProvisionStore {
       .prepare(
         `
         INSERT INTO frontdoor_provision_requests (
-          request_id,
-          user_id,
-          provider,
-          subject,
-          tenant_id,
-          status,
-          stage,
-          error_text,
-          created_at_ms,
-          updated_at_ms,
-          completed_at_ms
+          ${provisionRequestColumns}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
       `,
       )
@@ -414,17 +425,7 @@ export class AutoProvisionStore {
       .prepare(
         `
         SELECT
-          request_id,
-          user_id,
-          provider,
-          subject,
-          tenant_id,
-          status,
-          stage,
-          error_text,
-          created_at_ms,
-          updated_at_ms,
-          completed_at_ms
+          ${provisionRequestColumns}
         FROM frontdoor_provision_requests
         WHERE request_id = ?
         LIMIT 1
@@ -439,17 +440,7 @@ export class AutoProvisionStore {
       .prepare(
         `
         SELECT
-          request_id,
-          user_id,
-          provider,
-          subject,
-          tenant_id,
-          status,
-          stage,
-          error_text,
-          created_at_ms,
-          updated_at_ms,
-          completed_at_ms
+          ${provisionRequestColumns}
         FROM frontdoor_provision_requests
         WHERE user_id = ?
         ORDER BY updated_at_ms DESC
@@ -473,17 +464,7 @@ export class AutoProvisionStore {
       .prepare(
         `
         SELECT
-          request_id,
-          user_id,
-          provider,
-          subject,
-          tenant_id,
-          status,
-          stage,
-          error_text,
-          created_at_ms,
-          updated_at_ms,
-          completed_at_ms
+          ${provisionRequestColumns}
         FROM frontdoor_provision_requests
         WHERE provider = ? AND subject = ?
         ORDER BY updated_at_ms DESC
@@ -499,14 +480,7 @@ export class AutoProvisionStore {
       .prepare(
         `
         SELECT
-          provider,
-          subject,
-          user_id,
-          tenant_id,
-          entity_id,
-          email,
-          display_name,
-          roles_json,
+          ${accountIdentityColumns}
           scopes_json
         FROM frontdoor_oidc_accounts
         WHERE provider = ? AND subject = ?
@@ -587,14 +561,7 @@ export class AutoProvisionStore {
       .prepare(
         `
         INSERT INTO frontdoor_oidc_accounts (
-          provider,
-          subject,
-          user_id,
-          tenant_id,
-          entity_id,
-          email,
-          display_name,
-          roles_json,
+          ${accountIdentityColumns}
           scopes_json,
           created_at_ms,
           updated_at_ms

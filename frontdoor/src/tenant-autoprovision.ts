@@ -188,19 +188,6 @@ async function runProvisionCommand(params: {
   return parsed as ProvisionCommandResult;
 }
 
-function buildTenantConfigFromCommand(result: ProvisionCommandResult, tenantId: string): TenantRecord {
-  const validated = validateProvisionCommandResult(result);
-  return {
-    id: tenantId,
-    runtimeUrl: validated.runtimeUrl,
-    runtimePublicBaseUrl: validated.runtimePublicBaseUrl,
-    runtimeWsUrl: validated.runtimeWsUrl,
-    runtimeSseUrl: validated.runtimeSseUrl,
-    runtimeAuthToken: validated.runtimeAuthToken,
-    stateDir: validated.stateDir,
-  };
-}
-
 function principalFromAccount(
   account: OidcAccountRecord,
   claims: OidcClaims,

@@ -150,6 +150,24 @@ async function hashFileSha256(filePath: string): Promise<string> {
   return hash.digest("hex");
 }
 
+type PackageResult = { ok: true } | { ok: false; error: string; detail?: string };
+
+function packageHeaders(token: string) {
+  return { "content-type": "application/json", authorization: `Bearer ${token}` };
+}
+
+function uninstallRequest(opts: Omit<Parameters<typeof uninstallPackageViaRuntimeHttp>[0], "runtimeUrl">) {
+  return {
+    method: "POST",
+    headers: packageHeaders(opts.runtimeBearerToken),
+    body: JSON.stringify({
+      kind: opts.kind,
+      package_id: opts.packageId,
+      operation_id: `op-${randomUUID()}`,
+    }),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // installPackageViaSSH — SCP tarball into staging + call runtime operator API
 // ---------------------------------------------------------------------------
@@ -166,10 +184,7 @@ export async function installPackageViaSSH(opts: {
   runtimePort: number;
   runtimeBearerToken: string;
   retries?: number;
-}): Promise<
-  | { ok: true }
-  | { ok: false; error: string; detail?: string }
-> {
+}): Promise<PackageResult> {
   const maxRetries = opts.retries ?? 3;
   const sshUsername = opts.username ?? "root";
   let lastError = "";
@@ -228,10 +243,7 @@ export async function installPackageViaSSH(opts: {
       const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
       const installRes = await fetch(`${runtimeUrl}/api/operator/packages/install`, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${opts.runtimeBearerToken}`,
-        },
+        headers: packageHeaders(opts.runtimeBearerToken),
         body: JSON.stringify({
           kind: opts.kind,
           package_id: opts.packageId,
@@ -274,10 +286,7 @@ export async function installPackageViaRuntimeHttp(opts: {
   version: string;
   releaseId?: string;
   runtimeBearerToken: string;
-}): Promise<
-  | { ok: true }
-  | { ok: false; error: string; detail?: string }
-> {
+}): Promise<PackageResult> {
   try {
     const operationId = `op-${randomUUID()}`;
     const stagingRoot =
@@ -291,10 +300,7 @@ export async function installPackageViaRuntimeHttp(opts: {
     const stats = fs.statSync(opts.localTarballPath);
     const installRes = await fetch(`${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/install`, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${opts.runtimeBearerToken}`,
-      },
+      headers: packageHeaders(opts.runtimeBearerToken),
       body: JSON.stringify({
         kind: opts.kind,
         package_id: opts.packageId,
@@ -338,10 +344,7 @@ export async function upgradePackageViaSSH(opts: {
   releaseId?: string;
   runtimePort: number;
   runtimeBearerToken: string;
-}): Promise<
-  | { ok: true }
-  | { ok: false; error: string; detail?: string }
-> {
+}): Promise<PackageResult> {
   const sshUsername = opts.username ?? "root";
   const operationId = `op-${randomUUID()}`;
   const sha256 = await hashFileSha256(opts.localTarballPath);
@@ -391,10 +394,7 @@ export async function upgradePackageViaSSH(opts: {
     const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
     const upgradeRes = await fetch(`${runtimeUrl}/api/operator/packages/upgrade`, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${opts.runtimeBearerToken}`,
-      },
+      headers: packageHeaders(opts.runtimeBearerToken),
         body: JSON.stringify({
         kind: opts.kind,
         package_id: opts.packageId,
@@ -431,10 +431,7 @@ export async function upgradePackageViaRuntimeHttp(opts: {
   targetVersion: string;
   releaseId?: string;
   runtimeBearerToken: string;
-}): Promise<
-  | { ok: true }
-  | { ok: false; error: string; detail?: string }
-> {
+}): Promise<PackageResult> {
   try {
     const operationId = `op-${randomUUID()}`;
     const stagingRoot =
@@ -448,10 +445,7 @@ export async function upgradePackageViaRuntimeHttp(opts: {
     const stats = fs.statSync(opts.localTarballPath);
     const upgradeRes = await fetch(`${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/upgrade`, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${opts.runtimeBearerToken}`,
-      },
+      headers: packageHeaders(opts.runtimeBearerToken),
       body: JSON.stringify({
         kind: opts.kind,
         package_id: opts.packageId,
@@ -491,24 +485,10 @@ export async function uninstallPackageViaSSH(opts: {
   packageId: string;
   runtimePort: number;
   runtimeBearerToken: string;
-}): Promise<
-  | { ok: true }
-  | { ok: false; error: string; detail?: string }
-> {
+}): Promise<PackageResult> {
   const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
   try {
-    const uninstallRes = await fetch(`${runtimeUrl}/api/operator/packages/uninstall`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${opts.runtimeBearerToken}`,
-      },
-      body: JSON.stringify({
-        kind: opts.kind,
-        package_id: opts.packageId,
-        operation_id: `op-${randomUUID()}`,
-      }),
-    });
+    const uninstallRes = await fetch(`${runtimeUrl}/api/operator/packages/uninstall`, uninstallRequest(opts));
 
     if (!uninstallRes.ok) {
       const errBody = await uninstallRes.text();
@@ -526,23 +506,9 @@ export async function uninstallPackageViaRuntimeHttp(opts: {
   kind: "runtime" | "app" | "adapter" | "service";
   packageId: string;
   runtimeBearerToken: string;
-}): Promise<
-  | { ok: true }
-  | { ok: false; error: string; detail?: string }
-> {
+}): Promise<PackageResult> {
   try {
-    const uninstallRes = await fetch(`${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/uninstall`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${opts.runtimeBearerToken}`,
-      },
-      body: JSON.stringify({
-        kind: opts.kind,
-        package_id: opts.packageId,
-        operation_id: `op-${randomUUID()}`,
-      }),
-    });
+    const uninstallRes = await fetch(`${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/uninstall`, uninstallRequest(opts));
 
     if (!uninstallRes.ok) {
       const errBody = await uninstallRes.text();
