@@ -40,20 +40,6 @@ type LinkedInMethodTarget = {
   reply_to_id?: string;
 };
 
-type LinkedInMethodResult = {
-  success: boolean;
-  message_ids: string[];
-  chunks_sent: number;
-  total_chars?: number;
-  error?: {
-    type?: "rate_limited" | "permission_denied" | "not_found" | "content_rejected" | "network" | "unknown";
-    message: string;
-    retry?: boolean;
-    retry_after_ms?: number;
-    details?: Record<string, unknown>;
-  };
-};
-
 const LINKEDIN_DEFAULT_VERSION = "202601";
 const LINKEDIN_DEFAULT_API_BASE = "https://api.linkedin.com/rest";
 const LINKEDIN_IMAGE_READY_ATTEMPTS = 10;
@@ -555,30 +541,6 @@ async function createPost(client: LinkedInClient, args: {
     organizationUrn: normalizedOrganizationUrn,
     post: summarizePost(asRecord(postData) ?? {}),
     raw: postData,
-  };
-}
-
-async function sendOrganizationPost(
-  ctx: AdapterContext,
-  client: LinkedInClient,
-  target: LinkedInMethodTarget,
-  text?: string,
-  media?: string,
-  caption?: string,
-): Promise<LinkedInMethodResult> {
-  const organizationUrn = resolveOrganizationUrn(ctx, undefined, target);
-  const created = await createPost(client, {
-    organizationUrn,
-    commentary: text?.trim() || caption?.trim(),
-    imagePath: media,
-  });
-  const postUrn = asString(created.postUrn);
-  const charCount = (text?.length ?? caption?.length ?? 0);
-  return {
-    success: true,
-    message_ids: postUrn ? [postUrn] : [],
-    chunks_sent: 1,
-    total_chars: charCount,
   };
 }
 
