@@ -244,6 +244,14 @@ function sendJsonError(res: ServerResponse, status: number, error: string): void
   sendJson(res, status, { ok: false, error });
 }
 
+function requestFailure<S extends number, E extends string>(status: S, error: E) {
+  return { ok: false as const, status, error };
+}
+
+function sendContextError(res: ServerResponse, context: { status: number; error: string; serverCount: number }) {
+  sendJson(res, context.status, { ok: false, error: context.error, server_count: context.serverCount });
+}
+
 function sendText(res: ServerResponse, status: number, body: string): void {
   res.statusCode = status;
   res.setHeader("content-type", "text/plain; charset=utf-8");
@@ -378,6 +386,29 @@ type ProductControlPlaneRuntimeContext = {
   appId: string;
   operation: string;
 };
+
+function managedEventFields(requestId: string, managedContext: ManagedConnectionRuntimeContext) {
+  return {
+    request_id: requestId,
+    server_id: managedContext.server.serverId,
+    tenant_id: managedContext.tenantId,
+    entity_id: managedContext.entityId,
+    app_id: managedContext.appId,
+    adapter_id: managedContext.adapterId,
+    auth_method_id: managedContext.authMethodId,
+  };
+}
+
+function callEventFields(requestId: string, callContext: ProductControlPlaneRuntimeContext) {
+  return {
+    request_id: requestId,
+    server_id: callContext.server.serverId,
+    tenant_id: callContext.tenantId,
+    entity_id: callContext.entityId,
+    app_id: callContext.appId,
+    operation: callContext.operation,
+  };
+}
 
 function normalizeManagedIdentifier(value: string): string {
   return value.trim().toLowerCase();
@@ -1004,44 +1035,6 @@ function resolveRequestSecureContext(req: IncomingMessage, baseUrl: string): boo
   } catch {
     return false;
   }
-}
-
-function resolveRequestWsProtocol(req: IncomingMessage, baseUrl: string): "ws" | "wss" {
-  return resolveRequestSecureContext(req, baseUrl) ? "wss" : "ws";
-}
-
-function resolveRequestHost(req: IncomingMessage, baseUrl: string): string {
-  const forwardedHost = readHeaderValue(req.headers["x-forwarded-host"])
-    .split(",")
-    .map((item) => item.trim())
-    .find(Boolean);
-  if (forwardedHost) {
-    return forwardedHost;
-  }
-  const host = readHeaderValue(req.headers.host);
-  if (host) {
-    return host;
-  }
-  try {
-    return new URL(baseUrl).host;
-  } catch {
-    return "localhost";
-  }
-}
-
-function resolveRequestOrigin(req: IncomingMessage, baseUrl: string): string {
-  const protocol = resolveRequestSecureContext(req, baseUrl) ? "https" : "http";
-  return `${protocol}://${resolveRequestHost(req, baseUrl)}`;
-}
-
-function buildFrontdoorRuntimeWsUrl(params: {
-  req: IncomingMessage;
-  baseUrl: string;
-  serverId: string;
-}): string {
-  const wsProtocol = resolveRequestWsProtocol(params.req, params.baseUrl);
-  const host = resolveRequestHost(params.req, params.baseUrl);
-  return `${wsProtocol}://${host}/app?server_id=${encodeURIComponent(params.serverId)}`;
 }
 
 function buildManagedConnectionMetadataResponse(
@@ -1690,14 +1683,6 @@ function normalizeText(input: unknown): string {
   return typeof input === "string" ? input.trim() : "";
 }
 
-function parseBool(input: unknown, fallback = false): boolean {
-  const raw = normalizeText(input).toLowerCase();
-  if (!raw) {
-    return fallback;
-  }
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-}
-
 // DELETED: normalizeRuntimeAppKind, normalizeUrlIfValid — only used by legacy config injection
 
 type EntryResolveAction =
@@ -1733,11 +1718,7 @@ function resolveEntryActionPlan(params: {
     } {
   const appId = normalizeAppId(params.appId);
   if (!appId || !isValidAppId(appId)) {
-    return {
-      ok: false,
-      status: 400,
-      error: "invalid_app_id",
-    };
+    return requestFailure(400, "invalid_app_id");
   }
   const servers = params.store.getServersForUser(params.userId);
   const serverById = new Map(servers.map((item) => [item.serverId, item]));
@@ -1746,11 +1727,7 @@ function resolveEntryActionPlan(params: {
       ? params.requestedServerId.trim()
       : null;
   if (requestedServerId && !serverById.has(requestedServerId)) {
-    return {
-      ok: false,
-      status: 403,
-      error: "server_not_authorized",
-    };
+    return requestFailure(403, "server_not_authorized");
   }
   // Check entitlement at account level - find first account with an active app subscription
   const accounts = params.store.getAccountsForUser(params.userId);
@@ -2565,23 +2542,19 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
   // Run hourly billing every hour
   const hourlyBillingInterval = setInterval(runHourlyBilling, 60 * 60 * 1000);
 
-  function applyRateLimit(params: {
-    req: IncomingMessage;
-    res: ServerResponse;
-    limiter: SlidingWindowRateLimiter;
-    key: string;
-    error: string;
-  }): boolean {
-    const verdict = params.limiter.consume(params.key);
+  function applyRateLimit(
+    res: ServerResponse, limiter: SlidingWindowRateLimiter, key: string, error: string,
+  ): boolean {
+    const verdict = limiter.consume(key);
     if (verdict.ok) {
       return true;
     }
     if (typeof verdict.retryAfterSeconds === "number") {
-      params.res.setHeader("Retry-After", String(verdict.retryAfterSeconds));
+      res.setHeader("Retry-After", String(verdict.retryAfterSeconds));
     }
-    sendJson(params.res, 429, {
+    sendJson(res, 429, {
       ok: false,
-      error: params.error,
+      error,
       retry_after_seconds: verdict.retryAfterSeconds ?? null,
     });
     return false;
@@ -2730,11 +2703,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
   > {
     const serverCloudProvider = resolveCloudProviderForServer(params.server);
     if (!serverCloudProvider) {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_restore_unavailable",
-      };
+      return requestFailure(409, "server_restore_unavailable");
     }
     const currentServer = params.server;
     const runtimeAuthToken = currentServer.runtimeAuthToken?.trim() || `rt-${randomToken(32)}`;
@@ -2745,11 +2714,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       tenantId: currentServer.tenantId,
     });
     if (!bootstrapTransport) {
-      return {
-        ok: false,
-        status: 409,
-        error: "tailscale_not_configured",
-      };
+      return requestFailure(409, "tailscale_not_configured");
     }
     const hostedBootstrap = buildHostedBootstrapSpec({
       tenantId: currentServer.tenantId,
@@ -2805,11 +2770,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       store.updateServer(currentServer.serverId, {
         status: "failed",
       });
-      return {
-        ok: false,
-        status: 502,
-        error: "server_restore_failed",
-      };
+      return requestFailure(502, "server_restore_failed");
     }
   }
 
@@ -3082,11 +3043,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       } {
     const server = store.getServer(params.serverId);
     if (!server) {
-      return {
-        ok: false,
-        status: 404,
-        error: "server_not_found",
-      };
+      return requestFailure(404, "server_not_found");
     }
     const canAdmin = hasServerAdminAccess({
       server,
@@ -3094,11 +3051,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       principal: params.session.principal,
     });
     if (!canAdmin) {
-      return {
-        ok: false,
-        status: 403,
-        error: "server_admin_forbidden",
-      };
+      return requestFailure(403, "server_admin_forbidden");
     }
     return {
       ok: true,
@@ -3121,11 +3074,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       } {
     const server = store.getServer(params.serverId);
     if (!server) {
-      return {
-        ok: false,
-        status: 404,
-        error: "server_not_found",
-      };
+      return requestFailure(404, "server_not_found");
     }
     const canRead = hasServerReadAccess({
       server,
@@ -3133,11 +3082,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       principal: params.session.principal,
     });
     if (!canRead) {
-      return {
-        ok: false,
-        status: 403,
-        error: "server_not_authorized",
-      };
+      return requestFailure(403, "server_not_authorized");
     }
     return {
       ok: true,
@@ -3158,11 +3103,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
     const server = access.server;
     if (server.status === "destroyed") {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_destroyed",
-      };
+      return requestFailure(409, "server_destroyed");
     }
     if (server.status === "archived") {
       return {
@@ -3171,11 +3112,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       };
     }
     if (server.status === "provisioning" || server.status === "recovering") {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_not_archiveable",
-      };
+      return requestFailure(409, "server_not_archiveable");
     }
     try {
       const serverCloudProvider = resolveCloudProviderForServer(server);
@@ -3199,11 +3136,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     } catch (error) {
       console.error(`[archive-server] Failed to archive ${server.serverId}:`, error);
       store.updateServer(server.serverId, { status: "failed" });
-      return {
-        ok: false,
-        status: 502,
-        error: "server_archive_failed",
-      };
+      return requestFailure(502, "server_archive_failed");
     }
   }
 
@@ -3220,11 +3153,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
     const server = access.server;
     if (server.status === "destroyed") {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_destroyed",
-      };
+      return requestFailure(409, "server_destroyed");
     }
     if (server.status === "running") {
       return {
@@ -3233,28 +3162,16 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       };
     }
     if (server.status !== "archived" && server.status !== "suspended" && server.status !== "failed") {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_not_restorable",
-      };
+      return requestFailure(409, "server_not_restorable");
     }
     if (server.status === "failed") {
       const recoveryPointId = server.activeRecoveryPointId?.trim();
       if (!recoveryPointId) {
-        return {
-          ok: false,
-          status: 409,
-          error: "recovery_point_required",
-        };
+        return requestFailure(409, "recovery_point_required");
       }
       const recoveryPoint = store.getServerRecoveryPoint(server.serverId, recoveryPointId);
       if (!recoveryPoint) {
-        return {
-          ok: false,
-          status: 404,
-          error: "recovery_point_not_found",
-        };
+        return requestFailure(404, "recovery_point_not_found");
       }
       return beginReplacementRecovery({
         server,
@@ -3290,11 +3207,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       store.updateServer(server.serverId, {
         status: "failed",
       });
-      return {
-        ok: false,
-        status: 502,
-        error: "server_restore_failed",
-      };
+      return requestFailure(502, "server_restore_failed");
     }
   }
 
@@ -3314,18 +3227,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     const server = access.server;
     const serverCloudProvider = resolveCloudProviderForServer(server);
     if (!server.providerServerId || !serverCloudProvider) {
-      return {
-        ok: false,
-        status: 409,
-        error: "recovery_points_unavailable",
-      };
+      return requestFailure(409, "recovery_points_unavailable");
     }
     if (server.status === "destroy_pending" || server.status === "destroyed") {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_not_recoverable",
-      };
+      return requestFailure(409, "server_not_recoverable");
     }
     try {
       const created = await serverCloudProvider.createRecoveryPoint(server.providerServerId, params.label);
@@ -3347,11 +3252,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       };
     } catch (error) {
       console.error(`[create-recovery-point] Failed for ${server.serverId}:`, error);
-      return {
-        ok: false,
-        status: 502,
-        error: "recovery_point_create_failed",
-      };
+      return requestFailure(502, "recovery_point_create_failed");
     }
   }
 
@@ -3434,11 +3335,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         archivedAtMs,
       };
       syncServerRuntimeProjection(fallback);
-      return {
-        ok: false,
-        status: 502,
-        error: "server_destroy_failed",
-      };
+      return requestFailure(502, "server_destroy_failed");
     }
   }
 
@@ -3492,11 +3389,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     const user = store.getUserById(params.session.principal.userId);
     const appHostingPolicy = getTopLevelAppHostingPolicy(params.appId);
     if (!user || user.disabled) {
-      return {
-        ok: false,
-        status: 401,
-        error: "user_not_found",
-      };
+      return requestFailure(401, "user_not_found");
     }
 
     // ── Determine provisioning strategy ──
@@ -3690,11 +3583,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
     const identity = resolvePreferredProvisionIdentity(user.userId);
     if (!identity) {
-      return {
-        ok: false,
-        status: 409,
-        error: "autoprovision_identity_unavailable",
-      };
+      return requestFailure(409, "autoprovision_identity_unavailable");
     }
     const claims: OidcClaims = {
       sub: identity.subject,
@@ -3719,19 +3608,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
     const tenantId = readOptionalString(resolvedPrincipal?.tenantId);
     if (!tenantId) {
-      return {
-        ok: false,
-        status: 500,
-        error: "autoprovision_tenant_missing",
-      };
+      return requestFailure(500, "autoprovision_tenant_missing");
     }
     const tenant = config.tenants.get(tenantId);
     if (!tenant) {
-      return {
-        ok: false,
-        status: 500,
-        error: "autoprovision_runtime_missing",
-      };
+      return requestFailure(500, "autoprovision_runtime_missing");
     }
 
     // Upsert the server
@@ -3798,10 +3679,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     };
   }
 
-  function resolveActiveServerContext(params: {
-    session: SessionRecord;
-    requestedServerId?: string;
-  }):
+  function resolveActiveServerContext(session: SessionRecord, requestedServerId?: string):
     | {
         ok: true;
         session: SessionRecord;
@@ -3817,7 +3695,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         error: string;
         serverCount: number;
       } {
-    const user = store.getUserById(params.session.principal.userId);
+    const user = store.getUserById(session.principal.userId);
     if (!user || user.disabled) {
       return {
         ok: false,
@@ -3826,16 +3704,16 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         serverCount: 0,
       };
     }
-    const { activeAccount } = resolveAccessibleAccountsForSession(params.session);
+    const { activeAccount } = resolveAccessibleAccountsForSession(session);
     const allAccessibleServers = store.getServersForUser(user.userId);
     const scopedServers = activeAccount
       ? store.getServersForAccount(activeAccount.accountId)
       : allAccessibleServers;
     const serverCount = scopedServers.length;
-    let selected: ServerRecord | null = params.requestedServerId
-      ? allAccessibleServers.find((item) => item.serverId === params.requestedServerId) ?? null
+    let selected: ServerRecord | null = requestedServerId
+      ? allAccessibleServers.find((item) => item.serverId === requestedServerId) ?? null
       : null;
-    if (params.requestedServerId && !selected) {
+    if (requestedServerId && !selected) {
       return {
         ok: false,
         status: 403,
@@ -3845,9 +3723,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
 
     if (!selected) {
-      if (params.session.principal.serverId) {
+      if (session.principal.serverId) {
         selected =
-          scopedServers.find((item) => item.serverId === params.session.principal.serverId) ?? null;
+          scopedServers.find((item) => item.serverId === session.principal.serverId) ?? null;
       }
       if (!selected && serverCount === 1) {
         selected = scopedServers[0] ?? null;
@@ -3894,10 +3772,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       user,
       server: selected,
       accountId: selected.accountId,
-      amr: params.session.principal.amr,
+      amr: session.principal.amr,
     });
-    const updated = sessions.updateSessionPrincipal(params.session.id, nextPrincipal) ?? {
-      ...params.session,
+    const updated = sessions.updateSessionPrincipal(session.id, nextPrincipal) ?? {
+      ...session,
       principal: nextPrincipal,
     };
 
@@ -4278,11 +4156,6 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
   function resolveServerOperatorSshUsername(server: ServerRecord): string {
     return server.provider === "aws" ? "ubuntu" : "root";
-  }
-
-  function isLoopbackHostname(hostname: string): boolean {
-    const normalized = hostname.trim().toLowerCase();
-    return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
   }
 
   function shouldUseDirectRuntimeInstall(server: ServerRecord, tarballPath: string): boolean {
@@ -6883,10 +6756,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/accounts") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const { accounts, activeAccount } = resolveAccessibleAccountsForSession(session);
         sendJson(res, 200, {
           ok: true,
@@ -6904,28 +6774,16 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/accounts/select") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const body = (await readJsonBody<{ account_id?: string }>(req)) ?? {};
         const selectedAccountId =
           typeof body.account_id === "string" ? body.account_id.trim() : "";
-        if (!selectedAccountId) {
-          sendJsonError(res, 400, "missing_account_id");
-          return;
-        }
+        if (!selectedAccountId) return sendJsonError(res, 400, "missing_account_id");
         const user = store.getUserById(session.principal.userId);
-        if (!user || user.disabled) {
-          sendJsonError(res, 401, "user_not_found");
-          return;
-        }
+        if (!user || user.disabled) return sendJsonError(res, 401, "user_not_found");
         const accounts = store.getAccountsForUser(user.userId);
         const account = accounts.find((item) => item.accountId === selectedAccountId) ?? null;
-        if (!account) {
-          sendJsonError(res, 404, "account_not_found");
-          return;
-        }
+        if (!account) return sendJsonError(res, 404, "account_not_found");
         const selectedServer =
           session.principal.serverId
             ? (() => {
@@ -6954,10 +6812,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/auth/me") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "not_authenticated" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "not_authenticated");
         const user = store.getUserById(session.principal.userId);
         sendJson(res, 200, {
           ok: true,
@@ -6975,21 +6830,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (method === "POST" && pathname === "/api/auth/login") {
-        if (config.passwordAuthEnabled === false) {
-          sendJsonError(res, 403, "password_auth_disabled");
-          return;
-        }
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: loginAttemptLimiter,
-            key: `login:attempt:${clientIp}`,
-            error: "login_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (config.passwordAuthEnabled === false) return sendJsonError(res, 403, "password_auth_disabled");
+        if (!applyRateLimit(res, loginAttemptLimiter, `login:attempt:${clientIp}`, "login_rate_limited")) return;
         const body = (await readJsonBody<{ username?: string; password?: string }>(req)) ?? {};
         const username =
           typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
@@ -7062,21 +6904,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       // ── Signup (password-based registration) ──────────────────────
       if (method === "POST" && pathname === "/api/auth/signup") {
-        if (config.passwordAuthEnabled === false) {
-          sendJsonError(res, 403, "password_auth_disabled");
-          return;
-        }
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: loginAttemptLimiter,
-            key: `signup:attempt:${clientIp}`,
-            error: "signup_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (config.passwordAuthEnabled === false) return sendJsonError(res, 403, "password_auth_disabled");
+        if (!applyRateLimit(res, loginAttemptLimiter, `signup:attempt:${clientIp}`, "signup_rate_limited")) return;
         const body =
           (await readJsonBody<{
             email?: string;
@@ -7097,10 +6926,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           typeof body.intent_app === "string" ? body.intent_app.trim().toLowerCase() : "";
 
         // Validate required fields
-        if (!email || !email.includes("@")) {
-          sendJson(res, 400, { ok: false, error: "invalid_email" });
-          return;
-        }
+        if (!email || !email.includes("@")) return sendJsonError(res, 400, "invalid_email");
         if (!password || password.length < 6) {
           sendJson(res, 400, {
             ok: false,
@@ -7109,22 +6935,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           return;
         }
-        if (!username || username.length < 2) {
-          sendJson(res, 400, { ok: false, error: "invalid_username" });
-          return;
-        }
+        if (!username || username.length < 2) return sendJsonError(res, 400, "invalid_username");
 
         // Check for existing user with same email or username
         const existingByEmail = store.getUserByEmail(email);
-        if (existingByEmail) {
-          sendJson(res, 409, { ok: false, error: "email_already_registered" });
-          return;
-        }
+        if (existingByEmail) return sendJsonError(res, 409, "email_already_registered");
         const existingByUsername = store.getUserByUsername(username);
-        if (existingByUsername) {
-          sendJson(res, 409, { ok: false, error: "username_already_taken" });
-          return;
-        }
+        if (existingByUsername) return sendJsonError(res, 409, "username_already_taken");
 
         // Create user
         const userId = `user-${randomUUID().slice(0, 12)}`;
@@ -7242,14 +7059,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && productDetailRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         const productId = decodeURIComponent(productDetailRouteMatch[1] ?? "").trim();
-        if (!productId) {
-          sendJson(res, 400, { ok: false, error: "missing_product_id" });
-          return;
-        }
+        if (!productId) return sendJsonError(res, 400, "missing_product_id");
         const product = store.getProduct(productId);
         if (!product || !isProductVisibleToPrincipal(product, session?.principal ?? null)) {
-          sendJson(res, 404, { ok: false, error: "product_not_found" });
-          return;
+          return sendJsonError(res, 404, "product_not_found");
         }
         const plans = store.listProductPlans(productId);
         sendJson(res, 200, {
@@ -7278,14 +7091,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && productPlansRouteMatch) {
         const session = readSession({ req, config, sessions, store });
         const productId = decodeURIComponent(productPlansRouteMatch[1] ?? "").trim();
-        if (!productId) {
-          sendJson(res, 400, { ok: false, error: "missing_product_id" });
-          return;
-        }
+        if (!productId) return sendJsonError(res, 400, "missing_product_id");
         const product = store.getProduct(productId);
         if (!product || !isProductVisibleToPrincipal(product, session?.principal ?? null)) {
-          sendJson(res, 404, { ok: false, error: "product_not_found" });
-          return;
+          return sendJsonError(res, 404, "product_not_found");
         }
         const plans = store.listProductPlans(productId);
         sendJson(res, 200, {
@@ -7363,10 +7172,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/apps/owned") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const accounts = store.getAccountsForUser(session.principal.userId);
         const productsById = new Map(
           store
@@ -7423,19 +7229,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const appPurchaseRouteMatch = pathname.match(/^\/api\/apps\/([^/]+)\/purchase$/);
       if (method === "POST" && appPurchaseRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const appId = normalizeAppId(decodeURIComponent(appPurchaseRouteMatch[1] ?? ""));
-        if (!isValidAppId(appId)) {
-          sendJsonError(res, 400, "invalid_app_id");
-          return;
-        }
+        if (!isValidAppId(appId)) return sendJsonError(res, 400, "invalid_app_id");
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJsonError(res, 404, "app_not_found");
-          return;
+          return sendJsonError(res, 404, "app_not_found");
         }
         const body =
           (await readJsonBody<{
@@ -7449,10 +7248,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         // Create app subscription at account level
         const accounts = store.getAccountsForUser(session.principal.userId);
         const targetAccountId = session.principal.accountId || accounts[0]?.accountId;
-        if (!targetAccountId) {
-          sendJson(res, 400, { ok: false, error: "no_account" });
-          return;
-        }
+        if (!targetAccountId) return sendJsonError(res, 400, "no_account");
         store.createAppSubscription({
           accountId: targetAccountId,
           appId,
@@ -7508,15 +7304,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const appCancelRouteMatch = pathname.match(/^\/api\/apps\/([^/]+)\/cancel$/);
       if (method === "POST" && appCancelRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const appId = normalizeAppId(decodeURIComponent(appCancelRouteMatch[1] ?? ""));
-        if (!isValidAppId(appId)) {
-          sendJson(res, 400, { ok: false, error: "invalid_app_id" });
-          return;
-        }
+        if (!isValidAppId(appId)) return sendJsonError(res, 400, "invalid_app_id");
         const accounts = store.getAccountsForUser(session.principal.userId);
         let cancelled = false;
         for (const account of accounts) {
@@ -7530,10 +7320,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             break;
           }
         }
-        if (!cancelled) {
-          sendJson(res, 404, { ok: false, error: "subscription_not_found" });
-          return;
-        }
+        if (!cancelled) return sendJsonError(res, 404, "subscription_not_found");
         sendJson(res, 200, {
           ok: true,
           app_id: appId,
@@ -7544,10 +7331,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/servers") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const { activeAccount } = resolveAccessibleAccountsForSession(session);
         const allServers = activeAccount
           ? store.getServersForAccount(activeAccount.accountId)
@@ -7579,30 +7363,21 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/servers/select") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const selectBody =
           (await readJsonBody<{ server_id?: string }>(req)) ?? {};
         const selectServerId =
           typeof selectBody.server_id === "string"
             ? selectBody.server_id.trim()
             : "";
-        if (!selectServerId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!selectServerId) return sendJsonError(res, 400, "missing_server_id");
         const userServers = store.getServersForUser(
           session.principal.userId,
         );
         const targetServer = userServers.find(
           (s) => s.serverId === selectServerId,
         );
-        if (!targetServer) {
-          sendJsonError(res, 404, "server_not_found");
-          return;
-        }
+        if (!targetServer) return sendJsonError(res, 404, "server_not_found");
         const selectPrincipal: Principal = {
           ...session.principal,
           serverId: targetServer.serverId,
@@ -7620,14 +7395,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/servers") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
-        if (!isServerCreatorAuthorized(session.principal)) {
-          sendJsonError(res, 403, "server_creation_forbidden");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
+        if (!isServerCreatorAuthorized(session.principal)) return sendJsonError(res, 403, "server_creation_forbidden");
         const body =
           (await readJsonBody<{
             server_id?: string;
@@ -7646,23 +7415,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             ? body.server_id.trim()
             : undefined;
         const requestedServerClass = parseRequestedServerClass(body.server_class);
-        if (!requestedServerClass) {
-          sendJsonError(res, 400, "invalid_server_class");
-          return;
-        }
+        if (!requestedServerClass) return sendJsonError(res, 400, "invalid_server_class");
         const requestedDeploymentClass = parseRequestedServerDeploymentClass(body.deployment_class);
-        if (!requestedDeploymentClass) {
-          sendJsonError(res, 400, "invalid_deployment_class");
-          return;
-        }
+        if (!requestedDeploymentClass) return sendJsonError(res, 400, "invalid_deployment_class");
         try {
           // Get or create account for the user
           const accounts = store.getAccountsForUser(session.principal.userId);
           const accountId = session.principal.accountId || accounts[0]?.accountId;
-          if (!accountId) {
-            sendJson(res, 400, { ok: false, error: "no_account" });
-            return;
-          }
+          if (!accountId) return sendJsonError(res, 400, "no_account");
           const tenantId = `t-${randomUUID().slice(0, 12)}`;
           const createdServer = store.createServer({
             serverId: requestedServerId,
@@ -7719,21 +7479,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (serverRecoveryPointsRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverRecoveryPointsRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         if (method === "GET") {
           const access = resolveServerReadAccess({ session, serverId });
-          if (!access.ok) {
-            sendJsonError(res, access.status, access.error);
-            return;
-          }
+          if (!access.ok) return sendJsonError(res, access.status, access.error);
           const items = store.listServerRecoveryPoints(access.server.serverId);
           sendJson(res, 200, {
             ok: true,
@@ -7756,20 +7507,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           const body =
             (await readJsonBody<{ label?: string; notes?: string | null }>(req)) ?? {};
           const label = typeof body.label === "string" ? body.label.trim() : "";
-          if (!label) {
-            sendJsonError(res, 400, "missing_recovery_point_label");
-            return;
-          }
+          if (!label) return sendJsonError(res, 400, "missing_recovery_point_label");
           const created = await createNamedRecoveryPoint({
             session,
             serverId,
             label,
             notes: typeof body.notes === "string" ? body.notes.trim() : null,
           });
-          if (!created.ok) {
-            sendJsonError(res, created.status, created.error);
-            return;
-          }
+          if (!created.ok) return sendJsonError(res, created.status, created.error);
           sendJson(res, 200, {
             ok: true,
             server_id: created.recoveryPoint.serverId,
@@ -7794,20 +7539,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverArchiveRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/archive$/);
       if (method === "POST" && serverArchiveRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverArchiveRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const archived = await archiveServer({ session, serverId });
-        if (!archived.ok) {
-          sendJsonError(res, archived.status, archived.error);
-          return;
-        }
+        if (!archived.ok) return sendJsonError(res, archived.status, archived.error);
         sendJson(res, 200, {
           ok: true,
           server_id: archived.server.serverId,
@@ -7822,20 +7558,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverRestoreRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/restore$/);
       if (method === "POST" && serverRestoreRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverRestoreRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const restored = await restoreServer({ session, serverId });
-        if (!restored.ok) {
-          sendJsonError(res, restored.status, restored.error);
-          return;
-        }
+        if (!restored.ok) return sendJsonError(res, restored.status, restored.error);
         sendJson(res, 200, {
           ok: true,
           server_id: restored.server.serverId,
@@ -7850,25 +7577,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverDestroyRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/destroy$/);
       if (method === "POST" && serverDestroyRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverDestroyRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const body = (await readJsonBody<{ confirm?: boolean }>(req)) ?? {};
-        if (body.confirm !== true) {
-          sendJsonError(res, 409, "destructive_confirmation_required");
-          return;
-        }
+        if (body.confirm !== true) return sendJsonError(res, 409, "destructive_confirmation_required");
         const destroyed = await destroyServer({ session, serverId });
-        if (!destroyed.ok) {
-          sendJsonError(res, destroyed.status, destroyed.error);
-          return;
-        }
+        if (!destroyed.ok) return sendJsonError(res, destroyed.status, destroyed.error);
         sendJson(res, 200, {
           ok: true,
           server_id: destroyed.server.serverId,
@@ -7883,24 +7598,15 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)$/);
       if (serverRouteMatch && serverRouteMatch[1] !== "create" && serverRouteMatch[1] !== "provisioning") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         if (method === "GET") {
           const access = resolveServerReadAccess({
             session,
             serverId,
           });
-          if (!access.ok) {
-            sendJsonError(res, access.status, access.error);
-            return;
-          }
+          if (!access.ok) return sendJsonError(res, access.status, access.error);
           const installs = store.getServerEffectiveAppInstalls(serverId);
           sendJson(res, 200, {
             ok: true,
@@ -7926,20 +7632,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             session,
             serverId,
           });
-          if (!access.ok) {
-            sendJsonError(res, access.status, access.error);
-            return;
-          }
+          if (!access.ok) return sendJsonError(res, access.status, access.error);
           const patchBody =
             (await readJsonBody<{ display_name?: string }>(req)) ?? {};
           const newDisplayName =
             typeof patchBody.display_name === "string" && patchBody.display_name.trim()
               ? patchBody.display_name.trim()
               : null;
-          if (!newDisplayName) {
-            sendJsonError(res, 400, "missing_display_name");
-            return;
-          }
+          if (!newDisplayName) return sendJsonError(res, 400, "missing_display_name");
           store.updateServer(access.server.serverId, {
             displayName: newDisplayName,
           });
@@ -7959,24 +7659,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (method === "GET" && serverAppInstallStatusRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAppInstallStatusRouteMatch[1] ?? "").trim();
         const appId = normalizeAppId(decodeURIComponent(serverAppInstallStatusRouteMatch[2] ?? ""));
-        if (!serverId || !isValidAppId(appId)) {
-          sendJsonError(res, 400, "invalid_install_status_request");
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJsonError(res, context.status, context.error);
-          return;
-        }
+        if (!serverId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_install_status_request");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         const entitlement =
           appId === "console"
             ? { status: "active" as const }
@@ -8003,33 +7691,20 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverAppInstallRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/apps\/([^/]+)\/install$/);
       if (method === "POST" && serverAppInstallRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAppInstallRouteMatch[1] ?? "").trim();
         const appId = normalizeAppId(decodeURIComponent(serverAppInstallRouteMatch[2] ?? ""));
-        if (!serverId || !isValidAppId(appId)) {
-          sendJsonError(res, 400, "invalid_install_request");
-          return;
-        }
-        if (appId === "console") {
-          sendJsonError(res, 400, "system_app_install_not_allowed");
-          return;
-        }
+        if (!serverId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_install_request");
+        if (appId === "console") return sendJsonError(res, 400, "system_app_install_not_allowed");
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJsonError(res, 404, "app_not_found");
-          return;
+          return sendJsonError(res, 404, "app_not_found");
         }
         const access = resolveServerAdminAccess({
           session,
           serverId,
         });
-        if (!access.ok) {
-          sendJsonError(res, access.status, access.error);
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         // Use new SSH/SCP-based install pipeline
         const installed = await installAppOnServer({
           serverId,
@@ -8063,23 +7738,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverAdaptersRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/adapters$/);
       if (method === "GET" && serverAdaptersRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAdaptersRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJson(res, 400, { ok: false, error: "missing_server_id" });
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, { ok: false, error: context.error });
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         const installs = store.getServerPackageInstalls(serverId, "adapter");
         sendJson(res, 200, {
           ok: true,
@@ -8100,24 +7763,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (method === "GET" && serverAdapterInstallStatusRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAdapterInstallStatusRouteMatch[1] ?? "").trim();
         const adapterId = decodeURIComponent(serverAdapterInstallStatusRouteMatch[2] ?? "").trim();
-        if (!serverId || !adapterId) {
-          sendJson(res, 400, { ok: false, error: "invalid_install_status_request" });
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, { ok: false, error: context.error });
-          return;
-        }
+        if (!serverId || !adapterId) return sendJsonError(res, 400, "invalid_install_status_request");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         const install = store.getServerPackageInstall(serverId, "adapter", adapterId);
         sendJson(res, 200, {
           ok: true,
@@ -8136,21 +7787,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (method === "POST" && serverAdapterInstallRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAdapterInstallRouteMatch[1] ?? "").trim();
         const adapterId = decodeURIComponent(serverAdapterInstallRouteMatch[2] ?? "").trim();
-        if (!serverId || !adapterId) {
-          sendJson(res, 400, { ok: false, error: "invalid_install_request" });
-          return;
-        }
+        if (!serverId || !adapterId) return sendJsonError(res, 400, "invalid_install_request");
         const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) {
-          sendJson(res, access.status, { ok: false, error: access.error });
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         const body = (await readJsonBody<{ version?: string }>(req)) ?? {};
         const installed = await installAdapterOnServer({
           serverId,
@@ -8185,28 +7827,16 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (method === "POST" && serverAdapterUpgradeRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAdapterUpgradeRouteMatch[1] ?? "").trim();
         const adapterId = decodeURIComponent(serverAdapterUpgradeRouteMatch[2] ?? "").trim();
-        if (!serverId || !adapterId) {
-          sendJson(res, 400, { ok: false, error: "invalid_upgrade_request" });
-          return;
-        }
+        if (!serverId || !adapterId) return sendJsonError(res, 400, "invalid_upgrade_request");
         const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) {
-          sendJson(res, access.status, { ok: false, error: access.error });
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         const body = (await readJsonBody<{ target_version?: string }>(req)) ?? {};
         const targetVersion =
           typeof body.target_version === "string" ? body.target_version.trim() : "";
-        if (!targetVersion) {
-          sendJson(res, 400, { ok: false, error: "missing_target_version" });
-          return;
-        }
+        if (!targetVersion) return sendJsonError(res, 400, "missing_target_version");
         const upgraded = await upgradeAdapterOnServer({
           serverId,
           adapterId,
@@ -8236,21 +7866,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "DELETE" && serverAdapterInstallRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAdapterInstallRouteMatch[1] ?? "").trim();
         const adapterId = decodeURIComponent(serverAdapterInstallRouteMatch[2] ?? "").trim();
-        if (!serverId || !adapterId) {
-          sendJson(res, 400, { ok: false, error: "invalid_uninstall_request" });
-          return;
-        }
+        if (!serverId || !adapterId) return sendJsonError(res, 400, "invalid_uninstall_request");
         const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) {
-          sendJson(res, access.status, { ok: false, error: access.error });
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         const uninstalled = await uninstallAdapterFromServer({
           serverId,
           adapterId,
@@ -8278,32 +7899,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverAppUpgradeRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/apps\/([^/]+)\/upgrade$/);
       if (method === "POST" && serverAppUpgradeRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAppUpgradeRouteMatch[1] ?? "").trim();
         const appId = normalizeAppId(decodeURIComponent(serverAppUpgradeRouteMatch[2] ?? ""));
-        if (!serverId || !isValidAppId(appId)) {
-          sendJson(res, 400, { ok: false, error: "invalid_upgrade_request" });
-          return;
-        }
-        if (appId === "console") {
-          sendJson(res, 400, { ok: false, error: "system_app_upgrade_not_allowed" });
-          return;
-        }
+        if (!serverId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_upgrade_request");
+        if (appId === "console") return sendJsonError(res, 400, "system_app_upgrade_not_allowed");
         const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) {
-          sendJson(res, access.status, { ok: false, error: access.error });
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         const body = (await readJsonBody<{ target_version?: string }>(req)) ?? {};
         const targetVersion =
           typeof body.target_version === "string" ? body.target_version.trim() : "";
-        if (!targetVersion) {
-          sendJson(res, 400, { ok: false, error: "missing_target_version" });
-          return;
-        }
+        if (!targetVersion) return sendJsonError(res, 400, "missing_target_version");
         const upgraded = await upgradeAppOnServer({
           serverId,
           appId,
@@ -8334,25 +7940,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       // App uninstall: DELETE /api/servers/:id/apps/:appId/install
       if (method === "DELETE" && serverAppInstallRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAppInstallRouteMatch[1] ?? "").trim();
         const appId = normalizeAppId(decodeURIComponent(serverAppInstallRouteMatch[2] ?? ""));
-        if (!serverId || !isValidAppId(appId)) {
-          sendJson(res, 400, { ok: false, error: "invalid_uninstall_request" });
-          return;
-        }
-        if (appId === "console") {
-          sendJson(res, 400, { ok: false, error: "system_app_uninstall_not_allowed" });
-          return;
-        }
+        if (!serverId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_uninstall_request");
+        if (appId === "console") return sendJsonError(res, 400, "system_app_uninstall_not_allowed");
         const access = resolveServerAdminAccess({ session, serverId });
-        if (!access.ok) {
-          sendJson(res, access.status, { ok: false, error: access.error });
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         // Use new SSH-based uninstall
         const uninstalled = await uninstallAppFromServer({
           serverId,
@@ -8381,31 +7975,19 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const serverAppsRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/apps$/);
       if (method === "GET" && serverAppsRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverAppsRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const access = resolveServerReadAccess({
           session,
           serverId,
         });
-        if (!access.ok) {
-          sendJsonError(res, access.status, access.error);
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         let runtimeApps:
           | Awaited<ReturnType<typeof probeRuntimeJsonEndpoint>>
           | { ok: false; status: number; body: { ok: false; error: string } };
         if (serverSupportsActiveRuntime(access.server.status)) {
-          const context = resolveActiveServerContext({
-            session,
-            requestedServerId: serverId,
-          });
+          const context = resolveActiveServerContext(session, serverId);
           runtimeApps = context.ok
             ? await probeRuntimeJsonEndpoint({
                 runtime: context.serverRuntime,
@@ -8512,10 +8094,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/entry/execute") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const body =
           (await readJsonBody<{
             app_id?: string;
@@ -8527,14 +8106,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const entrySource = readOptionalString(body.entry_source) ?? null;
         const requestedServerId = readOptionalString(body.server_id) ?? null;
         const createNewServer = body.create_new_server === true;
-        if (!appId || !isValidAppId(appId)) {
-          sendJsonError(res, 400, "invalid_app_id");
-          return;
-        }
+        if (!appId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_app_id");
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJsonError(res, 404, "app_not_found");
-          return;
+          return sendJsonError(res, 404, "app_not_found");
         }
         const planResult = resolveEntryActionPlan({
           store: store,
@@ -8542,10 +8117,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           appId,
           requestedServerId,
         });
-        if (!planResult.ok) {
-          sendJsonError(res, planResult.status, planResult.error);
-          return;
-        }
+        if (!planResult.ok) return sendJsonError(res, planResult.status, planResult.error);
         const requestedAction: EntryResolveAction = createNewServer
           ? "create_server_and_install"
           : planResult.plan.action;
@@ -8586,10 +8158,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             }
           }
           if (requestedAction === "purchase_app_then_install" || requestedAction === "install_on_selected_server") {
-            if (!targetServerId) {
-              sendJsonError(res, 409, "server_selection_required");
-              return;
-            }
+            if (!targetServerId) return sendJsonError(res, 409, "server_selection_required");
             // Check entitlement via account-level app subscription
             const targetServer = store.getServer(targetServerId);
             const targetAccountId = targetServer?.accountId;
@@ -8643,10 +8212,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         }
 
         if (targetServerId && activeSession.principal.serverId !== targetServerId) {
-          const context = resolveActiveServerContext({
-            session: activeSession,
-            requestedServerId: targetServerId,
-          });
+          const context = resolveActiveServerContext(activeSession, targetServerId);
           if (context.ok) {
             activeSession = context.session;
           }
@@ -8678,10 +8244,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         let runtimeAppPresent: boolean | null = null;
         let runtimeAppKind: string | null = null;
         if (finalServerId && finalInstallStatus === "installed") {
-          const finalContext = resolveActiveServerContext({
-            session: activeSession,
-            requestedServerId: finalServerId,
-          });
+          const finalContext = resolveActiveServerContext(activeSession, finalServerId);
           if (finalContext.ok) {
             const runtimeApps = await probeRuntimeJsonEndpoint({
               runtime: finalContext.serverRuntime,
@@ -8755,21 +8318,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/entry/resolve") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const appId = normalizeAppId(url.searchParams.get("app_id") ?? "");
         const entrySource = (url.searchParams.get("entry_source") ?? "").trim() || null;
         const requestedServerId = (url.searchParams.get("server_id") ?? "").trim() || null;
-        if (!appId || !isValidAppId(appId)) {
-          sendJsonError(res, 400, "invalid_app_id");
-          return;
-        }
+        if (!appId || !isValidAppId(appId)) return sendJsonError(res, 400, "invalid_app_id");
         const product = store.getProduct(appId);
         if (!product || !isProductVisibleToPrincipal(product, session.principal)) {
-          sendJsonError(res, 404, "app_not_found");
-          return;
+          return sendJsonError(res, 404, "app_not_found");
         }
         const planResult = resolveEntryActionPlan({
           store: store,
@@ -8777,10 +8333,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           appId,
           requestedServerId,
         });
-        if (!planResult.ok) {
-          sendJsonError(res, planResult.status, planResult.error);
-          return;
-        }
+        if (!planResult.ok) return sendJsonError(res, planResult.status, planResult.error);
         sendJson(res, 200, {
           ok: true,
           app_id: appId,
@@ -8800,23 +8353,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (serverRuntimeTokenRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverRuntimeTokenRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const access = resolveServerAdminAccess({
           session,
           serverId: serverId,
         });
-        if (!access.ok) {
-          sendJsonError(res, access.status, access.error);
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         if (method === "DELETE") {
           store.updateServer(access.server.serverId, {
             runtimeAuthToken: "",
@@ -8844,29 +8388,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (method === "POST" && serverRuntimeTokenSetRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverRuntimeTokenSetRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const access2 = resolveServerAdminAccess({
           session,
           serverId: serverId,
         });
-        if (!access2.ok) {
-          sendJsonError(res, access2.status, access2.error);
-          return;
-        }
+        if (!access2.ok) return sendJsonError(res, access2.status, access2.error);
         const body = (await readJsonBody<{ token?: string }>(req)) ?? {};
         const token = typeof body.token === "string" ? body.token.trim() : "";
-        if (!token) {
-          sendJsonError(res, 400, "missing_runtime_auth_token");
-          return;
-        }
+        if (!token) return sendJsonError(res, 400, "missing_runtime_auth_token");
         store.updateServer(access2.server.serverId, {
           runtimeAuthToken: token,
         });
@@ -8890,23 +8422,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       );
       if (method === "POST" && serverRuntimeTokenRotateRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(serverRuntimeTokenRotateRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const access3 = resolveServerAdminAccess({
           session,
           serverId: serverId,
         });
-        if (!access3.ok) {
-          sendJsonError(res, access3.status, access3.error);
-          return;
-        }
+        if (!access3.ok) return sendJsonError(res, access3.status, access3.error);
         const rotatedToken = randomToken(40);
         store.updateServer(access3.server.serverId, {
           runtimeAuthToken: rotatedToken,
@@ -8928,14 +8451,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/operator/servers") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
-        if (!hasGlobalOperatorAccess(session.principal)) {
-          sendJsonError(res, 403, "operator_forbidden");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
+        if (!hasGlobalOperatorAccess(session.principal)) return sendJsonError(res, 403, "operator_forbidden");
         const items = store.listAllServers().map((server) => {
           const memberCount = store.countAccountMembers(server.accountId);
           const usage = store.getServerUsageSummary({
@@ -8978,23 +8495,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const launchDiagnosticsRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/launch-diagnostics$/);
       if (method === "GET" && launchDiagnosticsRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(launchDiagnosticsRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJsonError(res, context.status, context.error);
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         const [runtimeHealthInitial, runtimeApps] = await Promise.all([
           probeRuntimeJsonEndpoint({
             runtime: context.serverRuntime,
@@ -9093,23 +8598,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const usageRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/usage$/);
       if (method === "GET" && usageRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(usageRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJsonError(res, context.status, context.error);
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         const usage = store.getServerUsageSummary({
           serverId: context.server.serverId,
           windowDays: 30,
@@ -9130,26 +8623,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const billingCheckoutRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/checkout-session$/);
       if (method === "POST" && billingCheckoutRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(billingCheckoutRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJsonError(res, context.status, context.error);
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          sendJsonError(res, 403, "billing_forbidden");
-          return;
+          return sendJsonError(res, 403, "billing_forbidden");
         }
         const body =
           (await readJsonBody<{
@@ -9199,26 +8679,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const billingSubscriptionRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/subscription$/);
       if (method === "GET" && billingSubscriptionRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(billingSubscriptionRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJsonError(res, context.status, context.error);
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          sendJsonError(res, 403, "billing_forbidden");
-          return;
+          return sendJsonError(res, 403, "billing_forbidden");
         }
         const subscription = store.getServerSubscription(context.server.serverId);
         const limits = store.getServerLimitsSummary(context.server.serverId);
@@ -9245,26 +8712,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const billingInvoicesRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/invoices$/);
       if (method === "GET" && billingInvoicesRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(billingInvoicesRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJsonError(res, context.status, context.error);
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         if (!hasAccountAdminRole(context.server.accountId, context.principal.userId) && !hasGlobalOperatorAccess(context.principal)) {
-          sendJsonError(res, 403, "billing_forbidden");
-          return;
+          return sendJsonError(res, 403, "billing_forbidden");
         }
         const invoices = store.listAccountInvoices({
           accountId: context.accountId,
@@ -9294,23 +8748,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const billingEntitlementsRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/entitlements$/);
       if (method === "GET" && billingEntitlementsRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(billingEntitlementsRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJson(res, 400, { ok: false, error: "missing_server_id" });
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, { ok: false, error: context.error });
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         // Resolve entitlements at account level using the first app subscription
         const accountId = context.accountId;
         const appSubs = store.getAppSubscriptionsForAccount(accountId);
@@ -9343,23 +8785,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const billingPlanRouteMatch = pathname.match(/^\/api\/billing\/([^/]+)\/plan$/);
       if (method === "GET" && billingPlanRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(billingPlanRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJson(res, 400, { ok: false, error: "missing_server_id" });
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId: serverId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, { ok: false, error: context.error });
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        const context = resolveActiveServerContext(session, serverId);
+        if (!context.ok) return sendJsonError(res, context.status, context.error);
         const subscription = store.getServerSubscription(context.server.serverId);
         const planId = subscription?.tier ?? "free";
         const plan = store.getProductPlan(planId);
@@ -9393,10 +8823,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (method === "POST" && pathname === "/api/billing/webhook") {
-        if (config.billing.provider === "none") {
-          sendJsonError(res, 404, "billing_unconfigured");
-          return;
-        }
+        if (config.billing.provider === "none") return sendJsonError(res, 404, "billing_unconfigured");
         const rawBody = await readRawBody(req);
         let event: BillingWebhookEvent;
         try {
@@ -9467,29 +8894,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/servers/create") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJson(res, 401, { ok: false, error: "unauthorized" });
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const accountId = session.principal.accountId;
-        if (!accountId) {
-          sendJson(res, 400, { ok: false, error: "no_account" });
-          return;
-        }
+        if (!accountId) return sendJsonError(res, 400, "no_account");
         const body = await readJsonBody(req);
         const bodyRecord = asRecord(body);
         const plan = typeof bodyRecord?.plan === "string" ? bodyRecord.plan : "cax11";
         const displayName = typeof bodyRecord?.display_name === "string" ? (bodyRecord.display_name as string).trim() : "";
         const requestedServerClass = parseRequestedServerClass(bodyRecord?.server_class);
-        if (!requestedServerClass) {
-          sendJson(res, 400, { ok: false, error: "invalid_server_class" });
-          return;
-        }
+        if (!requestedServerClass) return sendJsonError(res, 400, "invalid_server_class");
         const requestedDeploymentClass = parseRequestedServerDeploymentClass(bodyRecord?.deployment_class);
-        if (!requestedDeploymentClass) {
-          sendJson(res, 400, { ok: false, error: "invalid_deployment_class" });
-          return;
-        }
+        if (!requestedDeploymentClass) return sendJsonError(res, 400, "invalid_deployment_class");
         if (requestedDeploymentClass !== "customer_server") {
           sendJson(res, 400, {
             ok: false,
@@ -9499,10 +8914,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           return;
         }
         const provisionProvider = resolveProvisionProviderForServerClass(requestedServerClass);
-        if (!provisionProvider) {
-          sendJson(res, 500, { ok: false, error: "cloud_provider_not_configured" });
-          return;
-        }
+        if (!provisionProvider) return sendJsonError(res, 500, "cloud_provider_not_configured");
 
         // Credit / free-tier check
         const credits = store.getCreditBalance(accountId);
@@ -9632,18 +9044,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && pathname === "/api/internal/provision-callback") {
         const cbAuthHeader = req.headers["authorization"];
         if (typeof cbAuthHeader !== "string" || !cbAuthHeader.startsWith("Bearer prov-")) {
-          sendJson(res, 401, { ok: false, error: "invalid_provision_token" });
-          return;
+          return sendJsonError(res, 401, "invalid_provision_token");
         }
         const provisionToken = cbAuthHeader.slice(7);
         const cbServer = store.getServerByProvisionToken(provisionToken);
-        if (!cbServer) {
-          sendJson(res, 401, { ok: false, error: "invalid_provision_token" });
-          return;
-        }
+        if (!cbServer) return sendJsonError(res, 401, "invalid_provision_token");
         if (cbServer.status !== "provisioning" && cbServer.status !== "recovering") {
-          sendJson(res, 409, { ok: false, error: "server_not_provisioning" });
-          return;
+          return sendJsonError(res, 409, "server_not_provisioning");
         }
 
         const cbBody = await readJsonBody(req);
@@ -9732,20 +9139,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/internal/hosted-runtime-bundle") {
         const authHeader = req.headers["authorization"];
         if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer prov-")) {
-          sendJson(res, 401, { ok: false, error: "invalid_provision_token" });
-          return;
+          return sendJsonError(res, 401, "invalid_provision_token");
         }
         const provisionToken = authHeader.slice(7);
         const provisionedServer = store.getServerByProvisionToken(provisionToken);
-        if (!provisionedServer) {
-          sendJson(res, 401, { ok: false, error: "invalid_provision_token" });
-          return;
-        }
+        if (!provisionedServer) return sendJsonError(res, 401, "invalid_provision_token");
         const bundlePath = resolveHostedRuntimeBundlePath();
-        if (!bundlePath) {
-          sendJson(res, 503, { ok: false, error: "hosted_runtime_bundle_unconfigured" });
-          return;
-        }
+        if (!bundlePath) return sendJsonError(res, 503, "hosted_runtime_bundle_unconfigured");
         let stats: fs.Stats;
         try {
           stats = fs.statSync(bundlePath);
@@ -9753,10 +9153,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           sendJson(res, 404, { ok: false, error: "hosted_runtime_bundle_not_found" });
           return;
         }
-        if (!stats.isFile()) {
-          sendJson(res, 404, { ok: false, error: "hosted_runtime_bundle_not_found" });
-          return;
-        }
+        if (!stats.isFile()) return sendJsonError(res, 404, "hosted_runtime_bundle_not_found");
         const fileName = path.basename(bundlePath).replace(/"/g, "");
         res.statusCode = 200;
         res.setHeader("content-type", "application/gzip");
@@ -9765,10 +9162,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         res.setHeader("cache-control", "no-store");
         const stream = fs.createReadStream(bundlePath);
         stream.on("error", () => {
-          if (!res.headersSent) {
-            sendJson(res, 500, { ok: false, error: "hosted_runtime_bundle_read_failed" });
-            return;
-          }
+          if (!res.headersSent) return sendJsonError(res, 500, "hosted_runtime_bundle_read_failed");
           res.destroy();
         });
         stream.pipe(res);
@@ -9778,15 +9172,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "POST" && pathname === "/api/internal/bootstrap-progress") {
         const authHeader = req.headers["authorization"];
         if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer prov-")) {
-          sendJson(res, 401, { ok: false, error: "invalid_provision_token" });
-          return;
+          return sendJsonError(res, 401, "invalid_provision_token");
         }
         const provisionToken = authHeader.slice(7);
         const provisionedServer = store.getServerByProvisionToken(provisionToken);
-        if (!provisionedServer) {
-          sendJson(res, 401, { ok: false, error: "invalid_provision_token" });
-          return;
-        }
+        if (!provisionedServer) return sendJsonError(res, 401, "invalid_provision_token");
         const body = (await readJsonBody<{ stage?: string; detail?: string }>(req)) ?? {};
         const stage = normalizeText(body.stage) || "unknown";
         const detail = normalizeText(body.detail);
@@ -9799,10 +9189,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/plans") {
         const requestedServerClass = parseRequestedServerClass(url.searchParams.get("server_class"));
-        if (!requestedServerClass) {
-          sendJson(res, 400, { ok: false, error: "invalid_server_class" });
-          return;
-        }
+        if (!requestedServerClass) return sendJsonError(res, 400, "invalid_server_class");
         const provisionProvider = resolveProvisionProviderForServerClass(requestedServerClass);
         const plans = provisionProvider?.provider.listPlans() ?? [];
         sendJson(res, 200, {
@@ -9823,10 +9210,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "GET" && pathname === "/api/servers/provisioning/status") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         if (!autoProvisioner) {
           sendJson(res, 200, {
             ok: true,
@@ -9884,28 +9268,16 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const inviteRevokeRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/invites\/([^/]+)$/);
       if (method === "DELETE" && inviteRevokeRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(inviteRevokeRouteMatch[1] ?? "").trim();
         const inviteId = decodeURIComponent(inviteRevokeRouteMatch[2] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
-        if (!inviteId) {
-          sendJsonError(res, 400, "missing_invite_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
+        if (!inviteId) return sendJsonError(res, 400, "missing_invite_id");
         const access = resolveServerAdminAccess({
           session,
           serverId: serverId,
         });
-        if (!access.ok) {
-          sendJsonError(res, access.status, access.error);
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         const revoked = store.revokeInvite(inviteId);
         sendJson(res, revoked ? 200 : 404, {
           ok: revoked,
@@ -9925,23 +9297,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const inviteRouteMatch = pathname.match(/^\/api\/servers\/([^/]+)\/invites$/);
       if (inviteRouteMatch) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const serverId = decodeURIComponent(inviteRouteMatch[1] ?? "").trim();
-        if (!serverId) {
-          sendJsonError(res, 400, "missing_server_id");
-          return;
-        }
+        if (!serverId) return sendJsonError(res, 400, "missing_server_id");
         const access = resolveServerAdminAccess({
           session,
           serverId: serverId,
         });
-        if (!access.ok) {
-          sendJsonError(res, access.status, access.error);
-          return;
-        }
+        if (!access.ok) return sendJsonError(res, access.status, access.error);
         if (method === "GET") {
           // Invites are now at account level
           sendJson(res, 200, {
@@ -10034,16 +9397,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/invites/redeem") {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
         const body = (await readJsonBody<{ token?: string }>(req)) ?? {};
         const token = typeof body.token === "string" ? body.token.trim() : "";
-        if (!token) {
-          sendJsonError(res, 400, "missing_invite_token");
-          return;
-        }
+        if (!token) return sendJsonError(res, 400, "missing_invite_token");
         try {
           const redeemed = store.redeemInvite({
             token,
@@ -10083,10 +9440,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (method === "GET" && pathname === "/api/auth/oidc/start") {
-        if (!config.oidcEnabled) {
-          sendJsonError(res, 400, "oidc_disabled");
-          return;
-        }
+        if (!config.oidcEnabled) return sendJsonError(res, 400, "oidc_disabled");
         const provider = url.searchParams.get("provider") ?? "default";
         const oidcProductId = url.searchParams.get("product") ?? url.searchParams.get("flavor") ?? undefined;
         try {
@@ -10106,17 +9460,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (method === "GET" && pathname.startsWith("/api/auth/oidc/callback/")) {
-        if (!config.oidcEnabled) {
-          sendJsonError(res, 400, "oidc_disabled");
-          return;
-        }
+        if (!config.oidcEnabled) return sendJsonError(res, 400, "oidc_disabled");
         const provider = pathname.slice("/api/auth/oidc/callback/".length).trim();
         const state = url.searchParams.get("state") ?? "";
         const code = url.searchParams.get("code") ?? "";
-        if (!provider || !state || !code) {
-          sendJsonError(res, 400, "missing_oidc_callback_params");
-          return;
-        }
+        if (!provider || !state || !code) return sendJsonError(res, 400, "missing_oidc_callback_params");
         try {
           // Phase 1 — resolve identity WITHOUT blocking on provisioning.
           // For existing users with a tenant this is instant.  For brand-new
@@ -10459,13 +9807,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (!install || install.status !== "installed") {
           sendJsonError(res, 403, "app_not_installed_on_server");
           logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             error: "app_not_installed_on_server",
           });
@@ -10478,13 +9820,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (!ownerResult.ok) {
           sendJsonError(res, ownerResult.status, ownerResult.error);
           logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             error: ownerResult.error,
           });
@@ -10496,13 +9832,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           if (profile.service !== managedContext.service) {
             sendJsonError(res, 400, "service_mismatch");
             logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-              request_id: requestId,
-              server_id: managedContext.server.serverId,
-              tenant_id: managedContext.tenantId,
-              entity_id: managedContext.entityId,
-              app_id: managedContext.appId,
-              adapter_id: managedContext.adapterId,
-              auth_method_id: managedContext.authMethodId,
+              ...managedEventFields(requestId, managedContext),
               managed_profile_id: profile.managedProfileId,
               owner_kind: owner.ownerKind,
               error: "service_mismatch",
@@ -10512,13 +9842,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           if (profile.flowKind !== "oauth2") {
             sendJsonError(res, 409, "managed_profile_flow_not_supported");
             logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-              request_id: requestId,
-              server_id: managedContext.server.serverId,
-              tenant_id: managedContext.tenantId,
-              entity_id: managedContext.entityId,
-              app_id: managedContext.appId,
-              adapter_id: managedContext.adapterId,
-              auth_method_id: managedContext.authMethodId,
+              ...managedEventFields(requestId, managedContext),
               managed_profile_id: profile.managedProfileId,
               owner_kind: owner.ownerKind,
               error: "managed_profile_flow_not_supported",
@@ -10527,13 +9851,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           }
           sendJson(res, 200, buildManagedConnectionMetadataResponse(profile));
           logFrontdoorEvent("managed_connection_profile_metadata_resolved", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: profile.managedProfileId,
             auth_via: managedContext.authVia,
             owner_kind: owner.ownerKind,
@@ -10547,13 +9865,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           sendJson(res, relayed.status, relayed.payload);
           logFrontdoorEvent("managed_connection_profile_metadata_resolved", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             auth_via: managedContext.authVia,
             owner_kind: owner.ownerKind,
@@ -10563,13 +9875,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         } catch (error) {
           sendJsonError(res, 502, "product_control_plane_relay_failed");
           logFrontdoorEvent("managed_connection_profile_metadata_rejected", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             owner_kind: owner.ownerKind,
             error: String(error),
@@ -10615,13 +9921,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (!code || !redirectUri) {
           sendJsonError(res, 400, "missing_exchange_params");
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             error: "missing_exchange_params",
           });
@@ -10631,13 +9931,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (!install || install.status !== "installed") {
           sendJsonError(res, 403, "app_not_installed_on_server");
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             error: "app_not_installed_on_server",
           });
@@ -10650,13 +9944,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (!ownerResult.ok) {
           sendJsonError(res, ownerResult.status, ownerResult.error);
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             error: ownerResult.error,
           });
@@ -10668,13 +9956,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           if (profile.service !== managedContext.service) {
             sendJsonError(res, 400, "service_mismatch");
             logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-              request_id: requestId,
-              server_id: managedContext.server.serverId,
-              tenant_id: managedContext.tenantId,
-              entity_id: managedContext.entityId,
-              app_id: managedContext.appId,
-              adapter_id: managedContext.adapterId,
-              auth_method_id: managedContext.authMethodId,
+              ...managedEventFields(requestId, managedContext),
               managed_profile_id: profile.managedProfileId,
               owner_kind: owner.ownerKind,
               error: "service_mismatch",
@@ -10684,13 +9966,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           if (profile.flowKind !== "oauth2") {
             sendJsonError(res, 409, "managed_profile_flow_not_supported");
             logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-              request_id: requestId,
-              server_id: managedContext.server.serverId,
-              tenant_id: managedContext.tenantId,
-              entity_id: managedContext.entityId,
-              app_id: managedContext.appId,
-              adapter_id: managedContext.adapterId,
-              auth_method_id: managedContext.authMethodId,
+              ...managedEventFields(requestId, managedContext),
               managed_profile_id: profile.managedProfileId,
               owner_kind: owner.ownerKind,
               error: "managed_profile_flow_not_supported",
@@ -10705,13 +9981,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             });
             sendJson(res, 200, exchanged);
             logFrontdoorEvent("managed_connection_profile_exchange_succeeded", {
-              request_id: requestId,
-              server_id: managedContext.server.serverId,
-              tenant_id: managedContext.tenantId,
-              entity_id: managedContext.entityId,
-              app_id: managedContext.appId,
-              adapter_id: managedContext.adapterId,
-              auth_method_id: managedContext.authMethodId,
+              ...managedEventFields(requestId, managedContext),
               managed_profile_id: profile.managedProfileId,
               auth_via: managedContext.authVia,
               owner_kind: owner.ownerKind,
@@ -10719,13 +9989,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           } catch (error) {
             sendJsonError(res, 502, String(error));
             logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-              request_id: requestId,
-              server_id: managedContext.server.serverId,
-              tenant_id: managedContext.tenantId,
-              entity_id: managedContext.entityId,
-              app_id: managedContext.appId,
-              adapter_id: managedContext.adapterId,
-              auth_method_id: managedContext.authMethodId,
+              ...managedEventFields(requestId, managedContext),
               managed_profile_id: profile.managedProfileId,
               owner_kind: owner.ownerKind,
               error: String(error),
@@ -10754,13 +10018,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           sendJson(res, relayed.status, relayed.payload);
           logFrontdoorEvent("managed_connection_profile_exchange_succeeded", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             auth_via: managedContext.authVia,
             owner_kind: owner.ownerKind,
@@ -10770,13 +10028,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         } catch (error) {
           sendJsonError(res, 502, "product_control_plane_relay_failed");
           logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
-            request_id: requestId,
-            server_id: managedContext.server.serverId,
-            tenant_id: managedContext.tenantId,
-            entity_id: managedContext.entityId,
-            app_id: managedContext.appId,
-            adapter_id: managedContext.adapterId,
-            auth_method_id: managedContext.authMethodId,
+            ...managedEventFields(requestId, managedContext),
             managed_profile_id: managedContext.managedProfileId,
             owner_kind: owner.ownerKind,
             error: String(error),
@@ -10813,12 +10065,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (!install || install.status !== "installed") {
           sendJsonError(res, 403, "app_not_installed_on_server");
           logFrontdoorEvent("product_control_plane_call_rejected", {
-            request_id: requestId,
-            server_id: callContext.server.serverId,
-            tenant_id: callContext.tenantId,
-            entity_id: callContext.entityId,
-            app_id: callContext.appId,
-            operation: callContext.operation,
+            ...callEventFields(requestId, callContext),
             error: "app_not_installed_on_server",
           });
           return;
@@ -10830,12 +10077,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (platformOwned) {
           sendJson(res, platformOwned.status, platformOwned.payload);
           logFrontdoorEvent("product_control_plane_call_fulfilled", {
-            request_id: requestId,
-            server_id: callContext.server.serverId,
-            tenant_id: callContext.tenantId,
-            entity_id: callContext.entityId,
-            app_id: callContext.appId,
-            operation: callContext.operation,
+            ...callEventFields(requestId, callContext),
             fulfillment: "frontdoor",
           });
           return;
@@ -10845,12 +10087,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (!route) {
           sendJsonError(res, 503, "product_control_plane_not_configured");
           logFrontdoorEvent("product_control_plane_call_rejected", {
-            request_id: requestId,
-            server_id: callContext.server.serverId,
-            tenant_id: callContext.tenantId,
-            entity_id: callContext.entityId,
-            app_id: callContext.appId,
-            operation: callContext.operation,
+            ...callEventFields(requestId, callContext),
             error: "product_control_plane_not_configured",
           });
           return;
@@ -10858,12 +10095,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         if (route.status !== "active") {
           sendJsonError(res, 503, "product_control_plane_unavailable");
           logFrontdoorEvent("product_control_plane_call_rejected", {
-            request_id: requestId,
-            server_id: callContext.server.serverId,
-            tenant_id: callContext.tenantId,
-            entity_id: callContext.entityId,
-            app_id: callContext.appId,
-            operation: callContext.operation,
+            ...callEventFields(requestId, callContext),
             error: "product_control_plane_unavailable",
           });
           return;
@@ -10884,24 +10116,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           });
           sendJson(res, relayed.status, relayed.payload);
           logFrontdoorEvent("product_control_plane_call_relayed", {
-            request_id: requestId,
-            server_id: callContext.server.serverId,
-            tenant_id: callContext.tenantId,
-            entity_id: callContext.entityId,
-            app_id: callContext.appId,
-            operation: callContext.operation,
+            ...callEventFields(requestId, callContext),
             product_control_plane_base_url: route.baseUrl,
             relayed_status: relayed.status,
           });
         } catch (error) {
           sendJsonError(res, 502, "product_control_plane_relay_failed");
           logFrontdoorEvent("product_control_plane_call_rejected", {
-            request_id: requestId,
-            server_id: callContext.server.serverId,
-            tenant_id: callContext.tenantId,
-            entity_id: callContext.entityId,
-            app_id: callContext.appId,
-            operation: callContext.operation,
+            ...callEventFields(requestId, callContext),
             error: String(error),
           });
         }
@@ -10910,38 +10132,15 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (method === "POST" && pathname === "/api/runtime/token") {
         const rawSession = readSession({ req, config, sessions, store });
-        if (!rawSession) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: tokenEndpointLimiter,
-            key: `token:endpoint:${rawSession.id}`,
-            error: "token_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (!rawSession) return sendJsonError(res, 401, "unauthorized");
+        if (!applyRateLimit(res, tokenEndpointLimiter, `token:endpoint:${rawSession.id}`, "token_rate_limited")) return;
         const body = (await readJsonBody<{ client_id?: string; server_id?: string }>(req)) ?? {};
         const clientId = typeof body.client_id === "string" ? body.client_id.trim() : "";
         const requestedServerId =
           (typeof body.server_id === "string" ? body.server_id.trim() : "") ||
           undefined;
-        const context = resolveActiveServerContext({
-          session: rawSession,
-          requestedServerId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-            server_count: context.serverCount,
-          });
-          return;
-        }
+        const context = resolveActiveServerContext(rawSession, requestedServerId);
+        if (!context.ok) return sendContextError(res, context);
         const persistentSession = ensurePersistentSession({
           session: context.session,
           sessions,
@@ -10971,17 +10170,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (method === "POST" && pathname === "/api/runtime/token/refresh") {
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: tokenEndpointLimiter,
-            key: `token:endpoint:${getClientIp(req)}`,
-            error: "token_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (!applyRateLimit(res, tokenEndpointLimiter, `token:endpoint:${getClientIp(req)}`, "token_rate_limited")) return;
         const body = (await readJsonBody<{
           refresh_token?: string;
           client_id?: string;
@@ -10992,27 +10181,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const requestedServerId =
           (typeof body.server_id === "string" ? body.server_id.trim() : "") ||
           undefined;
-        if (!refreshToken) {
-          sendJsonError(res, 400, "missing_refresh_token");
-          return;
-        }
+        if (!refreshToken) return sendJsonError(res, 400, "missing_refresh_token");
         const rotated = sessions.rotateRefreshToken(refreshToken);
-        if (!rotated) {
-          sendJsonError(res, 401, "invalid_refresh_token");
-          return;
-        }
-        const context = resolveActiveServerContext({
-          session: rotated.session,
-          requestedServerId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-            server_count: context.serverCount,
-          });
-          return;
-        }
+        if (!rotated) return sendJsonError(res, 401, "invalid_refresh_token");
+        const context = resolveActiveServerContext(rotated.session, requestedServerId);
+        if (!context.ok) return sendContextError(res, context);
         const tenant = context.serverRuntime;
         sendJson(res, 200, {
           ok: true,
@@ -11037,23 +10210,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (method === "POST" && pathname === "/api/runtime/token/revoke") {
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: tokenEndpointLimiter,
-            key: `token:endpoint:${getClientIp(req)}`,
-            error: "token_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (!applyRateLimit(res, tokenEndpointLimiter, `token:endpoint:${getClientIp(req)}`, "token_rate_limited")) return;
         const body = (await readJsonBody<{ refresh_token?: string }>(req)) ?? {};
         const refreshToken = typeof body.refresh_token === "string" ? body.refresh_token.trim() : "";
-        if (!refreshToken) {
-          sendJsonError(res, 400, "missing_refresh_token");
-          return;
-        }
+        if (!refreshToken) return sendJsonError(res, 400, "missing_refresh_token");
         const revoked = sessions.revokeRefreshToken(refreshToken);
         sendJson(res, revoked ? 200 : 404, {
           ok: revoked,
@@ -11065,10 +10225,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         return;
       }
 
-      if (pathname === "/api/runtime/token/proxy") {
-        sendJsonError(res, 405, "method_not_allowed");
-        return;
-      }
+      if (pathname === "/api/runtime/token/proxy") return sendJsonError(res, 405, "method_not_allowed");
 
       // -----------------------------------------------------------------------
       // API Token CRUD
@@ -11271,40 +10428,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (pathname.startsWith("/auth/")) {
-        if (method !== "GET") {
-          sendJsonError(res, 405, "method_not_allowed");
-          return;
-        }
+        if (method !== "GET") return sendJsonError(res, 405, "method_not_allowed");
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: proxyRequestLimiter,
-            key: `proxy:${session.id}`,
-            error: "proxy_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
+        if (!applyRateLimit(res, proxyRequestLimiter, `proxy:${session.id}`, "proxy_rate_limited")) return;
         const requestedServerId =
           (url.searchParams.get("server_id") ?? "").trim() || undefined;
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-            server_count: context.serverCount,
-          });
-          return;
-        }
+        const context = resolveActiveServerContext(session, requestedServerId);
+        if (!context.ok) return sendContextError(res, context);
         proxyRuntimeRequest({
           req,
           res,
@@ -11326,35 +10457,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const isRuntimeRoute = pathname === "/runtime" || pathname.startsWith("/runtime/");
         const isAppRoute = !isRuntimeRoute;
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: proxyRequestLimiter,
-            key: `proxy:${session.id}`,
-            error: "proxy_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
+        if (!applyRateLimit(res, proxyRequestLimiter, `proxy:${session.id}`, "proxy_rate_limited")) return;
         const requestedServerId =
           (url.searchParams.get("server_id") ?? "").trim() || undefined;
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-            server_count: context.serverCount,
-          });
-          return;
-        }
+        const context = resolveActiveServerContext(session, requestedServerId);
+        if (!context.ok) return sendContextError(res, context);
         if (isAppRoute && isAppDocumentRequest(req, pathname)) {
           if (isEmbeddedAppRequest(url)) {
             await proxyRuntimeEmbeddedAppDocument({
@@ -11397,43 +10505,17 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       if (pathname.startsWith("/_next/")) {
         const session = readSession({ req, config, sessions, store });
-        if (!session) {
-          sendJsonError(res, 401, "unauthorized");
-          return;
-        }
-        if (
-          !applyRateLimit({
-            req,
-            res,
-            limiter: proxyRequestLimiter,
-            key: `proxy:${session.id}`,
-            error: "proxy_rate_limited",
-          })
-        ) {
-          return;
-        }
+        if (!session) return sendJsonError(res, 401, "unauthorized");
+        if (!applyRateLimit(res, proxyRequestLimiter, `proxy:${session.id}`, "proxy_rate_limited")) return;
         const requestedServerId =
           (url.searchParams.get("server_id") ?? "").trim() || undefined;
-        const context = resolveActiveServerContext({
-          session,
-          requestedServerId,
-        });
-        if (!context.ok) {
-          sendJson(res, context.status, {
-            ok: false,
-            error: context.error,
-            server_count: context.serverCount,
-          });
-          return;
-        }
+        const context = resolveActiveServerContext(session, requestedServerId);
+        if (!context.ok) return sendContextError(res, context);
         const appIdFromReferer = parseAppIdFromRefererPath({
           req,
           baseUrl: config.baseUrl,
         });
-        if (!appIdFromReferer) {
-          sendJsonError(res, 404, "app_asset_context_missing");
-          return;
-        }
+        if (!appIdFromReferer) return sendJsonError(res, 404, "app_asset_context_missing");
         const appAssetUrl = new URL(url.toString());
         appAssetUrl.pathname = `/app/${encodeURIComponent(appIdFromReferer)}${pathname}`;
         proxyRuntimeRequest({
@@ -11513,10 +10595,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     try {
       const requestedServerId =
         (url.searchParams.get("server_id") ?? "").trim() || undefined;
-      const context = resolveActiveServerContext({
-        session,
-        requestedServerId,
-      });
+      const context = resolveActiveServerContext(session, requestedServerId);
       if (!context.ok) {
         const statusCode = context.status;
         const reason =
