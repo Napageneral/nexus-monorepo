@@ -155,15 +155,6 @@ function providerHeaderMap(record: MoonSleepCommunicationRuntimeRecord): Map<str
  * responders). MoonSleep's own auto-replies are caught separately; this covers inbound ones, which
  * carry an Auto-Submitted or vendor header, an automated precedence, or a tell-tale subject.
  */
-/** The message's Auto-Submitted header, lowercased ("auto-replied", "auto-generated", "no"), or "". */
-export function moonSleepAutoSubmittedValue(record: MoonSleepCommunicationRuntimeRecord): string {
-  const headers = new Map<string, string>([
-    ...providerHeaderMap(record),
-    ...lowerHeaderMap(asObject(record.metadata).headers),
-  ]);
-  return headers.get("auto-submitted")?.trim().toLowerCase() ?? "";
-}
-
 export function isMoonSleepInboundAutomaticReplyRecord(
   record: MoonSleepCommunicationRuntimeRecord,
 ): boolean {

@@ -150,29 +150,13 @@ export function defineAdapter<TClient = unknown>(
     };
   }
 
-  if (config.setup?.start) {
-    operations["adapter.setup.start"] = async (ctx, req) => {
-      const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
-      return await config.setup!.start!(definedCtx, req);
-    };
-  }
-  if (config.setup?.submit) {
-    operations["adapter.setup.submit"] = async (ctx, req) => {
-      const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
-      return await config.setup!.submit!(definedCtx, req);
-    };
-  }
-  if (config.setup?.status) {
-    operations["adapter.setup.status"] = async (ctx, req) => {
-      const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
-      return await config.setup!.status!(definedCtx, req);
-    };
-  }
-  if (config.setup?.cancel) {
-    operations["adapter.setup.cancel"] = async (ctx, req) => {
-      const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
-      return await config.setup!.cancel!(definedCtx, req);
-    };
+  for (const step of ["start", "submit", "status", "cancel"] as const) {
+    if (config.setup?.[step]) {
+      operations[`adapter.setup.${step}`] = async (ctx, req) => {
+        const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
+        return await config.setup![step]!(definedCtx, req);
+      };
+    }
   }
 
   if (config.serve) {

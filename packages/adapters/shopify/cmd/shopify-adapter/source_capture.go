@@ -954,6 +954,13 @@ func captureShopifyImmutableObservation(state *shopifyState, spec shopifySourceF
 }
 
 func handleShopifySourceCapture(ctx nexadapter.AdapterContext[struct{}], payload map[string]any) (any, error) {
+	return runManagedSource(ctx, payload, handleShopifySourceCaptureLocked)
+}
+
+func runManagedSource(
+	ctx nexadapter.AdapterContext[struct{}], payload map[string]any,
+	run func(nexadapter.AdapterContext[struct{}], *shopifyState, map[string]any) (any, error),
+) (any, error) {
 	state, err := loadShopifyState(ctx)
 	if err != nil {
 		return nil, err
@@ -961,7 +968,7 @@ func handleShopifySourceCapture(ctx nexadapter.AdapterContext[struct{}], payload
 	if _, err := enableManagedSourceState(state.ConnectionID, ctx.Runtime); err != nil {
 		return nil, err
 	}
-	result, err := handleShopifySourceCaptureLocked(ctx, state, payload)
+	result, err := run(ctx, state, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -1062,18 +1069,7 @@ func handleShopifySourceCaptureLocked(ctx nexadapter.AdapterContext[struct{}], s
 }
 
 func handleShopifySourceCommit(ctx nexadapter.AdapterContext[struct{}], payload map[string]any) (any, error) {
-	state, err := loadShopifyState(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := enableManagedSourceState(state.ConnectionID, ctx.Runtime); err != nil {
-		return nil, err
-	}
-	result, err := handleShopifySourceCommitLocked(ctx, state, payload)
-	if err != nil {
-		return nil, err
-	}
-	return withSourceCheckpoints(state.ConnectionID, result)
+	return runManagedSource(ctx, payload, handleShopifySourceCommitLocked)
 }
 
 func handleShopifySourceCommitLocked(ctx nexadapter.AdapterContext[struct{}], state *shopifyState, payload map[string]any) (any, error) {
@@ -1089,18 +1085,7 @@ func handleShopifySourceCommitLocked(ctx nexadapter.AdapterContext[struct{}], st
 }
 
 func handleShopifySourceAbort(ctx nexadapter.AdapterContext[struct{}], payload map[string]any) (any, error) {
-	state, err := loadShopifyState(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := enableManagedSourceState(state.ConnectionID, ctx.Runtime); err != nil {
-		return nil, err
-	}
-	result, err := handleShopifySourceAbortLocked(ctx, state, payload)
-	if err != nil {
-		return nil, err
-	}
-	return withSourceCheckpoints(state.ConnectionID, result)
+	return runManagedSource(ctx, payload, handleShopifySourceAbortLocked)
 }
 
 func handleShopifySourceAbortLocked(ctx nexadapter.AdapterContext[struct{}], state *shopifyState, payload map[string]any) (any, error) {
@@ -1173,18 +1158,7 @@ func adoptShopifyFinanceCheckpoint(connectionID, providerCursor, expectedStateSH
 }
 
 func handleShopifySourceCheckpointAdopt(ctx nexadapter.AdapterContext[struct{}], payload map[string]any) (any, error) {
-	state, err := loadShopifyState(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := enableManagedSourceState(state.ConnectionID, ctx.Runtime); err != nil {
-		return nil, err
-	}
-	result, err := handleShopifySourceCheckpointAdoptLocked(ctx, state, payload)
-	if err != nil {
-		return nil, err
-	}
-	return withSourceCheckpoints(state.ConnectionID, result)
+	return runManagedSource(ctx, payload, handleShopifySourceCheckpointAdoptLocked)
 }
 
 func handleShopifySourceCheckpointAdoptLocked(ctx nexadapter.AdapterContext[struct{}], state *shopifyState, payload map[string]any) (any, error) {

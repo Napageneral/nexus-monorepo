@@ -18,7 +18,10 @@ import {
   type FlexportClient,
   type FlexportConfig,
   FlexportError,
+  asRecord,
   createFlexportClient,
+  isRecord,
+  textValue,
   isFinalDocument,
   readFlexportConfig,
   readPrivateJson,
@@ -101,22 +104,6 @@ export const REMOTE_WRITE_METHODS = [
   "flexport.bookings.create",
   "flexport.documents.create",
 ] as const;
-
-function asRecord(value: unknown): UnknownRecord {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return value as UnknownRecord;
-}
-
-function isRecord(value: unknown): value is UnknownRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function textValue(value: unknown): string | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
