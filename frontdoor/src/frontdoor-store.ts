@@ -5,6 +5,15 @@ import { DatabaseSync } from "node:sqlite";
 import { randomToken, tokenHash, verifyPasswordHash } from "./crypto.js";
 import type { FrontdoorConfig, Principal, TenantConfig } from "./types.js";
 
+function excludedAssignments(columns: string, indent = 10) {
+  return columns.split(" ").map(column => `${column} = excluded.${column}`)
+    .join(",\n" + " ".repeat(indent));
+}
+
+function insertColumns(columns: string, indent = 10) {
+  return columns.split(" ").join(",\n" + " ".repeat(indent));
+}
+
 const releaseVariantSelect = `SELECT
         rv.variant_id,
         rv.release_id,
@@ -696,6 +705,23 @@ export type ResolvedEntitlements = {
   planId: string;
   entitlements: Record<string, string>;
   usage: Record<string, string>;
+};
+
+type StoredInstallRow = {
+  server_id: string;
+  kind: FrontdoorPackageKind;
+  package_id: string;
+  desired_release_id: string | null;
+  desired_version: string | null;
+  active_release_id: string | null;
+  active_version: string | null;
+  status: string;
+  install_reason: string;
+  entry_path: string | null;
+  last_error: string | null;
+  installed_at_ms: number | null;
+  created_at_ms: number;
+  updated_at_ms: number;
 };
 
 type StoredUserRow = {
@@ -1461,23 +1487,6 @@ export class FrontdoorStore {
     }
   }
 
-  private ensureSystemAccount(): AccountRecord {
-    const existing = this.getAccount("system-account");
-    if (existing) {
-      return existing;
-    }
-    // Ensure the system user exists before creating the system account (FK constraint)
-    this.upsertUser({
-      userId: "system",
-      entityId: "entity:system",
-      username: "system",
-      email: "system@localhost",
-      displayName: "System",
-      disabled: true,
-    });
-    return this.createAccountWithId("system-account", "System", "system");
-  }
-
   // ── User Methods ──────────────────────────────────────────────────
 
   private mapUserRow(row: StoredUserRow): FrontdoorUserRecord {
@@ -1499,15 +1508,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_users (
-          user_id,
-          entity_id,
-          username,
-          password_hash,
-          email,
-          display_name,
-          disabled,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("user_id entity_id username password_hash email display_name disabled created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
           entity_id = COALESCE(excluded.entity_id, frontdoor_users.entity_id),
@@ -1537,20 +1538,27 @@ export class FrontdoorStore {
     return resolved;
   }
 
-  getUserById(userId: string): FrontdoorUserRecord | null {
+  #lookupUser(
+    condition: "user_id = ?" | "username = ?" | "lower(email) = ?",
+    value: string,
+  ) {
     const row = this.db
       .prepare(
         `
         SELECT user_id, entity_id, username, password_hash, email, display_name, disabled
         FROM frontdoor_users
-        WHERE user_id = ?
+        WHERE ${condition}
         LIMIT 1
       `,
       )
-      .get(userId) as
+      .get(value) as
       | StoredUserRow
       | undefined;
     return row ? this.mapUserRow(row) : null;
+  }
+
+  getUserById(userId: string): FrontdoorUserRecord | null {
+    return this.#lookupUser("user_id = ?", userId);
   }
 
   getUserByUsername(username: string): FrontdoorUserRecord | null {
@@ -1558,19 +1566,7 @@ export class FrontdoorStore {
     if (!normalized) {
       return null;
     }
-    const row = this.db
-      .prepare(
-        `
-        SELECT user_id, entity_id, username, password_hash, email, display_name, disabled
-        FROM frontdoor_users
-        WHERE username = ?
-        LIMIT 1
-      `,
-      )
-      .get(normalized) as
-      | StoredUserRow
-      | undefined;
-    return row ? this.mapUserRow(row) : null;
+    return this.#lookupUser("username = ?", normalized);
   }
 
   getUserByEmail(email: string): FrontdoorUserRecord | null {
@@ -1578,19 +1574,7 @@ export class FrontdoorStore {
     if (!normalized) {
       return null;
     }
-    const row = this.db
-      .prepare(
-        `
-        SELECT user_id, entity_id, username, password_hash, email, display_name, disabled
-        FROM frontdoor_users
-        WHERE lower(email) = ?
-        LIMIT 1
-      `,
-      )
-      .get(normalized) as
-      | StoredUserRow
-      | undefined;
-    return row ? this.mapUserRow(row) : null;
+    return this.#lookupUser("lower(email) = ?", normalized);
   }
 
   // ── Identity Link Methods ─────────────────────────────────────────
@@ -1606,11 +1590,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_identity_links (
-          provider,
-          subject,
-          user_id,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("provider subject user_id created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(provider, subject) DO UPDATE SET
           user_id = excluded.user_id,
@@ -1831,11 +1811,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_account_memberships (
-          account_id,
-          user_id,
-          role,
-          invited_by,
-          joined_at_ms
+          ${insertColumns("account_id user_id role invited_by joined_at_ms")}
         ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(account_id, user_id) DO UPDATE SET
           role = CASE
@@ -2012,35 +1988,7 @@ export class FrontdoorStore {
           last_recovered_at_ms, active_recovery_point_id
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(server_id) DO UPDATE SET
-          account_id = excluded.account_id,
-          tenant_id = excluded.tenant_id,
-          display_name = excluded.display_name,
-          generated_name = excluded.generated_name,
-          status = excluded.status,
-          server_class = excluded.server_class,
-          deployment_class = excluded.deployment_class,
-          plan = excluded.plan,
-          provider = excluded.provider,
-          provider_server_id = excluded.provider_server_id,
-          previous_provider_server_id = excluded.previous_provider_server_id,
-          private_ip = excluded.private_ip,
-          transport_host = excluded.transport_host,
-          public_ip = excluded.public_ip,
-          previous_private_ip = excluded.previous_private_ip,
-          previous_public_ip = excluded.previous_public_ip,
-          runtime_port = excluded.runtime_port,
-          runtime_auth_token = excluded.runtime_auth_token,
-          runtime_os = excluded.runtime_os,
-          runtime_arch = excluded.runtime_arch,
-          provision_token = excluded.provision_token,
-          backup_enabled = excluded.backup_enabled,
-          delete_protection_enabled = excluded.delete_protection_enabled,
-          rebuild_protection_enabled = excluded.rebuild_protection_enabled,
-          updated_at_ms = excluded.updated_at_ms,
-          archived_at_ms = excluded.archived_at_ms,
-          destroyed_at_ms = excluded.destroyed_at_ms,
-          last_recovered_at_ms = excluded.last_recovered_at_ms,
-          active_recovery_point_id = excluded.active_recovery_point_id
+          ${excludedAssignments("account_id tenant_id display_name generated_name status server_class deployment_class plan provider provider_server_id previous_provider_server_id private_ip transport_host public_ip previous_private_ip previous_public_ip runtime_port runtime_auth_token runtime_os runtime_arch provision_token backup_enabled delete_protection_enabled rebuild_protection_enabled updated_at_ms archived_at_ms destroyed_at_ms last_recovered_at_ms active_recovery_point_id")}
       `,
       )
       .run(
@@ -2108,27 +2056,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_servers (
-          server_id,
-          account_id,
-          tenant_id,
-          display_name,
-          generated_name,
-          status,
-          server_class,
-          deployment_class,
-          plan,
-          provider,
-          transport_host,
-          runtime_port,
-          runtime_auth_token,
-          runtime_os,
-          runtime_arch,
-          provision_token,
-          backup_enabled,
-          delete_protection_enabled,
-          rebuild_protection_enabled,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("server_id account_id tenant_id display_name generated_name status server_class deployment_class plan provider transport_host runtime_port runtime_auth_token runtime_os runtime_arch provision_token backup_enabled delete_protection_enabled rebuild_protection_enabled created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?, ?, ?, 8080, ?, ?, ?, ?, 0, 0, 0, ?, ?)
       `,
       )
@@ -2158,18 +2086,25 @@ export class FrontdoorStore {
     return created;
   }
 
-  getServer(serverId: string): ServerRecord | null {
+  #lookupServer(
+    condition: "server_id = ?" | "tenant_id = ?" | "provision_token = ? AND status IN ('provisioning', 'recovering')" | "runtime_auth_token = ?",
+    value: string,
+  ) {
     const row = this.db
       .prepare(
         `
         SELECT *
         FROM frontdoor_servers
-        WHERE server_id = ?
+        WHERE ${condition}
         LIMIT 1
       `,
       )
-      .get(serverId) as ServerRow | undefined;
+      .get(value) as ServerRow | undefined;
     return row ? this.mapServerRow(row) : null;
+  }
+
+  getServer(serverId: string): ServerRecord | null {
+    return this.#lookupServer("server_id = ?", serverId);
   }
 
   getServersForAccount(accountId: string): ServerRecord[] {
@@ -2298,31 +2233,11 @@ export class FrontdoorStore {
   }
 
   getServerByTenantId(tenantId: string): ServerRecord | null {
-    const row = this.db
-      .prepare(
-        `
-        SELECT *
-        FROM frontdoor_servers
-        WHERE tenant_id = ?
-        LIMIT 1
-      `,
-      )
-      .get(tenantId) as ServerRow | undefined;
-    return row ? this.mapServerRow(row) : null;
+    return this.#lookupServer("tenant_id = ?", tenantId);
   }
 
   getServerByProvisionToken(token: string): ServerRecord | null {
-    const row = this.db
-      .prepare(
-        `
-        SELECT *
-        FROM frontdoor_servers
-        WHERE provision_token = ? AND status IN ('provisioning', 'recovering')
-        LIMIT 1
-      `,
-      )
-      .get(token) as ServerRow | undefined;
-    return row ? this.mapServerRow(row) : null;
+    return this.#lookupServer("provision_token = ? AND status IN ('provisioning', 'recovering')", token);
   }
 
   getServerByRuntimeAuthToken(token: string): ServerRecord | null {
@@ -2330,17 +2245,7 @@ export class FrontdoorStore {
     if (!normalizedToken) {
       return null;
     }
-    const row = this.db
-      .prepare(
-        `
-        SELECT *
-        FROM frontdoor_servers
-        WHERE runtime_auth_token = ?
-        LIMIT 1
-      `,
-      )
-      .get(normalizedToken) as ServerRow | undefined;
-    return row ? this.mapServerRow(row) : null;
+    return this.#lookupServer("runtime_auth_token = ?", normalizedToken);
   }
 
   getRunningServers(): ServerRecord[] {
@@ -2521,42 +2426,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_platform_managed_connection_profiles (
-          managed_profile_id,
-          app_id,
-          adapter_id,
-          auth_method_id,
-          flow_kind,
-          service,
-          display_name,
-          status,
-          authorize_url,
-          token_url,
-          client_id,
-          client_secret_ref,
-          scopes_json,
-          authorize_params_json,
-          token_params_json,
-          config_json,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("managed_profile_id app_id adapter_id auth_method_id flow_kind service display_name status authorize_url token_url client_id client_secret_ref scopes_json authorize_params_json token_params_json config_json created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(managed_profile_id) DO UPDATE SET
-          app_id = excluded.app_id,
-          adapter_id = excluded.adapter_id,
-          auth_method_id = excluded.auth_method_id,
-          flow_kind = excluded.flow_kind,
-          service = excluded.service,
-          display_name = excluded.display_name,
-          status = excluded.status,
-          authorize_url = excluded.authorize_url,
-          token_url = excluded.token_url,
-          client_id = excluded.client_id,
-          client_secret_ref = excluded.client_secret_ref,
-          scopes_json = excluded.scopes_json,
-          authorize_params_json = excluded.authorize_params_json,
-          token_params_json = excluded.token_params_json,
-          config_json = excluded.config_json,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("app_id adapter_id auth_method_id flow_kind service display_name status authorize_url token_url client_id client_secret_ref scopes_json authorize_params_json token_params_json config_json updated_at_ms")}
       `,
       )
       .run(
@@ -2719,20 +2592,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_product_control_plane_routes (
-          app_id,
-          display_name,
-          base_url,
-          auth_token_ref,
-          status,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("app_id display_name base_url auth_token_ref status created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(app_id) DO UPDATE SET
-          display_name = excluded.display_name,
-          base_url = excluded.base_url,
-          auth_token_ref = excluded.auth_token_ref,
-          status = excluded.status,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("display_name base_url auth_token_ref status updated_at_ms")}
       `,
       )
       .run(appId, displayName, baseUrl, authTokenRef, status, now, now);
@@ -2957,28 +2820,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_server_subscriptions (
-          server_id,
-          account_id,
-          tier,
-          status,
-          provider,
-          customer_id,
-          subscription_id,
-          period_start_ms,
-          period_end_ms,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("server_id account_id tier status provider customer_id subscription_id period_start_ms period_end_ms created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(server_id) DO UPDATE SET
-          account_id = excluded.account_id,
-          tier = excluded.tier,
-          status = excluded.status,
-          provider = excluded.provider,
-          customer_id = excluded.customer_id,
-          subscription_id = excluded.subscription_id,
-          period_start_ms = excluded.period_start_ms,
-          period_end_ms = excluded.period_end_ms,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("account_id tier status provider customer_id subscription_id period_start_ms period_end_ms updated_at_ms")}
       `,
       )
       .run(
@@ -3070,29 +2915,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_app_subscriptions (
-          account_id,
-          app_id,
-          plan_id,
-          status,
-          provider,
-          customer_id,
-          subscription_id,
-          period_start_ms,
-          period_end_ms,
-          cancelled_at_ms,
-          cancel_at_ms,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("account_id app_id plan_id status provider customer_id subscription_id period_start_ms period_end_ms cancelled_at_ms cancel_at_ms created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(account_id, app_id) DO UPDATE SET
-          plan_id = excluded.plan_id,
-          status = excluded.status,
-          provider = excluded.provider,
-          customer_id = excluded.customer_id,
-          subscription_id = excluded.subscription_id,
-          period_start_ms = excluded.period_start_ms,
-          period_end_ms = excluded.period_end_ms,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("plan_id status provider customer_id subscription_id period_start_ms period_end_ms updated_at_ms")}
       `,
       )
       .run(
@@ -3253,20 +3079,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_account_entitlements (
-          account_id,
-          app_id,
-          entitlement_key,
-          entitlement_value,
-          source,
-          expires_at_ms,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("account_id app_id entitlement_key entitlement_value source expires_at_ms created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(account_id, app_id, entitlement_key) DO UPDATE SET
-          entitlement_value = excluded.entitlement_value,
-          source = excluded.source,
-          expires_at_ms = excluded.expires_at_ms,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("entitlement_value source expires_at_ms updated_at_ms")}
       `,
       )
       .run(
@@ -3434,12 +3250,7 @@ export class FrontdoorStore {
         ${packageColumns}
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(package_id) DO UPDATE SET
-        kind = excluded.kind,
-        display_name = excluded.display_name,
-        description = excluded.description,
-        product_id = excluded.product_id,
-        status = excluded.status,
-        updated_at_ms = excluded.updated_at_ms
+        ${excludedAssignments("kind display_name description product_id status updated_at_ms", 8)}
     `).run(
       normalizeIdentifier(params.packageId),
       params.kind,
@@ -3501,12 +3312,7 @@ export class FrontdoorStore {
         ${releaseColumns}
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(release_id) DO UPDATE SET
-        package_id = excluded.package_id,
-        version = excluded.version,
-        manifest_json = excluded.manifest_json,
-        channel = excluded.channel,
-        status = excluded.status,
-        published_at_ms = excluded.published_at_ms
+        ${excludedAssignments("package_id version manifest_json channel status published_at_ms", 8)}
     `).run(
       params.releaseId.trim(),
       normalizeIdentifier(params.packageId),
@@ -3577,12 +3383,7 @@ export class FrontdoorStore {
     `);
     const insertStmt = this.db.prepare(`
       INSERT INTO frontdoor_release_dependencies (
-        release_id,
-        dependency_class,
-        dependency_package_id,
-        version_constraint,
-        required_for_activate,
-        sort_order
+        ${insertColumns("release_id dependency_class dependency_package_id version_constraint required_for_activate sort_order", 8)}
       ) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(release_id, dependency_class, dependency_package_id) DO UPDATE SET
         version_constraint = excluded.version_constraint,
@@ -3645,24 +3446,10 @@ export class FrontdoorStore {
     const createdAt = nowMs();
     this.db.prepare(`
       INSERT INTO frontdoor_release_variants (
-        variant_id,
-        release_id,
-        target_os,
-        target_arch,
-        package_format,
-        tarball_path,
-        sha256,
-        size_bytes,
-        created_at_ms
+        ${insertColumns("variant_id release_id target_os target_arch package_format tarball_path sha256 size_bytes created_at_ms", 8)}
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(variant_id) DO UPDATE SET
-        release_id = excluded.release_id,
-        target_os = excluded.target_os,
-        target_arch = excluded.target_arch,
-        package_format = excluded.package_format,
-        tarball_path = excluded.tarball_path,
-        sha256 = excluded.sha256,
-        size_bytes = excluded.size_bytes
+        ${excludedAssignments("release_id target_os target_arch package_format tarball_path sha256 size_bytes", 8)}
     `).run(
       params.variantId.trim(),
       params.releaseId.trim(),
@@ -3907,10 +3694,7 @@ export class FrontdoorStore {
         desired_version = excluded.desired_version,
         active_release_id = COALESCE(excluded.active_release_id, frontdoor_server_package_installs.active_release_id),
         active_version = COALESCE(excluded.active_version, frontdoor_server_package_installs.active_version),
-        status = excluded.status,
-        install_reason = excluded.install_reason,
-        entry_path = excluded.entry_path,
-        last_error = excluded.last_error,
+        ${excludedAssignments("status install_reason entry_path last_error", 8)},
         installed_at_ms = COALESCE(excluded.installed_at_ms, frontdoor_server_package_installs.installed_at_ms),
         updated_at_ms = excluded.updated_at_ms
     `).run(
@@ -3942,24 +3726,7 @@ export class FrontdoorStore {
       FROM frontdoor_server_package_installs
       WHERE server_id = ? AND kind = ? AND package_id = ?
       LIMIT 1
-    `).get(serverId.trim(), kind, normalizeIdentifier(packageId)) as
-      | {
-          server_id: string;
-          kind: FrontdoorPackageKind;
-          package_id: string;
-          desired_release_id: string | null;
-          desired_version: string | null;
-          active_release_id: string | null;
-          active_version: string | null;
-          status: string;
-          install_reason: string;
-          entry_path: string | null;
-          last_error: string | null;
-          installed_at_ms: number | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-        }
-      | undefined;
+    `).get(serverId.trim(), kind, normalizeIdentifier(packageId)) as StoredInstallRow | undefined;
     if (!row) {
       return null;
     }
@@ -3984,22 +3751,7 @@ export class FrontdoorStore {
           ${installSelect}
           WHERE server_id = ?
           ORDER BY kind ASC, package_id ASC
-        `).all(normalizedServerId)) as Array<{
-          server_id: string;
-          kind: FrontdoorPackageKind;
-          package_id: string;
-          desired_release_id: string | null;
-          desired_version: string | null;
-          active_release_id: string | null;
-          active_version: string | null;
-          status: string;
-          install_reason: string;
-          entry_path: string | null;
-          last_error: string | null;
-          installed_at_ms: number | null;
-          created_at_ms: number;
-          updated_at_ms: number;
-        }>;
+        `).all(normalizedServerId)) as Array<StoredInstallRow>;
     return rows.map((row) => this.mapServerPackageInstallRow(row));
   }
 
@@ -4014,13 +3766,7 @@ export class FrontdoorStore {
     const createdAt = nowMs();
     this.db.prepare(`
       INSERT INTO frontdoor_server_package_requirements (
-        server_id,
-        requiring_kind,
-        requiring_package_id,
-        required_kind,
-        required_package_id,
-        version_constraint,
-        created_at_ms
+        ${insertColumns("server_id requiring_kind requiring_package_id required_kind required_package_id version_constraint created_at_ms", 8)}
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(
         server_id,
@@ -4227,22 +3973,7 @@ export class FrontdoorStore {
     };
   }
 
-  private mapServerPackageInstallRow(row: {
-    server_id: string;
-    kind: FrontdoorPackageKind;
-    package_id: string;
-    desired_release_id: string | null;
-    desired_version: string | null;
-    active_release_id: string | null;
-    active_version: string | null;
-    status: string;
-    install_reason: string;
-    entry_path: string | null;
-    last_error: string | null;
-    installed_at_ms: number | null;
-    created_at_ms: number;
-    updated_at_ms: number;
-  }): ServerPackageInstallRecord {
+  private mapServerPackageInstallRow(row: StoredInstallRow): ServerPackageInstallRecord {
     return {
       serverId: row.server_id,
       kind: row.kind,
@@ -4269,13 +4000,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_server_limits (
-          server_id,
-          max_members,
-          max_monthly_tokens,
-          max_adapters,
-          max_concurrent_sessions,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("server_id max_members max_monthly_tokens max_adapters max_concurrent_sessions created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(server_id) DO NOTHING
       `,
@@ -4342,20 +4067,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_server_usage_daily (
-          server_id,
-          date_utc,
-          requests_total,
-          tokens_in,
-          tokens_out,
-          active_members,
-          updated_at_ms
+          ${insertColumns("server_id date_utc requests_total tokens_in tokens_out active_members updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(server_id, date_utc) DO UPDATE SET
-          requests_total = excluded.requests_total,
-          tokens_in = excluded.tokens_in,
-          tokens_out = excluded.tokens_out,
-          active_members = excluded.active_members,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("requests_total tokens_in tokens_out active_members updated_at_ms")}
       `,
       )
       .run(
@@ -4424,15 +4139,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_billing_events (
-          provider,
-          event_id,
-          account_id,
-          event_type,
-          payload_json,
-          status,
-          error_text,
-          received_at_ms,
-          processed_at_ms
+          ${insertColumns("provider event_id account_id event_type payload_json status error_text received_at_ms processed_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(provider, event_id) DO NOTHING
       `,
@@ -4498,29 +4205,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_account_invoices (
-          account_id,
-          invoice_id,
-          provider,
-          status,
-          amount_due,
-          currency,
-          hosted_invoice_url,
-          period_start_ms,
-          period_end_ms,
-          created_at_ms,
-          paid_at_ms,
-          updated_at_ms
+          ${insertColumns("account_id invoice_id provider status amount_due currency hosted_invoice_url period_start_ms period_end_ms created_at_ms paid_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(account_id, invoice_id) DO UPDATE SET
-          provider = excluded.provider,
-          status = excluded.status,
-          amount_due = excluded.amount_due,
-          currency = excluded.currency,
-          hosted_invoice_url = excluded.hosted_invoice_url,
-          period_start_ms = excluded.period_start_ms,
-          period_end_ms = excluded.period_end_ms,
-          paid_at_ms = excluded.paid_at_ms,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("provider status amount_due currency hosted_invoice_url period_start_ms period_end_ms paid_at_ms updated_at_ms")}
       `,
       )
       .run(
@@ -4620,14 +4308,7 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_invites (
-          invite_id,
-          account_id,
-          created_by_user_id,
-          role,
-          scopes_json,
-          token_hash,
-          expires_at_ms,
-          created_at_ms
+          ${insertColumns("invite_id account_id created_by_user_id role scopes_json token_hash expires_at_ms created_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `,
       )
@@ -4924,30 +4605,10 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_products (
-          product_id,
-          display_name,
-          visibility,
-          tagline,
-          accent_color,
-          logo_svg,
-          icon_svg,
-          manifest_version,
-          homepage_url,
-          onboarding_origin,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("product_id display_name visibility tagline accent_color logo_svg icon_svg manifest_version homepage_url onboarding_origin created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(product_id) DO UPDATE SET
-          display_name = excluded.display_name,
-          visibility = excluded.visibility,
-          tagline = excluded.tagline,
-          accent_color = excluded.accent_color,
-          logo_svg = excluded.logo_svg,
-          icon_svg = excluded.icon_svg,
-          manifest_version = excluded.manifest_version,
-          homepage_url = excluded.homepage_url,
-          onboarding_origin = excluded.onboarding_origin,
-          updated_at_ms = excluded.updated_at_ms
+          ${excludedAssignments("display_name visibility tagline accent_color logo_svg icon_svg manifest_version homepage_url onboarding_origin updated_at_ms")}
       `,
       )
       .run(
@@ -5027,34 +4688,13 @@ export class FrontdoorStore {
       .prepare(
         `
         INSERT INTO frontdoor_product_plans (
-          plan_id,
-          product_id,
-          display_name,
-          description,
-          price_monthly,
-          price_yearly,
-          stripe_price_id_monthly,
-          stripe_price_id_yearly,
-          features_json,
-          limits_json,
-          is_default,
-          sort_order,
-          status,
-          created_at_ms,
-          updated_at_ms
+          ${insertColumns("plan_id product_id display_name description price_monthly price_yearly stripe_price_id_monthly stripe_price_id_yearly features_json limits_json is_default sort_order status created_at_ms updated_at_ms")}
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
         ON CONFLICT(plan_id) DO UPDATE SET
-          product_id = excluded.product_id,
-          display_name = excluded.display_name,
-          description = excluded.description,
-          price_monthly = excluded.price_monthly,
-          price_yearly = excluded.price_yearly,
+          ${excludedAssignments("product_id display_name description price_monthly price_yearly")},
           stripe_price_id_monthly = COALESCE(frontdoor_product_plans.stripe_price_id_monthly, excluded.stripe_price_id_monthly),
           stripe_price_id_yearly = COALESCE(frontdoor_product_plans.stripe_price_id_yearly, excluded.stripe_price_id_yearly),
-          features_json = excluded.features_json,
-          limits_json = excluded.limits_json,
-          is_default = excluded.is_default,
-          sort_order = excluded.sort_order,
+          ${excludedAssignments("features_json limits_json is_default sort_order")},
           status = 'active',
           updated_at_ms = excluded.updated_at_ms
       `,

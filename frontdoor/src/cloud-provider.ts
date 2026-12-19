@@ -200,65 +200,19 @@ const HETZNER_STATUS_MAP: Record<string, ProviderServerStatus["state"]> = {
 // Hardcoded ARM64 plans
 // ---------------------------------------------------------------------------
 
-const HETZNER_ARM64_PLANS: ServerPlan[] = [
-  {
-    id: "cax11",
-    name: "Starter",
-    monthlyCostCents: STANDARD_SERVER_MONTHLY_COST_CENTS.cax11,
-    vcpus: 2,
-    memoryMb: 4096,
-    diskGb: 40,
-    architecture: "arm64",
-  },
-  {
-    id: "cax21",
-    name: "Standard",
-    monthlyCostCents: STANDARD_SERVER_MONTHLY_COST_CENTS.cax21,
-    vcpus: 4,
-    memoryMb: 8192,
-    diskGb: 80,
-    architecture: "arm64",
-  },
-  {
-    id: "cax31",
-    name: "Performance",
-    monthlyCostCents: STANDARD_SERVER_MONTHLY_COST_CENTS.cax31,
-    vcpus: 8,
-    memoryMb: 16384,
-    diskGb: 160,
-    architecture: "arm64",
-  },
-];
+function armPlans(costs: Record<string, number>, standardCpus: number, performanceCpus: number): ServerPlan[] {
+  function plan(id: string, name: string, vcpus: number, memoryMb: number, diskGb: number): ServerPlan {
+    return { id, name, monthlyCostCents: costs[id]!, vcpus, memoryMb, diskGb, architecture: "arm64" };
+  }
+  return [
+    plan("cax11", "Starter", 2, 4096, 40),
+    plan("cax21", "Standard", standardCpus, 8192, 80),
+    plan("cax31", "Performance", performanceCpus, 16384, 160),
+  ];
+}
 
-const AWS_ARM64_PLANS: ServerPlan[] = [
-  {
-    id: "cax11",
-    name: "Starter",
-    monthlyCostCents: COMPLIANT_SERVER_MONTHLY_COST_CENTS.cax11,
-    vcpus: 2,
-    memoryMb: 4096,
-    diskGb: 40,
-    architecture: "arm64",
-  },
-  {
-    id: "cax21",
-    name: "Standard",
-    monthlyCostCents: COMPLIANT_SERVER_MONTHLY_COST_CENTS.cax21,
-    vcpus: 2,
-    memoryMb: 8192,
-    diskGb: 80,
-    architecture: "arm64",
-  },
-  {
-    id: "cax31",
-    name: "Performance",
-    monthlyCostCents: COMPLIANT_SERVER_MONTHLY_COST_CENTS.cax31,
-    vcpus: 4,
-    memoryMb: 16384,
-    diskGb: 160,
-    architecture: "arm64",
-  },
-];
+const HETZNER_ARM64_PLANS = armPlans(STANDARD_SERVER_MONTHLY_COST_CENTS, 4, 8);
+const AWS_ARM64_PLANS = armPlans(COMPLIANT_SERVER_MONTHLY_COST_CENTS, 2, 4);
 
 const AWS_INSTANCE_TYPE_BY_PLAN: Record<string, _InstanceType> = {
   cax11: "t4g.medium",
