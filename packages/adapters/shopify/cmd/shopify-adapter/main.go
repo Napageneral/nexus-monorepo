@@ -67,21 +67,6 @@ type shopifyAccessToken struct {
 	ExpiresAt time.Time
 }
 
-type shopifyShopResponse struct {
-	Shop shopifyShop `json:"shop"`
-}
-
-type shopifyShop struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	Email           string `json:"email"`
-	Domain          string `json:"domain"`
-	MyshopifyDomain string `json:"myshopify_domain"`
-	PrimaryDomain   struct {
-		Host string `json:"host"`
-	} `json:"primary_domain"`
-}
-
 type shopifyOrdersResponse struct {
 	Orders []shopifyOrder `json:"orders"`
 }
@@ -1035,38 +1020,6 @@ func validateShopifyOrderPageURL(state *shopifyState, requestURL string) error {
 		return errors.New("Shopify orders page URL escaped the configured store boundary")
 	}
 	return nil
-}
-
-func fetchShopInfo(ctx context.Context, state *shopifyState) (*shopifyShop, error) {
-	accessToken, err := fetchShopifyAccessToken(ctx, state)
-	if err != nil {
-		return nil, err
-	}
-
-	url := fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion) + "/shop.json"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build Shopify shop request: %w", err)
-	}
-	req.Header.Set("X-Shopify-Access-Token", accessToken)
-
-	res, err := doShopifyRequest(ctx, state, req)
-	if err != nil {
-		return nil, fmt.Errorf("Shopify shop request failed: %w", err)
-	}
-	defer res.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, maxResponseBodyBytes))
-	bodyText := strings.TrimSpace(string(bodyBytes))
-	if res.StatusCode >= 400 {
-		return nil, fmt.Errorf("Shopify shop request failed (%d): %s", res.StatusCode, bodyText)
-	}
-
-	var payload shopifyShopResponse
-	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
-		return nil, fmt.Errorf("parse Shopify shop response: %w", err)
-	}
-	return &payload.Shop, nil
 }
 
 func fetchShopHealthIdentity(ctx context.Context, state *shopifyState) (string, error) {
