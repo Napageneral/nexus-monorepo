@@ -258,91 +258,51 @@ function serverRoute(
   };
 }
 
+function standardRoute(method: FrontdoorOpenApiRoute["method"], path: string, operationId: string,
+  summary: string, tag: string, responses: FrontdoorOpenApiRoute["responses"],
+  requestBody?: FrontdoorOpenApiRoute["requestBody"], session = false): FrontdoorOpenApiRoute {
+  return { method, path, operationId, summary, tags: [tag],
+    ...(session ? { security: [{ cookieSession: [] }] } : {}),
+    ...(requestBody ? { requestBody } : {}), responses };
+}
+
 export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
-  {
-    method: "post",
-    path: "/api/auth/login",
-    operationId: "frontdoor.auth.login",
-    summary: "Authenticate a frontdoor user session",
-    tags: ["Auth"],
-    requestBody: stringBody(["username", "password"]),
-    responses: {
+  standardRoute("post", "/api/auth/login", "frontdoor.auth.login",
+    "Authenticate a frontdoor user session", "Auth", {
       "200": jsonResponse("Authenticated session details", loginSuccessSchema),
       "401": frontdoorErrorResponse("Invalid credentials"),
       "429": frontdoorErrorResponse("Login rate limited"),
-    },
-  },
-  {
-    method: "get",
-    path: "/api/auth/me",
-    operationId: "frontdoor.auth.me",
-    summary: "Return the authenticated frontdoor user context",
-    tags: ["Auth"],
-    security: [{ cookieSession: [] }],
-    responses: {
+    }, stringBody(["username", "password"])),
+  standardRoute("get", "/api/auth/me", "frontdoor.auth.me",
+    "Return the authenticated frontdoor user context", "Auth", {
       "200": jsonResponse("Authenticated user context", authMeSchema),
       "401": frontdoorErrorResponse("Not authenticated"),
-    },
-  },
-  {
-    method: "get",
-    path: "/api/apps/catalog",
-    operationId: "frontdoor.apps.catalog",
-    summary: "List installable apps from the frontdoor product catalog",
-    tags: ["Apps"],
-    responses: {
+    }, undefined, true),
+  standardRoute("get", "/api/apps/catalog", "frontdoor.apps.catalog",
+    "List installable apps from the frontdoor product catalog", "Apps", {
       "200": jsonResponse("App catalog", appsCatalogSchema),
-    },
-  },
-  {
-    method: "get",
-    path: "/api/adapters/catalog",
-    operationId: "frontdoor.adapters.catalog",
-    summary: "List published adapters from the frontdoor package registry",
-    tags: ["Adapters"],
-    responses: {
+    }),
+  standardRoute("get", "/api/adapters/catalog", "frontdoor.adapters.catalog",
+    "List published adapters from the frontdoor package registry", "Adapters", {
       "200": jsonResponse("Published adapter catalog", adaptersCatalogSchema),
-    },
-  },
-  {
-    method: "post",
-    path: "/api/runtime/token",
-    operationId: "frontdoor.runtime.token.issue",
-    summary: "Mint a runtime access token for the active server context",
-    tags: ["Runtime"],
-    security: [{ cookieSession: [] }],
-    requestBody: stringBody([], ["client_id", "server_id"]),
-    responses: {
+    }),
+  standardRoute("post", "/api/runtime/token", "frontdoor.runtime.token.issue",
+    "Mint a runtime access token for the active server context", "Runtime", {
       "200": jsonResponse("Runtime access token response", runtimeTokenResponseSchema),
       "401": frontdoorErrorResponse("Not authenticated"),
       "400": frontdoorErrorResponse("Invalid server context"),
-    },
-  },
-  {
-    method: "post",
-    path: "/api/runtime/token/refresh",
-    operationId: "frontdoor.runtime.token.refresh",
-    summary: "Refresh a runtime access token using a refresh token",
-    tags: ["Runtime"],
-    requestBody: stringBody(["refresh_token"], ["client_id", "server_id"]),
-    responses: {
+    }, stringBody([], ["client_id", "server_id"]), true),
+  standardRoute("post", "/api/runtime/token/refresh", "frontdoor.runtime.token.refresh",
+    "Refresh a runtime access token using a refresh token", "Runtime", {
       "200": jsonResponse("Refreshed runtime token response", runtimeTokenResponseSchema),
       "400": frontdoorErrorResponse("Invalid request"),
       "401": frontdoorErrorResponse("Invalid refresh token"),
-    },
-  },
-  {
-    method: "post",
-    path: "/api/runtime/token/revoke",
-    operationId: "frontdoor.runtime.token.revoke",
-    summary: "Revoke a runtime refresh token",
-    tags: ["Runtime"],
-    requestBody: stringBody(["refresh_token"]),
-    responses: {
+    }, stringBody(["refresh_token"], ["client_id", "server_id"])),
+  standardRoute("post", "/api/runtime/token/revoke", "frontdoor.runtime.token.revoke",
+    "Revoke a runtime refresh token", "Runtime", {
       "200": revokedResponse("Refresh token revoked"),
       "404": revokedResponse("Refresh token not found"),
-    },
-  },
+    }, stringBody(["refresh_token"])),
   serverRoute(
     "get", "/api/servers/{serverId}", "frontdoor.servers.get",
     "Get one hosted server and installed app state", {

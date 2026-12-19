@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { asRecord, asString, unwrapPayload } from "./nex-runtime-lists.js";
+import { asRecord, asString, mapWithConcurrency, unwrapPayload } from "./nex-runtime-lists.js";
 import { assertShopifyRecordFamily, shopifyRecordSourceMetadata } from "./shopify-record-family.js";
 
 type RuntimeRow = Record<string, unknown>;
@@ -644,24 +644,6 @@ async function projectShopifyCommerceEvent(ctx: ShopifyCommerceJobContext): Prom
     };
   }
   return { projected: false, reason: "not_order_or_line_item", record_id: recordId };
-}
-
-async function mapWithConcurrency<T, R>(
-  values: T[],
-  concurrency: number,
-  mapper: (value: T) => Promise<R>,
-): Promise<R[]> {
-  const output = new Array<R>(values.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
-      while (next < values.length) {
-        const index = next++;
-        output[index] = await mapper(values[index]!);
-      }
-    }),
-  );
-  return output;
 }
 
 export default async function shopifyOrderCommerceJob(

@@ -3,6 +3,31 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { TenantConfig } from "./types.js";
 
+const tenantColumns = "tenant_id runtime_url runtime_public_base_url runtime_ws_url runtime_sse_url runtime_auth_token state_dir"
+  .split(" ").join(",\n          ");
+
+type StoredTenantRow = {
+  tenant_id: string;
+  runtime_url: string;
+  runtime_public_base_url: string;
+  runtime_ws_url: string | null;
+  runtime_sse_url: string | null;
+  runtime_auth_token: string | null;
+  state_dir: string | null;
+};
+
+function tenantFromRow(row: StoredTenantRow): TenantRecord {
+  return {
+    id: row.tenant_id,
+    runtimeUrl: row.runtime_url,
+    runtimePublicBaseUrl: row.runtime_public_base_url,
+    runtimeWsUrl: row.runtime_ws_url ?? undefined,
+    runtimeSseUrl: row.runtime_sse_url ?? undefined,
+    runtimeAuthToken: row.runtime_auth_token ?? undefined,
+    stateDir: row.state_dir ?? undefined,
+  };
+}
+
 const provisionRequestColumns = `request_id,
           user_id,
           provider,
@@ -187,35 +212,13 @@ export class AutoProvisionStore {
       .prepare(
         `
         SELECT
-          tenant_id,
-          runtime_url,
-          runtime_public_base_url,
-          runtime_ws_url,
-          runtime_sse_url,
-          runtime_auth_token,
-          state_dir
+          ${tenantColumns}
         FROM frontdoor_tenants
         ORDER BY created_at_ms ASC
       `,
       )
-      .all() as Array<{
-      tenant_id: string;
-      runtime_url: string;
-      runtime_public_base_url: string;
-      runtime_ws_url: string | null;
-      runtime_sse_url: string | null;
-      runtime_auth_token: string | null;
-      state_dir: string | null;
-    }>;
-    return rows.map((row) => ({
-      id: row.tenant_id,
-      runtimeUrl: row.runtime_url,
-      runtimePublicBaseUrl: row.runtime_public_base_url,
-      runtimeWsUrl: row.runtime_ws_url ?? undefined,
-      runtimeSseUrl: row.runtime_sse_url ?? undefined,
-      runtimeAuthToken: row.runtime_auth_token ?? undefined,
-      stateDir: row.state_dir ?? undefined,
-    }));
+      .all() as StoredTenantRow[];
+    return rows.map(tenantFromRow);
   }
 
   getTenant(tenantId: string): TenantRecord | null {
@@ -223,41 +226,14 @@ export class AutoProvisionStore {
       .prepare(
         `
         SELECT
-          tenant_id,
-          runtime_url,
-          runtime_public_base_url,
-          runtime_ws_url,
-          runtime_sse_url,
-          runtime_auth_token,
-          state_dir
+          ${tenantColumns}
         FROM frontdoor_tenants
         WHERE tenant_id = ?
         LIMIT 1
       `,
       )
-      .get(tenantId) as
-      | {
-          tenant_id: string;
-          runtime_url: string;
-          runtime_public_base_url: string;
-          runtime_ws_url: string | null;
-          runtime_sse_url: string | null;
-          runtime_auth_token: string | null;
-          state_dir: string | null;
-        }
-      | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
-      id: row.tenant_id,
-      runtimeUrl: row.runtime_url,
-      runtimePublicBaseUrl: row.runtime_public_base_url,
-      runtimeWsUrl: row.runtime_ws_url ?? undefined,
-      runtimeSseUrl: row.runtime_sse_url ?? undefined,
-      runtimeAuthToken: row.runtime_auth_token ?? undefined,
-      stateDir: row.state_dir ?? undefined,
-    };
+      .get(tenantId) as StoredTenantRow | undefined;
+    return row ? tenantFromRow(row) : null;
   }
 
   upsertTenant(record: TenantRecord): void {
@@ -269,13 +245,7 @@ export class AutoProvisionStore {
       .prepare(
         `
         INSERT INTO frontdoor_tenants (
-          tenant_id,
-          runtime_url,
-          runtime_public_base_url,
-          runtime_ws_url,
-          runtime_sse_url,
-          runtime_auth_token,
-          state_dir,
+          ${tenantColumns},
           created_at_ms,
           updated_at_ms
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
