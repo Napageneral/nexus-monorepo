@@ -66,6 +66,18 @@ const COMMERCE_PROJECTOR_RUNTIME_METHOD_ALLOWLIST = JSON.stringify([
   "records.get_many",
 ]);
 const PAID_ORDER_EFFECTS_RUNTIME_METHOD_ALLOWLIST = JSON.stringify(["jobs.effects.perform"]);
+function sourceJob(family: keyof typeof SHOPIFY_SOURCE_SCHEDULES, name: string, description: string) {
+  return {
+    name,
+    description,
+    scriptPath: SOURCE_JOB_SCRIPT_PATH,
+    status: "active",
+    config: { family },
+    schedule: { name, expression: SHOPIFY_SOURCE_SCHEDULES[family] },
+    matches: [],
+  };
+}
+
 const JOB_SPECS = Object.freeze([
   {
     name: CUSTOMER_JOB_NAME,
@@ -84,151 +96,30 @@ const JOB_SPECS = Object.freeze([
       { platform: "shopify", container_id: "line_item" },
     ],
   },
-  {
-    name: "moonsleep-commerce.shopify-source.orders-delta",
-    description: "Drain bounded Shopify order delta pages and durably ingest their exact records",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "orders.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.orders-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["orders.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.customers-delta",
-    description:
-      "Capture one bounded Shopify customer delta page and durably ingest its exact records",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "customers.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.customers-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["customers.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.inventory-hot",
-    description: "Capture bounded current Shopify inventory observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "inventory.hot" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.inventory-hot",
-      expression: SHOPIFY_SOURCE_SCHEDULES["inventory.hot"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.inventory-reconcile",
-    description: "Reconcile the complete Shopify inventory snapshot in bounded provider pages",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "inventory.reconcile" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.inventory-reconcile",
-      expression: SHOPIFY_SOURCE_SCHEDULES["inventory.reconcile"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.fulfillment-delta",
-    description: "Capture bounded Shopify fulfillment observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "fulfillment.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.fulfillment-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["fulfillment.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.discounts-delta",
-    description: "Capture bounded Shopify discount observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "discounts.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.discounts-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["discounts.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.finance-transactions",
-    description: "Capture bounded Shopify Payments balance transaction observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "finance.transactions" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.finance-transactions",
-      expression: SHOPIFY_SOURCE_SCHEDULES["finance.transactions"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.disputes-delta",
-    description: "Capture bounded Shopify Payments dispute observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "disputes.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.disputes-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["disputes.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.products-delta",
-    description: "Capture bounded Shopify product observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "products.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.products-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["products.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.catalog-delta",
-    description: "Capture bounded Shopify collection and catalog observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "catalog.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.catalog-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["catalog.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.marketing-delta",
-    description: "Capture bounded low-priority Shopify marketing observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "marketing.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.marketing-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["marketing.delta"],
-    },
-    matches: [],
-  },
-  {
-    name: "moonsleep-commerce.shopify-source.payouts-delta",
-    description: "Capture bounded low-priority Shopify Payments payout observations",
-    scriptPath: SOURCE_JOB_SCRIPT_PATH,
-    status: "active",
-    config: { family: "payouts.delta" },
-    schedule: {
-      name: "moonsleep-commerce.shopify-source.payouts-delta",
-      expression: SHOPIFY_SOURCE_SCHEDULES["payouts.delta"],
-    },
-    matches: [],
-  },
+  sourceJob("orders.delta", "moonsleep-commerce.shopify-source.orders-delta",
+    "Drain bounded Shopify order delta pages and durably ingest their exact records"),
+  sourceJob("customers.delta", "moonsleep-commerce.shopify-source.customers-delta",
+    "Capture one bounded Shopify customer delta page and durably ingest its exact records"),
+  sourceJob("inventory.hot", "moonsleep-commerce.shopify-source.inventory-hot",
+    "Capture bounded current Shopify inventory observations"),
+  sourceJob("inventory.reconcile", "moonsleep-commerce.shopify-source.inventory-reconcile",
+    "Reconcile the complete Shopify inventory snapshot in bounded provider pages"),
+  sourceJob("fulfillment.delta", "moonsleep-commerce.shopify-source.fulfillment-delta",
+    "Capture bounded Shopify fulfillment observations"),
+  sourceJob("discounts.delta", "moonsleep-commerce.shopify-source.discounts-delta",
+    "Capture bounded Shopify discount observations"),
+  sourceJob("finance.transactions", "moonsleep-commerce.shopify-source.finance-transactions",
+    "Capture bounded Shopify Payments balance transaction observations"),
+  sourceJob("disputes.delta", "moonsleep-commerce.shopify-source.disputes-delta",
+    "Capture bounded Shopify Payments dispute observations"),
+  sourceJob("products.delta", "moonsleep-commerce.shopify-source.products-delta",
+    "Capture bounded Shopify product observations"),
+  sourceJob("catalog.delta", "moonsleep-commerce.shopify-source.catalog-delta",
+    "Capture bounded Shopify collection and catalog observations"),
+  sourceJob("marketing.delta", "moonsleep-commerce.shopify-source.marketing-delta",
+    "Capture bounded low-priority Shopify marketing observations"),
+  sourceJob("payouts.delta", "moonsleep-commerce.shopify-source.payouts-delta",
+    "Capture bounded low-priority Shopify Payments payout observations"),
 ]);
 const LEGACY_SHOPIFY_MATCH_JSON = JSON.stringify({ platform: "shopify" });
 const SOURCE_CONNECTION_ID_RE = /^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/;
@@ -594,7 +485,7 @@ export async function ensureMoonSleepCommerceRuntimeWork(params: {
   );
   const sourceJobDefinitionIds: string[] = [];
   const sourceScheduleIds: string[] = [];
-  for (const spec of JOB_SPECS.slice(2)) {
+  for (const spec of JOB_SPECS.slice(2) as ReturnType<typeof sourceJob>[]) {
     const existing = findOwnedJob(await listJobs(params.runtime), spec.name);
     const preserveEnabled = existing
       ? sourceJobHasConfiguredConnection(existing, spec.config.family)

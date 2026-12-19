@@ -65,13 +65,17 @@ type shopifyGraphQLCustomerAddress struct {
 	Phone         string `json:"phone"`
 }
 
+func decodeProjection(data []byte, decoded any) (map[string]any, error) {
+	if err := json.Unmarshal(data, decoded); err != nil {
+		return nil, err
+	}
+	return decodeProviderJSONObject(data)
+}
+
 func (customer *shopifyGraphQLCustomer) UnmarshalJSON(data []byte) error {
 	type decodedShopifyGraphQLCustomer shopifyGraphQLCustomer
 	var decoded decodedShopifyGraphQLCustomer
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -107,10 +111,7 @@ type shopifyGraphQLProduct struct {
 func (product *shopifyGraphQLProduct) UnmarshalJSON(data []byte) error {
 	type decodedProduct shopifyGraphQLProduct
 	var decoded decodedProduct
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -160,10 +161,7 @@ type shopifyGraphQLCollection struct {
 func (collection *shopifyGraphQLCollection) UnmarshalJSON(data []byte) error {
 	type decodedCollection shopifyGraphQLCollection
 	var decoded decodedCollection
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -237,10 +235,7 @@ type shopifyGraphQLInventoryItem struct {
 func (item *shopifyGraphQLInventoryItem) UnmarshalJSON(data []byte) error {
 	type decodedInventoryItem shopifyGraphQLInventoryItem
 	var decoded decodedInventoryItem
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -275,10 +270,7 @@ type shopifyGraphQLFulfillmentOrder struct {
 func (fulfillment *shopifyGraphQLFulfillmentOrder) UnmarshalJSON(data []byte) error {
 	type decodedFulfillment shopifyGraphQLFulfillmentOrder
 	var decoded decodedFulfillment
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -330,10 +322,7 @@ type shopifyGraphQLCodeDiscountNode struct {
 func (node *shopifyGraphQLCodeDiscountNode) UnmarshalJSON(data []byte) error {
 	type decodedNode shopifyGraphQLCodeDiscountNode
 	var decoded decodedNode
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -364,10 +353,7 @@ type shopifyGraphQLAutomaticDiscountNode struct {
 func (node *shopifyGraphQLAutomaticDiscountNode) UnmarshalJSON(data []byte) error {
 	type decodedNode shopifyGraphQLAutomaticDiscountNode
 	var decoded decodedNode
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -413,10 +399,7 @@ type shopifyGraphQLMarketingActivity struct {
 func (activity *shopifyGraphQLMarketingActivity) UnmarshalJSON(data []byte) error {
 	type decodedActivity shopifyGraphQLMarketingActivity
 	var decoded decodedActivity
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	raw, err := decodeProviderJSONObject(data)
+	raw, err := decodeProjection(data, &decoded)
 	if err != nil {
 		return err
 	}
@@ -432,6 +415,22 @@ type shopifyCustomerPage struct {
 	NextCursor    string
 	Complete      bool
 }
+
+const projectionPageEnd = `
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}`
+
+const discountFields = `
+            title
+            status
+            startsAt
+            endsAt
+            updatedAt
+          }`
 
 const tier1CustomersDocument = `query Tier1Customers($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: CustomerSortKeys!) {
   customers(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey) {
@@ -482,13 +481,7 @@ const tier1CustomersDocument = `query Tier1Customers($first: Int!, $after: Strin
           phone
         }
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 
 func fetchCustomersSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLCustomer, shopifySourceRequest, time.Time, error) {
 	document := tier1CustomersDocument
@@ -599,13 +592,7 @@ func fetchProductsSince(ctx context.Context, state *shopifyState, since time.Tim
         vendor
         productType
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 	query := shopifyUpdatedSinceFilter(since)
 	localFilterSince := time.Time{}
 	if mode == shopifySyncModeMonitor {
@@ -701,13 +688,7 @@ func fetchCollectionsSince(ctx context.Context, state *shopifyState, since time.
           }
         }
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 	query := shopifyUpdatedSinceFilter(since)
 	localFilterSince := time.Time{}
 	if mode == shopifySyncModeMonitor {
@@ -806,13 +787,7 @@ func fetchInventoryItemsSince(ctx context.Context, state *shopifyState, since ti
           }
         }
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 	query := shopifyUpdatedSinceFilter(since)
 	localFilterSince := time.Time{}
 	if mode == shopifySyncModeMonitor {
@@ -907,13 +882,7 @@ func fetchFulfillmentOrdersSince(ctx context.Context, state *shopifyState, since
         orderName
         orderId
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 	query := shopifyUpdatedSinceFilter(since)
 	sourceRequest := shopifySourceRequest{
 		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
@@ -984,43 +953,13 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
         }
         codeDiscount {
           __typename
-          ... on DiscountCodeBasic {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
-          ... on DiscountCodeBxgy {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
-          ... on DiscountCodeFreeShipping {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
-          ... on DiscountCodeApp {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
+          ... on DiscountCodeBasic {` + discountFields + `
+          ... on DiscountCodeBxgy {` + discountFields + `
+          ... on DiscountCodeFreeShipping {` + discountFields + `
+          ... on DiscountCodeApp {` + discountFields + `
         }
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 	autoDocument := `query Tier1AutomaticDiscounts($first: Int!, $after: String, $query: String!, $reverse: Boolean!) {
   automaticDiscountNodes(first: $first, after: $after, query: $query, reverse: $reverse) {
     edges {
@@ -1036,43 +975,13 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
         }
         automaticDiscount {
           __typename
-          ... on DiscountAutomaticBasic {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
-          ... on DiscountAutomaticBxgy {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
-          ... on DiscountAutomaticFreeShipping {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
-          ... on DiscountAutomaticApp {
-            title
-            status
-            startsAt
-            endsAt
-            updatedAt
-          }
+          ... on DiscountAutomaticBasic {` + discountFields + `
+          ... on DiscountAutomaticBxgy {` + discountFields + `
+          ... on DiscountAutomaticFreeShipping {` + discountFields + `
+          ... on DiscountAutomaticApp {` + discountFields + `
         }
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 	query := shopifyUpdatedSinceFilter(since)
 	sourceRequest := shopifySourceRequest{
 		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
@@ -1189,13 +1098,7 @@ func fetchMarketingActivitiesSince(ctx context.Context, state *shopifyState, sin
         marketingChannel
         tactic
       }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}`
+    }` + projectionPageEnd
 	query := shopifyUpdatedSinceFilter(since)
 	sourceRequest := shopifySourceRequest{
 		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
