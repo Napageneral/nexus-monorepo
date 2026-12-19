@@ -29,19 +29,6 @@ export interface NostrProfileFormState {
   showAdvanced: boolean;
 }
 
-export interface NostrProfileFormCallbacks {
-  /** Called when a field value changes */
-  onFieldChange: (field: keyof NostrProfileType, value: string) => void;
-  /** Called when save is clicked */
-  onSave: () => void;
-  /** Called when import is clicked */
-  onImport: () => void;
-  /** Called when cancel is clicked */
-  onCancel: () => void;
-  /** Called when toggle advanced is clicked */
-  onToggleAdvanced: () => void;
-}
-
 // ============================================================================
 // Factory
 // ============================================================================
