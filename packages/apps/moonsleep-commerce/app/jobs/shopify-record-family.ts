@@ -1,3 +1,5 @@
+import { asRecord, asString } from "./nex-runtime-lists.js";
+
 type RuntimeRow = Record<string, unknown>;
 
 export type ShopifyRecordFamily = "customer" | "order" | "line_item";
@@ -5,14 +7,6 @@ export type ShopifyRecordSourceContract =
   | "canonical"
   | "legacy_current_prefix"
   | "legacy_double_prefix";
-
-function asRecord(value: unknown): RuntimeRow {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as RuntimeRow) : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) {

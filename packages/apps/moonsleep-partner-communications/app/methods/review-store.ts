@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { NexAppMethodContext } from "../../../../../nex/src/runtime/domains/apps/context.js";
 import {
   projectPartnerWorkspace,
@@ -7,7 +6,17 @@ import {
   type SourceCoverageAssertion,
   type WorkspaceAssertion,
 } from "../src/projection.js";
-import { canonicalize, recordIds, requireText, unwrap } from "./proposal-store.js";
+import {
+  digest,
+  objectArray,
+  optionalText,
+  recordIds,
+  requireIdentifier,
+  requireText,
+  row,
+  text,
+  unwrap,
+} from "./proposal-store.js";
 
 type Row = Record<string, unknown>;
 
@@ -18,7 +27,6 @@ const REVIEW_SCHEMA_VERSION = 1;
 const PAGE_SIZE = 1_000;
 const MAX_HISTORY = 10_000;
 const SHA256 = /^[0-9a-f]{64}$/;
-const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9:._@/+\-$]{0,511}$/;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9._:@/+\-$]{15,127}$/;
 
 export type ReviewRequestBody = {
@@ -43,40 +51,6 @@ type StoredReview = ReviewRequestBody & {
   reviewed_by_user_id: string;
   reviewed_by_email: string | null;
 };
-
-function row(value: unknown): Row {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
-}
-
-function text(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function requireIdentifier(value: unknown, field: string, maximum = 512): string {
-  const parsed = requireText(value, field, maximum);
-  if (!IDENTIFIER.test(parsed)) throw new Error(`${field} contains unsupported characters`);
-  return parsed;
-}
-
-function optionalText(value: unknown, field: string, maximum: number): string | undefined {
-  if (value === undefined) return undefined;
-  return requireText(value, field, maximum);
-}
-
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalize(value));
-}
-
-function digest(value: unknown): string {
-  return createHash("sha256").update(canonicalJson(value), "utf8").digest("hex");
-}
-
-function objectArray<T>(value: unknown, field: string, maximum: number): T[] {
-  if (!Array.isArray(value) || value.length > maximum || value.some((entry) => Object.keys(row(entry)).length === 0)) {
-    throw new Error(`${field} must be an array of at most ${maximum} objects`);
-  }
-  return value as T[];
-}
 
 export function parseReviewRequest(params: Row): ReviewRequestBody {
   return {

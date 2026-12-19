@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { NexAppMethodHandler } from "../../../../../nex/src/runtime/domains/apps/context.js";
+import type { NexAppMethodContext, NexAppMethodHandler } from "../../../../../nex/src/runtime/domains/apps/context.js";
 import { readPartnerCanonicalEvidenceHealth } from "../hooks/canonical-evidence.js";
 import {
   projectPartnerWorkspace,
@@ -21,7 +21,10 @@ import {
   listProposalBatches,
   parseProposalRequest,
   proposalRecordIndex,
+  objectArray,
   requireText,
+  row,
+  text,
   unwrap,
 } from "./proposal-store.js";
 
@@ -31,14 +34,6 @@ const PAGE_SIZE = 1_000;
 const MAX_SCAN = 100_000;
 const SHA256 = /^[0-9a-f]{64}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function row(value: unknown): Row {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
-}
-
-function text(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function requireRecordIds(value: unknown): string[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 50) {
@@ -61,13 +56,6 @@ function boundedInteger(
     throw new Error(`${field} is invalid`);
   }
   return Number(value);
-}
-
-function objectArray<T>(value: unknown, field: string, maximum: number): T[] {
-  if (!Array.isArray(value) || value.length > maximum || value.some((entry) => Object.keys(row(entry)).length === 0)) {
-    throw new Error(`${field} must be an array of at most ${maximum} objects`);
-  }
-  return value as T[];
 }
 
 function attachments(record: Row): Row[] {
@@ -470,13 +458,18 @@ export const inspectGmailConversation: NexAppMethodHandler = async (ctx) => {
   };
 };
 
-export const projectReviewedCohort: NexAppMethodHandler = async (ctx) => {
-  const ids = requireRecordIds(ctx.params.record_ids);
+async function readCommunicationRecords(ctx: NexAppMethodContext, ids: readonly string[]) {
   const records: CommunicationRecord[] = [];
   for (const id of ids) {
     const response = unwrap(await ctx.nex.records.get({ id }));
     records.push(toCommunicationRecord(row(response.record)));
   }
+  return records;
+}
+
+export const projectReviewedCohort: NexAppMethodHandler = async (ctx) => {
+  const ids = requireRecordIds(ctx.params.record_ids);
+  const records = await readCommunicationRecords(ctx, ids);
   return {
     state: "reviewed_projection",
     ...projectPartnerWorkspace({
@@ -497,11 +490,7 @@ export const getCurrentReview: NexAppMethodHandler = async (ctx) => {
   const review = row(current.review);
   const assertions = row(current.assertions);
   const ids = requireRecordIds(review.record_ids);
-  const records: CommunicationRecord[] = [];
-  for (const id of ids) {
-    const response = unwrap(await ctx.nex.records.get({ id }));
-    records.push(toCommunicationRecord(row(response.record)));
-  }
+  const records = await readCommunicationRecords(ctx, ids);
   return {
     ...current,
     projection: projectPartnerWorkspace({
@@ -614,11 +603,7 @@ export const listCoverageProposals: NexAppMethodHandler = async (ctx) => await l
 
 export const commitCoverageProposal: NexAppMethodHandler = async (ctx) => {
   const request = parseProposalRequest(ctx.params);
-  const records: CommunicationRecord[] = [];
-  for (const id of request.record_ids) {
-    const response = unwrap(await ctx.nex.records.get({ id }));
-    records.push(toCommunicationRecord(row(response.record)));
-  }
+  const records = await readCommunicationRecords(ctx, request.record_ids);
   return await commitProposalBatch({
     ctx,
     request,
@@ -633,11 +618,7 @@ export const commitCoverageProposal: NexAppMethodHandler = async (ctx) => {
 
 export const commitReviewedCohort: NexAppMethodHandler = async (ctx) => {
   const request = parseReviewRequest(ctx.params);
-  const records: CommunicationRecord[] = [];
-  for (const id of request.record_ids) {
-    const response = unwrap(await ctx.nex.records.get({ id }));
-    records.push(toCommunicationRecord(row(response.record)));
-  }
+  const records = await readCommunicationRecords(ctx, request.record_ids);
   const projection = projectPartnerWorkspace({
     records,
     identity_resolutions: request.identity_resolutions,

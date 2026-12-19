@@ -1,3 +1,4 @@
+import { asObject } from "./operations-values.js";
 import type { JobScriptContext } from "./runtime.js";
 import { MOONSLEEP_SUPPLY_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
 
@@ -12,12 +13,6 @@ export type SupplyInputsHealth = { read: "ok" | "unavailable"; stalled: string[]
 export const MOONSLEEP_SUPPLY_INPUTS_READ_TIMEOUT_MS = 30_000;
 
 const UNAVAILABLE: SupplyInputsHealth = { read: "unavailable", stalled: [], note: "" };
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";

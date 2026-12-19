@@ -1,3 +1,4 @@
+import { asObject, asString } from "./operations-values.js";
 import { stableDigestView } from "./operations-digest-poll.js";
 
 /**
@@ -11,18 +12,10 @@ import { stableDigestView } from "./operations-digest-poll.js";
  * id so a diff line names the cohort.
  */
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 function asObjectOrNull(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-}
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 
 /** A cohort window as one comparable string ("2026-09-30..2026-10-08"), null when undated. */

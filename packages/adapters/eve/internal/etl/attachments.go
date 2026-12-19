@@ -33,39 +33,29 @@ func SyncAttachments(chatDB *ChatDB, warehouseDB *sql.DB) (int, error) {
 		return 0, nil
 	}
 
-	// Begin transaction for atomic writes
-	tx, err := warehouseDB.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Build message guid -> message id mapping
-	messageMap, err := buildMessageMap(tx)
-	if err != nil {
-		return 0, fmt.Errorf("failed to build message map: %w", err)
-	}
-
-	// Insert attachments
-	syncedCount := 0
-	for _, att := range attachments {
-		messageID, ok := messageMap[att.MessageGUID]
-		if !ok {
-			// Skip if message not found (message may not have been synced yet)
-			continue
+	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
+		// Build message guid -> message id mapping
+		messageMap, err := buildMessageMap(tx)
+		if err != nil {
+			return 0, fmt.Errorf("failed to build message map: %w", err)
 		}
 
-		if err := insertAttachment(tx, &att, messageID); err != nil {
-			return 0, fmt.Errorf("failed to insert attachment %d: %w", att.ROWID, err)
+		// Insert attachments
+		syncedCount := 0
+		for _, att := range attachments {
+			messageID, ok := messageMap[att.MessageGUID]
+			if !ok {
+				// Skip if message not found (message may not have been synced yet)
+				continue
+			}
+
+			if err := insertAttachment(tx, &att, messageID); err != nil {
+				return 0, fmt.Errorf("failed to insert attachment %d: %w", att.ROWID, err)
+			}
+			syncedCount++
 		}
-		syncedCount++
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit transaction: %w", err)
-	}
-
-	return syncedCount, nil
+		return syncedCount, nil
+	})
 }
 
 // GetAttachments reads attachments from chat.db via message_attachment_join
@@ -88,16 +78,8 @@ func (c *ChatDB) GetAttachments() ([]Attachment, error) {
 		ORDER BY a.ROWID
 	`
 
-	rows, err := c.db.Query(query)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query attachments: %w", err)
-	}
-	defer rows.Close()
-
-	var attachments []Attachment
-	for rows.Next() {
-		var att Attachment
-		if err := rows.Scan(
+	return readRows(c.db, "attachment", query, func(rows *sql.Rows, att *Attachment) error {
+		return rows.Scan(
 			&att.ROWID,
 			&att.GUID,
 			&att.CreatedDate,
@@ -107,42 +89,35 @@ func (c *ChatDB) GetAttachments() ([]Attachment, error) {
 			&att.TotalBytes,
 			&att.IsSticker,
 			&att.MessageGUID,
-		); err != nil {
-			return nil, fmt.Errorf("failed to scan attachment: %w", err)
-		}
-		attachments = append(attachments, att)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating attachments: %w", err)
-	}
-
-	return attachments, nil
+		)
+	})
 }
 
 // buildMessageMap creates a mapping from message guid to message id
 func buildMessageMap(tx *sql.Tx) (map[string]int64, error) {
-	rows, err := tx.Query("SELECT guid, id FROM messages")
+	return readIdentifierMap(tx, "SELECT guid, id FROM messages", "messages", "message mapping")
+}
+
+func readIdentifierMap(tx *sql.Tx, query, source, label string) (map[string]int64, error) {
+	rows, err := tx.Query(query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query messages: %w", err)
+		return nil, fmt.Errorf("failed to query %s: %w", source, err)
 	}
 	defer rows.Close()
 
-	messageMap := make(map[string]int64)
+	result := make(map[string]int64)
 	for rows.Next() {
-		var guid string
+		var key string
 		var id int64
-		if err := rows.Scan(&guid, &id); err != nil {
-			return nil, fmt.Errorf("failed to scan message mapping: %w", err)
+		if err := rows.Scan(&key, &id); err != nil {
+			return nil, fmt.Errorf("failed to scan %s: %w", label, err)
 		}
-		messageMap[guid] = id
+		result[key] = id
 	}
-
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating message mapping: %w", err)
+		return nil, fmt.Errorf("error iterating %s: %w", label, err)
 	}
-
-	return messageMap, nil
+	return result, nil
 }
 
 // insertAttachment inserts an attachment into the attachments table
@@ -154,20 +129,11 @@ func insertAttachment(tx *sql.Tx, att *Attachment, messageID int64) error {
 	createdDate := appleEpoch.Add(time.Duration(att.CreatedDate) * time.Nanosecond)
 
 	// Extract nullable fields
-	filename := ""
-	if att.Filename.Valid {
-		filename = att.Filename.String
-	}
+	filename := stringOrEmpty(att.Filename)
 
-	uti := ""
-	if att.UTI.Valid {
-		uti = att.UTI.String
-	}
+	uti := stringOrEmpty(att.UTI)
 
-	mimeType := ""
-	if att.MimeType.Valid {
-		mimeType = att.MimeType.String
-	}
+	mimeType := stringOrEmpty(att.MimeType)
 
 	var size *int64
 	if att.TotalBytes.Valid {

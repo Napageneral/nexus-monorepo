@@ -1,3 +1,4 @@
+import { asObject } from "./operations-values.js";
 import { sessions } from "./runtime.js";
 import type { JobScriptContext } from "./runtime.js";
 import { MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
@@ -40,11 +41,6 @@ type DigestRow = {
   first_operation: string | null;
 };
 
-function asObject(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }

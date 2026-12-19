@@ -1,3 +1,4 @@
+import { asRecord, asString } from "./nex-runtime-lists.js";
 import { createHash } from "node:crypto";
 
 type RuntimeRow = Record<string, unknown>;
@@ -37,14 +38,6 @@ const BATCH_SOURCE_RECORD_TYPES = new Set([
   "shopify.line_item",
 ]);
 const ORDERS_MAX_PAGES_PER_RUN = 10;
-
-function asRecord(value: unknown): RuntimeRow {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as RuntimeRow) : {};
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function asArray(value: unknown): RuntimeRow[] {
   return Array.isArray(value)

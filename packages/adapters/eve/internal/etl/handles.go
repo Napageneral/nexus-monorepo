@@ -20,25 +20,15 @@ func SyncHandles(chatDB *ChatDB, warehouseDB *sql.DB) (int, error) {
 		return 0, fmt.Errorf("failed to read handles: %w", err)
 	}
 
-	// Begin transaction for atomic writes
-	tx, err := warehouseDB.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Insert handles into contacts and contact_identifiers
-	for _, handle := range handles {
-		if err := insertHandle(tx, &handle); err != nil {
-			return 0, fmt.Errorf("failed to insert handle %d: %w", handle.ROWID, err)
+	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
+		// Insert handles into contacts and contact_identifiers
+		for _, handle := range handles {
+			if err := insertHandle(tx, &handle); err != nil {
+				return 0, fmt.Errorf("failed to insert handle %d: %w", handle.ROWID, err)
+			}
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("failed to commit transaction: %w", err)
-	}
-
-	return len(handles), nil
+		return len(handles), nil
+	})
 }
 
 // GetHandles reads all handles from chat.db
@@ -49,26 +39,9 @@ func (c *ChatDB) GetHandles() ([]Handle, error) {
 		ORDER BY ROWID
 	`
 
-	rows, err := c.db.Query(query)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query handles: %w", err)
-	}
-	defer rows.Close()
-
-	var handles []Handle
-	for rows.Next() {
-		var h Handle
-		if err := rows.Scan(&h.ROWID, &h.ID); err != nil {
-			return nil, fmt.Errorf("failed to scan handle: %w", err)
-		}
-		handles = append(handles, h)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating handles: %w", err)
-	}
-
-	return handles, nil
+	return readRows(c.db, "handle", query, func(rows *sql.Rows, h *Handle) error {
+		return rows.Scan(&h.ROWID, &h.ID)
+	})
 }
 
 // isNumericOrEmpty checks if a name is empty, numeric-only, or just the identifier itself
@@ -130,10 +103,7 @@ func insertHandle(tx *sql.Tx, handle *Handle) error {
 	} else {
 		// Found existing contact, reuse it
 		contactID = existingContactID.Int64
-		existingNameStr := ""
-		if existingName.Valid {
-			existingNameStr = existingName.String
-		}
+		existingNameStr := stringOrEmpty(existingName)
 
 		// Determine if we should update the name
 		// Update if existing name is empty/numeric and new handle has a better name
