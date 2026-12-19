@@ -1211,18 +1211,6 @@ function messageTurnId(message: SessionHistoryMessage): string {
   );
 }
 
-/** Every turn id the transcript already carries; the reply to our turn is the one that is new. */
-export function collectMoonSleepCustomerTurnIds(messages: readonly unknown[]): Set<string> {
-  const ids = new Set<string>();
-  for (const message of messages) {
-    const id = messageTurnId(asObject(message) as SessionHistoryMessage);
-    if (id) {
-      ids.add(id);
-    }
-  }
-  return ids;
-}
-
 /**
  * The assistant reply of the turn this job sent. Turns of many customers interleave in the one
  * operating session and turn ids are minted by the executor, so the binding is exact: the user

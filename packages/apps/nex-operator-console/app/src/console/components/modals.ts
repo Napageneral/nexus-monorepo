@@ -268,42 +268,6 @@ export type EditSkillModalProps = {
   onClose: () => void;
 };
 
-export function renderEditSkillModal(props: EditSkillModalProps) {
-  return html`
-    <div class="console-modal-backdrop" @click=${props.onClose}>
-      <div class="console-modal console-modal--lg" @click=${stopPropagation}>
-        <div class="console-modal-header">
-          <div>
-            <div class="console-modal-title">Edit: ${props.name}</div>
-          </div>
-          <button class="console-btn console-btn--ghost" style="padding: 4px;" @click=${props.onClose}>${icons.x}</button>
-        </div>
-        <div class="console-modal-body">
-          <div class="console-col" style="gap: 6px; margin-bottom: var(--console-space-4);">
-            <label class="console-label">Description</label>
-            <input class="console-input" style="width: 100%;"
-              .value=${props.description}
-              @input=${(e: InputEvent) => props.onDescriptionChange((e.target as HTMLInputElement).value)} />
-          </div>
-
-          <div class="console-col" style="gap: 6px;">
-            <label class="console-label">Skill content (Markdown)</label>
-            <textarea class="console-textarea" rows="16"
-              style="font-family: 'SF Mono', 'Fira Code', monospace; font-size: var(--console-text-xs); line-height: 1.6; resize: vertical;"
-              .value=${props.content}
-              @input=${(e: InputEvent) => props.onContentChange((e.target as HTMLTextAreaElement).value)}
-            ></textarea>
-          </div>
-        </div>
-        <div class="console-modal-footer">
-          <button class="console-btn console-btn--secondary" @click=${props.onClose}>Cancel</button>
-          <button class="console-btn console-btn--primary" @click=${props.onSave}>Save changes</button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
 // ─── 9. Create Webhook Modal ────────────────────────────────────────
 
 export type CreateWebhookModalProps = {

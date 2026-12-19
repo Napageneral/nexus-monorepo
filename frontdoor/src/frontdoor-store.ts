@@ -1425,6 +1425,24 @@ export class FrontdoorStore {
     `);
   }
 
+  #readOne<Row, Result>(
+    sql: string,
+    bindings: (string | number)[],
+    map: (row: Row) => Result,
+  ): Result | null {
+    const row = this.db.prepare(sql).get(...bindings) as Row | undefined;
+    return row ? map(row) : null;
+  }
+
+  #readMany<Row, Result>(
+    sql: string,
+    bindings: (string | number)[],
+    map: (row: Row) => Result,
+  ): Result[] {
+    const rows = this.db.prepare(sql).all(...bindings) as Row[];
+    return rows.map(map);
+  }
+
   close(): void {
     this.db.close();
   }
@@ -1561,19 +1579,12 @@ export class FrontdoorStore {
     condition: "user_id = ?" | "username = ?" | "lower(email) = ?",
     value: string,
   ) {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         SELECT user_id, entity_id, username, password_hash, email, display_name, disabled
         FROM frontdoor_users
         WHERE ${condition}
         LIMIT 1
-      `,
-      )
-      .get(value) as
-      | StoredUserRow
-      | undefined;
-    return row ? this.mapUserRow(row) : null;
+      `, [value], (row: StoredUserRow) => this.mapUserRow(row));
   }
 
   getUserById(userId: string): FrontdoorUserRecord | null {
@@ -1625,21 +1636,14 @@ export class FrontdoorStore {
     if (!normalizedProvider || !normalizedSubject) {
       return null;
     }
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         SELECT
           ${insertColumns("u.user_id u.entity_id u.username u.password_hash u.email u.display_name u.disabled")}
         FROM frontdoor_identity_links l
         JOIN frontdoor_users u ON u.user_id = l.user_id
         WHERE l.provider = ? AND l.subject = ?
         LIMIT 1
-      `,
-      )
-      .get(normalizedProvider, normalizedSubject) as
-      | StoredUserRow
-      | undefined;
-    return row ? this.mapUserRow(row) : null;
+      `, [normalizedProvider, normalizedSubject], (row: StoredUserRow) => this.mapUserRow(row));
   }
 
   listIdentityLinksForUser(userId: string): IdentityLinkRecord[] {
@@ -1723,64 +1727,24 @@ export class FrontdoorStore {
   }
 
   getAccount(accountId: string): AccountRecord | null {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         SELECT
           ${accountColumns}
         FROM frontdoor_accounts
         WHERE account_id = ?
         LIMIT 1
-      `,
-      )
-      .get(accountId) as
-      | StoredAccountRow
-      | undefined;
-    return row ? accountFromRow(row) : null;
+      `, [accountId], accountFromRow);
   }
 
   getAccountsForUser(userId: string): AccountRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT
           ${insertColumns("a.account_id a.display_name a.owner_user_id a.status a.created_at_ms a.updated_at_ms")}
         FROM frontdoor_account_memberships m
         JOIN frontdoor_accounts a ON a.account_id = m.account_id
         WHERE m.user_id = ? AND a.status = 'active'
         ORDER BY a.display_name ASC
-      `,
-      )
-      .all(userId) as Array<StoredAccountRow>;
-    return rows.map(accountFromRow);
-  }
-
-  listAllAccounts(): AccountRecord[] {
-    const rows = this.db
-      .prepare(
-        `
-        SELECT
-          ${accountColumns}
-        FROM frontdoor_accounts
-        ORDER BY display_name ASC
-      `,
-      )
-      .all() as Array<StoredAccountRow>;
-    return rows.map(accountFromRow);
-  }
-
-  updateAccount(accountId: string, updates: { displayName?: string; status?: string }): void {
-    const updatedAt = nowMs();
-    if (updates.displayName !== undefined) {
-      this.db
-        .prepare("UPDATE frontdoor_accounts SET display_name = ?, updated_at_ms = ? WHERE account_id = ?")
-        .run(updates.displayName.trim(), updatedAt, accountId);
-    }
-    if (updates.status !== undefined) {
-      this.db
-        .prepare("UPDATE frontdoor_accounts SET status = ?, updated_at_ms = ? WHERE account_id = ?")
-        .run(updates.status, updatedAt, accountId);
-    }
+      `, [userId], accountFromRow);
   }
 
   // ── Account Membership Methods ────────────────────────────────────
@@ -1802,20 +1766,6 @@ export class FrontdoorStore {
       `,
       )
       .run(accountId, userId, role, invitedBy ?? null, joinedAt);
-  }
-
-  removeAccountMember(accountId: string, userId: string): void {
-    this.db
-      .prepare("DELETE FROM frontdoor_account_memberships WHERE account_id = ? AND user_id = ?")
-      .run(accountId, userId);
-  }
-
-  updateAccountMemberRole(accountId: string, userId: string, role: AccountMemberRole): void {
-    this.db
-      .prepare(
-        "UPDATE frontdoor_account_memberships SET role = ? WHERE account_id = ? AND user_id = ?",
-      )
-      .run(role, accountId, userId);
   }
 
   getAccountMembers(accountId: string): AccountMemberView[] {
@@ -2063,17 +2013,12 @@ export class FrontdoorStore {
     condition: "server_id = ?" | "tenant_id = ?" | "provision_token = ? AND status IN ('provisioning', 'recovering')" | "runtime_auth_token = ?",
     value: string,
   ) {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         SELECT *
         FROM frontdoor_servers
         WHERE ${condition}
         LIMIT 1
-      `,
-      )
-      .get(value) as ServerRow | undefined;
-    return row ? this.mapServerRow(row) : null;
+      `, [value], (row: ServerRow) => this.mapServerRow(row));
   }
 
   getServer(serverId: string): ServerRecord | null {
@@ -2081,31 +2026,21 @@ export class FrontdoorStore {
   }
 
   getServersForAccount(accountId: string): ServerRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT *
         FROM frontdoor_servers
         WHERE account_id = ? AND status != 'destroyed'
         ORDER BY display_name ASC
-      `,
-      )
-      .all(accountId) as ServerRow[];
-    return rows.map((row) => this.mapServerRow(row));
+      `, [accountId], (row: ServerRow) => this.mapServerRow(row));
   }
 
   listAllServers(): ServerRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT *
         FROM frontdoor_servers
         WHERE status != 'destroyed'
         ORDER BY display_name ASC
-      `,
-      )
-      .all() as ServerRow[];
-    return rows.map((row) => this.mapServerRow(row));
+      `, [], (row: ServerRow) => this.mapServerRow(row));
   }
 
   getServersForUser(userId: string): ServerRecord[] {
@@ -2222,17 +2157,12 @@ export class FrontdoorStore {
   }
 
   getRunningServers(): ServerRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT *
         FROM frontdoor_servers
         WHERE status = 'running'
         ORDER BY display_name ASC
-      `,
-      )
-      .all() as ServerRow[];
-    return rows.map((row) => this.mapServerRow(row));
+      `, [], (row: ServerRow) => this.mapServerRow(row));
   }
 
   createServerRecoveryPoint(input: {
@@ -2280,35 +2210,23 @@ export class FrontdoorStore {
   }
 
   listServerRecoveryPoints(serverId: string): ServerRecoveryPointRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT
           ${recoveryPointColumns}
         FROM frontdoor_server_recovery_points
         WHERE server_id = ?
         ORDER BY created_at_ms DESC
-      `,
-      )
-      .all(serverId) as Array<StoredRecoveryPointRow>;
-    return rows.map(recoveryPointFromRow);
+      `, [serverId], recoveryPointFromRow);
   }
 
   getServerRecoveryPoint(serverId: string, recoveryPointId: string): ServerRecoveryPointRecord | null {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         SELECT
           ${recoveryPointColumns}
         FROM frontdoor_server_recovery_points
         WHERE server_id = ? AND recovery_point_id = ?
         LIMIT 1
-      `,
-      )
-      .get(serverId, recoveryPointId) as
-      | StoredRecoveryPointRow
-      | undefined;
-    return row ? recoveryPointFromRow(row) : null;
+      `, [serverId, recoveryPointId], recoveryPointFromRow);
   }
 
   private mapPlatformManagedConnectionProfileRow(row: StoredManagedProfileRow): PlatformManagedConnectionProfileRecord {
@@ -2410,18 +2328,11 @@ export class FrontdoorStore {
     if (!normalizedId) {
       return null;
     }
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         ${profileSelect}
         WHERE managed_profile_id = ?
         LIMIT 1
-      `,
-      )
-      .get(normalizedId) as
-      | StoredManagedProfileRow
-      | undefined;
-    return row ? this.mapPlatformManagedConnectionProfileRow(row) : null;
+      `, [normalizedId], (row: StoredManagedProfileRow) => this.mapPlatformManagedConnectionProfileRow(row));
   }
 
   findPlatformManagedConnectionProfile(params: {
@@ -2581,17 +2492,12 @@ export class FrontdoorStore {
 
   getStuckProvisioningServers(timeoutMs: number): ServerRecord[] {
     const cutoff = Date.now() - timeoutMs;
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT *
         FROM frontdoor_servers
         WHERE status IN ('provisioning', 'recovering') AND provision_token IS NOT NULL AND created_at_ms < ?
         ORDER BY created_at_ms ASC
-      `,
-      )
-      .all(cutoff) as ServerRow[];
-    return rows.map((row) => this.mapServerRow(row));
+      `, [cutoff], (row: ServerRow) => this.mapServerRow(row));
   }
 
   // ── API Token Methods ─────────────────────────────────────────────
@@ -2780,31 +2686,11 @@ export class FrontdoorStore {
   }
 
   getServerSubscription(serverId: string): ServerSubscriptionRecord | null {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         ${serverSubscriptionSelect}
         WHERE server_id = ?
         LIMIT 1
-      `,
-      )
-      .get(serverId) as
-      | StoredSubscriptionRow
-      | undefined;
-    return row ? subscriptionFromRow(row) : null;
-  }
-
-  getServerSubscriptionsForAccount(accountId: string): ServerSubscriptionRecord[] {
-    const rows = this.db
-      .prepare(
-        `
-        ${serverSubscriptionSelect}
-        WHERE account_id = ?
-        ORDER BY created_at_ms DESC
-      `,
-      )
-      .all(accountId) as Array<StoredSubscriptionRow>;
-    return rows.map(subscriptionFromRow);
+      `, [serverId], subscriptionFromRow);
   }
 
   // ── App Subscription Methods ──────────────────────────────────────
@@ -2851,31 +2737,19 @@ export class FrontdoorStore {
 
   getAppSubscription(accountId: string, appId: string): AppSubscriptionRecord | null {
     const normalizedAppId = normalizeAppId(appId);
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         ${appSubscriptionSelect}
         WHERE account_id = ? AND app_id = ?
         LIMIT 1
-      `,
-      )
-      .get(accountId, normalizedAppId) as
-      | StoredEntitlementRow
-      | undefined;
-    return row ? appSubscriptionFromRow(row) : null;
+      `, [accountId, normalizedAppId], appSubscriptionFromRow);
   }
 
   getAppSubscriptionsForAccount(accountId: string): AppSubscriptionRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         ${appSubscriptionSelect}
         WHERE account_id = ?
         ORDER BY app_id ASC
-      `,
-      )
-      .all(accountId) as Array<StoredEntitlementRow>;
-    return rows.map(appSubscriptionFromRow);
+      `, [accountId], appSubscriptionFromRow);
   }
 
   updateAppSubscription(accountId: string, appId: string, updates: {
@@ -2893,42 +2767,22 @@ export class FrontdoorStore {
     const normalizedAppId = normalizeAppId(appId);
     const fields: string[] = [];
     const values: (string | number | null)[] = [];
-    if (updates.planId !== undefined) {
-      fields.push("plan_id = ?");
-      values.push(updates.planId);
+    function setField(key: keyof typeof updates, column: string) {
+      if (updates[key] !== undefined) {
+        fields.push(`${column} = ?`);
+        values.push(updates[key]);
+      }
     }
-    if (updates.status !== undefined) {
-      fields.push("status = ?");
-      values.push(updates.status);
-    }
-    if (updates.provider !== undefined) {
-      fields.push("provider = ?");
-      values.push(updates.provider);
-    }
-    if (updates.customerId !== undefined) {
-      fields.push("customer_id = ?");
-      values.push(updates.customerId);
-    }
-    if (updates.subscriptionId !== undefined) {
-      fields.push("subscription_id = ?");
-      values.push(updates.subscriptionId);
-    }
-    if (updates.periodStartMs !== undefined) {
-      fields.push("period_start_ms = ?");
-      values.push(updates.periodStartMs);
-    }
-    if (updates.periodEndMs !== undefined) {
-      fields.push("period_end_ms = ?");
-      values.push(updates.periodEndMs);
-    }
-    if (updates.cancelledAtMs !== undefined) {
-      fields.push("cancelled_at_ms = ?");
-      values.push(updates.cancelledAtMs);
-    }
-    if (updates.cancelAtMs !== undefined) {
-      fields.push("cancel_at_ms = ?");
-      values.push(updates.cancelAtMs);
-    }
+
+    setField("planId", "plan_id");
+    setField("status", "status");
+    setField("provider", "provider");
+    setField("customerId", "customer_id");
+    setField("subscriptionId", "subscription_id");
+    setField("periodStartMs", "period_start_ms");
+    setField("periodEndMs", "period_end_ms");
+    setField("cancelledAtMs", "cancelled_at_ms");
+    setField("cancelAtMs", "cancel_at_ms");
     if (fields.length === 0) {
       return;
     }
@@ -3003,50 +2857,6 @@ export class FrontdoorStore {
       entitlements[row.entitlement_key] = row.entitlement_value;
     }
     return entitlements;
-  }
-
-  listAccountEntitlements(accountId: string, appId?: string): AccountEntitlementRecord[] {
-    const now = nowMs();
-    const query = appId
-      ? `
-        SELECT
-          account_id, app_id, entitlement_key, entitlement_value, source,
-          expires_at_ms, created_at_ms, updated_at_ms
-        FROM frontdoor_account_entitlements
-        WHERE account_id = ? AND app_id = ?
-          AND (expires_at_ms IS NULL OR expires_at_ms > ?)
-        ORDER BY entitlement_key ASC
-      `
-      : `
-        SELECT
-          account_id, app_id, entitlement_key, entitlement_value, source,
-          expires_at_ms, created_at_ms, updated_at_ms
-        FROM frontdoor_account_entitlements
-        WHERE account_id = ?
-          AND (expires_at_ms IS NULL OR expires_at_ms > ?)
-        ORDER BY app_id ASC, entitlement_key ASC
-      `;
-    const args = appId ? [accountId, normalizeAppId(appId), now] : [accountId, now];
-    const rows = this.db.prepare(query).all(...args) as Array<{
-      account_id: string;
-      app_id: string;
-      entitlement_key: string;
-      entitlement_value: string;
-      source: string;
-      expires_at_ms: number | null;
-      created_at_ms: number;
-      updated_at_ms: number;
-    }>;
-    return rows.map((row) => ({
-      accountId: row.account_id,
-      appId: row.app_id,
-      entitlementKey: row.entitlement_key,
-      entitlementValue: row.entitlement_value,
-      source: row.source as "plan" | "override" | "trial" | "comp",
-      expiresAtMs: row.expires_at_ms ?? undefined,
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    }));
   }
 
   syncEntitlementsFromPlan(accountId: string, appId: string, planId: string): void {
@@ -3734,22 +3544,6 @@ export class FrontdoorStore {
     });
   }
 
-  setServerAppInstallStatus(
-    serverId: string,
-    appId: string,
-    status: ServerAppInstallStatus,
-    extra?: { version?: string; entryPath?: string; lastError?: string },
-  ): void {
-    this.upsertServerAppInstall({
-      serverId,
-      appId,
-      status,
-      version: extra?.version,
-      entryPath: extra?.entryPath,
-      lastError: extra?.lastError,
-    });
-  }
-
   getServerAppInstall(serverId: string, appId: string): ServerAppInstallRecord | null {
     const pkg = this.getServerPackageInstall(serverId, "app", appId);
     if (!pkg) {
@@ -3915,37 +3709,6 @@ export class FrontdoorStore {
   }
 
   // ── Server Usage Methods ──────────────────────────────────────────
-
-  upsertServerUsageDaily(params: {
-    serverId: string;
-    dateUtc?: string;
-    requestsTotal: number;
-    tokensIn: number;
-    tokensOut: number;
-    activeMembers: number;
-  }): void {
-    const dateUtc = params.dateUtc?.trim() || toUtcDateKey(nowMs());
-    const updatedAt = nowMs();
-    this.db
-      .prepare(
-        `
-        INSERT INTO frontdoor_server_usage_daily (
-          ${insertColumns("server_id date_utc requests_total tokens_in tokens_out active_members updated_at_ms")}
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(server_id, date_utc) DO UPDATE SET
-          ${excludedAssignments("requests_total tokens_in tokens_out active_members updated_at_ms")}
-      `,
-      )
-      .run(
-        params.serverId,
-        dateUtc,
-        Math.max(0, Math.floor(params.requestsTotal)),
-        Math.max(0, Math.floor(params.tokensIn)),
-        Math.max(0, Math.floor(params.tokensOut)),
-        Math.max(0, Math.floor(params.activeMembers)),
-        updatedAt,
-      );
-  }
 
   getServerUsageSummary(params: {
     serverId: string;
@@ -4463,30 +4226,18 @@ export class FrontdoorStore {
   }
 
   getProduct(productId: string): ProductRecord | null {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         ${productSelect}
         WHERE product_id = ?
         LIMIT 1
-      `,
-      )
-      .get(productId) as
-      | StoredProductRow
-      | undefined;
-    return row ? productFromRow(row) : null;
+      `, [productId], productFromRow);
   }
 
   listProducts(): ProductRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         ${productSelect}
         ORDER BY display_name ASC
-      `,
-      )
-      .all() as Array<StoredProductRow>;
-    return rows.map(productFromRow);
+      `, [], productFromRow);
   }
 
   // ── Product Plans ─────────────────────────────────────────────────
@@ -4528,37 +4279,19 @@ export class FrontdoorStore {
   }
 
   getProductPlan(planId: string): ProductPlanRecord | null {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         ${productPlanSelect}
         WHERE plan_id = ?
         LIMIT 1
-      `,
-      )
-      .get(planId) as
-      | StoredPlanRow
-      | undefined;
-    return row ? planFromRow(row) : null;
+      `, [planId], planFromRow);
   }
 
   listProductPlans(productId: string): ProductPlanRecord[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         ${productPlanSelect}
         WHERE product_id = ?
         ORDER BY sort_order ASC
-      `,
-      )
-      .all(productId) as Array<StoredPlanRow>;
-    return rows.map(planFromRow);
-  }
-
-  getDefaultPlanForProduct(productId: string): ProductPlanRecord | null {
-    const plans = this.listProductPlans(productId);
-    const defaultPlan = plans.find((p) => p.isDefault);
-    return defaultPlan ?? plans[0] ?? null;
+      `, [productId], planFromRow);
   }
 
   getProductPlanIds(productId: string): string[] {

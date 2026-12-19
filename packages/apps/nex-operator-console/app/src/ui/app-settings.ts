@@ -12,7 +12,6 @@ import { loadAclRequests } from "./controllers/acl-requests.ts";
 import { loadAgentSkills } from "./controllers/agent-skills.ts";
 import { loadAgents } from "./controllers/agents.ts";
 import { loadInstalledApps } from "./controllers/apps.ts";
-import { loadChannels } from "./controllers/channels.ts";
 import { loadConfig, loadConfigSchema } from "./controllers/config.ts";
 import { loadConversations } from "./controllers/conversations.ts";
 import { loadDebug } from "./controllers/debug.ts";
@@ -507,27 +506,6 @@ export function syncUrlWithTab(
   }
 }
 
-export function syncUrlWithConversationId(
-  host: SettingsHost,
-  conversationId: string,
-  replace: boolean,
-) {
-  if (typeof window === "undefined") {
-    return;
-  }
-  const url = new URL(window.location.href);
-  if (conversationId.trim()) {
-    url.searchParams.set("conversation", conversationId);
-  } else {
-    url.searchParams.delete("conversation");
-  }
-  if (replace) {
-    window.history.replaceState({}, "", url.toString());
-  } else {
-    window.history.pushState({}, "", url.toString());
-  }
-}
-
 export async function loadOverview(host: SettingsHost) {
   await Promise.all([
     loadIntegrations(host as unknown as NexusApp),
@@ -536,14 +514,6 @@ export async function loadOverview(host: SettingsHost) {
     loadConversations(host as unknown as NexusApp),
     loadSessions(host as unknown as NexusApp),
     loadScheduleJobs(host as unknown as NexusApp),
-  ]);
-}
-
-export async function loadChannelsTab(host: SettingsHost) {
-  await Promise.all([
-    loadChannels(host as unknown as NexusApp, true),
-    loadConfigSchema(host as unknown as NexusApp),
-    loadConfig(host as unknown as NexusApp),
   ]);
 }
 
