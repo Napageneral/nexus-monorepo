@@ -1368,20 +1368,7 @@ func queryNewReactions(db *sql.DB, sinceID int64, meIdentifier string) ([]nexada
 		return nil, sinceID, fmt.Errorf("reaction query failed: %w", err)
 	}
 	defer rows.Close()
-
-	var events []nexadapter.AdapterInboundRecord
-	lastID := sinceID
-
-	for rows.Next() {
-		var row warehouseReactionRow
-		if err := scanWarehouseReactionRow(rows, &row); err != nil {
-			return nil, lastID, err
-		}
-		events = append(events, convertWarehouseReaction(row, meIdentifier))
-		lastID = row.ID
-	}
-
-	return events, lastID, rows.Err()
+	return collectWarehouseReactions(rows, sinceID, meIdentifier)
 }
 
 func queryReactionsSince(
@@ -1402,9 +1389,11 @@ func queryReactionsSince(
 		return nil, afterID, fmt.Errorf("reaction query failed: %w", err)
 	}
 	defer rows.Close()
+	return collectWarehouseReactions(rows, afterID, meIdentifier)
+}
 
+func collectWarehouseReactions(rows *sql.Rows, lastID int64, meIdentifier string) ([]nexadapter.AdapterInboundRecord, int64, error) {
 	var events []nexadapter.AdapterInboundRecord
-	lastID := afterID
 
 	for rows.Next() {
 		var row warehouseReactionRow
@@ -1546,20 +1535,7 @@ func queryNewMembershipEvents(
 		return nil, sinceID, fmt.Errorf("membership query failed: %w", err)
 	}
 	defer rows.Close()
-
-	var events []nexadapter.AdapterInboundRecord
-	lastID := sinceID
-
-	for rows.Next() {
-		var row warehouseMembershipRow
-		if err := scanWarehouseMembershipRow(rows, &row); err != nil {
-			return nil, lastID, err
-		}
-		events = append(events, convertWarehouseMembership(row, meIdentifier))
-		lastID = row.ID
-	}
-
-	return events, lastID, rows.Err()
+	return collectWarehouseMemberships(rows, sinceID, meIdentifier)
 }
 
 func queryMembershipEventsSince(
@@ -1580,9 +1556,11 @@ func queryMembershipEventsSince(
 		return nil, afterID, fmt.Errorf("membership query failed: %w", err)
 	}
 	defer rows.Close()
+	return collectWarehouseMemberships(rows, afterID, meIdentifier)
+}
 
+func collectWarehouseMemberships(rows *sql.Rows, lastID int64, meIdentifier string) ([]nexadapter.AdapterInboundRecord, int64, error) {
 	var events []nexadapter.AdapterInboundRecord
-	lastID := afterID
 
 	for rows.Next() {
 		var row warehouseMembershipRow

@@ -100,6 +100,51 @@ function resolveServerIdFromStripeObject(payload: Record<string, unknown>): stri
   return undefined;
 }
 
+function checkoutUrls(params: { config: FrontdoorConfig; successUrl?: string; cancelUrl?: string }) {
+  const successUrl =
+    (params.successUrl || "").trim() ||
+    params.config.billing.checkoutSuccessUrl ||
+    `${params.config.baseUrl.replace(/\/+$/, "")}/billing/success`;
+  const cancelUrl =
+    (params.cancelUrl || "").trim() ||
+    params.config.billing.checkoutCancelUrl ||
+    `${params.config.baseUrl.replace(/\/+$/, "")}/billing/cancel`;
+  return { successUrl, cancelUrl };
+}
+
+function checkoutResponse(response: Response, raw: string, operation: "checkout" | "deposit"): CheckoutSessionResult {
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    parsed = { raw };
+  }
+  if (!response.ok) {
+    const errorMessage =
+      typeof parsed?.error === "object" &&
+      parsed.error &&
+      typeof (parsed.error as Record<string, unknown>).message === "string"
+        ? String((parsed.error as Record<string, unknown>).message)
+        : `stripe_${operation}_failed_${response.status}`;
+    throw new Error(errorMessage);
+  }
+  const id = typeof parsed.id === "string" ? parsed.id : "";
+  const url = typeof parsed.url === "string" ? parsed.url : "";
+  if (!id || !url) {
+    throw new Error(`stripe_${operation}_invalid_response`);
+  }
+  const expiresAtMs =
+    typeof parsed.expires_at === "number" && Number.isFinite(parsed.expires_at)
+      ? Math.floor(parsed.expires_at * 1000)
+      : undefined;
+  return {
+    provider: "stripe",
+    checkoutUrl: url,
+    sessionId: id,
+    expiresAtMs,
+  };
+}
+
 export async function createCheckoutSession(params: {
   config: FrontdoorConfig;
   serverId: string;
@@ -115,14 +160,7 @@ export async function createCheckoutSession(params: {
     throw new Error("billing_unconfigured");
   }
   const planId = normalizePlanId(params.planId);
-  const successUrl =
-    (params.successUrl || "").trim() ||
-    params.config.billing.checkoutSuccessUrl ||
-    `${params.config.baseUrl.replace(/\/+$/, "")}/billing/success`;
-  const cancelUrl =
-    (params.cancelUrl || "").trim() ||
-    params.config.billing.checkoutCancelUrl ||
-    `${params.config.baseUrl.replace(/\/+$/, "")}/billing/cancel`;
+  const { successUrl, cancelUrl } = checkoutUrls(params);
 
   if (provider === "mock") {
     const sessionId = `cs_mock_${Math.random().toString(36).slice(2, 12)}`;
@@ -173,36 +211,7 @@ export async function createCheckoutSession(params: {
     body: body.toString(),
   });
   const raw = await response.text();
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
-    parsed = { raw };
-  }
-  if (!response.ok) {
-    const errorMessage =
-      typeof parsed?.error === "object" &&
-      parsed.error &&
-      typeof (parsed.error as Record<string, unknown>).message === "string"
-        ? String((parsed.error as Record<string, unknown>).message)
-        : `stripe_checkout_failed_${response.status}`;
-    throw new Error(errorMessage);
-  }
-  const id = typeof parsed.id === "string" ? parsed.id : "";
-  const url = typeof parsed.url === "string" ? parsed.url : "";
-  if (!id || !url) {
-    throw new Error("stripe_checkout_invalid_response");
-  }
-  const expiresAtMs =
-    typeof parsed.expires_at === "number" && Number.isFinite(parsed.expires_at)
-      ? Math.floor(parsed.expires_at * 1000)
-      : undefined;
-  return {
-    provider: "stripe",
-    checkoutUrl: url,
-    sessionId: id,
-    expiresAtMs,
-  };
+  return checkoutResponse(response, raw, "checkout");
 }
 
 export async function createCreditDepositSession(params: {
@@ -218,14 +227,7 @@ export async function createCreditDepositSession(params: {
     throw new Error("billing_unconfigured");
   }
 
-  const successUrl =
-    (params.successUrl || "").trim() ||
-    params.config.billing.checkoutSuccessUrl ||
-    `${params.config.baseUrl.replace(/\/+$/, "")}/billing/success`;
-  const cancelUrl =
-    (params.cancelUrl || "").trim() ||
-    params.config.billing.checkoutCancelUrl ||
-    `${params.config.baseUrl.replace(/\/+$/, "")}/billing/cancel`;
+  const { successUrl, cancelUrl } = checkoutUrls(params);
 
   if (provider === "mock") {
     const sessionId = `cs_mock_dep_${Math.random().toString(36).slice(2, 12)}`;
@@ -270,36 +272,7 @@ export async function createCreditDepositSession(params: {
     body: body.toString(),
   });
   const raw = await response.text();
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
-    parsed = { raw };
-  }
-  if (!response.ok) {
-    const errorMessage =
-      typeof parsed?.error === "object" &&
-      parsed.error &&
-      typeof (parsed.error as Record<string, unknown>).message === "string"
-        ? String((parsed.error as Record<string, unknown>).message)
-        : `stripe_deposit_failed_${response.status}`;
-    throw new Error(errorMessage);
-  }
-  const id = typeof parsed.id === "string" ? parsed.id : "";
-  const url = typeof parsed.url === "string" ? parsed.url : "";
-  if (!id || !url) {
-    throw new Error("stripe_deposit_invalid_response");
-  }
-  const expiresAtMs =
-    typeof parsed.expires_at === "number" && Number.isFinite(parsed.expires_at)
-      ? Math.floor(parsed.expires_at * 1000)
-      : undefined;
-  return {
-    provider: "stripe",
-    checkoutUrl: url,
-    sessionId: id,
-    expiresAtMs,
-  };
+  return checkoutResponse(response, raw, "deposit");
 }
 
 export function verifyWebhookAndParseEvent(params: {

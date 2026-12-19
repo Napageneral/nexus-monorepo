@@ -54,3 +54,21 @@ export async function listEveryPage(
   }
   throw new Error(`Nex ${operation} reached its page bound`);
 }
+
+export async function mapWithConcurrency<T, R>(
+  values: T[],
+  concurrency: number,
+  mapper: (value: T) => Promise<R>,
+): Promise<R[]> {
+  const output = new Array<R>(values.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
+      while (next < values.length) {
+        const index = next++;
+        output[index] = await mapper(values[index]!);
+      }
+    }),
+  );
+  return output;
+}
