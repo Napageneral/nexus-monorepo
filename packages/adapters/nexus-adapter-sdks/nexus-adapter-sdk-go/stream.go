@@ -1,12 +1,6 @@
 package nexadapter
 
-import (
-	"bufio"
-	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-)
+import "context"
 
 // StreamConfig configures a streaming helper that packages may reuse inside
 // namespaced communication methods.
@@ -41,75 +35,4 @@ type StreamConfig struct {
 // stream callbacks to report progress to NEX.
 func EmitStreamStatus(status AdapterStreamStatus) error {
 	return writeJSON(status)
-}
-
-// handleStream reads StreamEvent JSONL from stdin and dispatches to callbacks.
-func handleStream(ctx context.Context, config *StreamConfig) error {
-	scanner := bufio.NewScanner(os.Stdin)
-	// Increase buffer size for potentially large events
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-
-	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
-			LogInfo("stream shutting down (context cancelled)")
-			return nil
-		default:
-		}
-
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		var event StreamEvent
-		if err := json.Unmarshal(line, &event); err != nil {
-			LogError("stream: failed to parse event: %v", err)
-			continue
-		}
-
-		var err error
-		switch event.Type {
-		case "stream_start":
-			if config.OnStreamStart != nil {
-				err = config.OnStreamStart(ctx, event)
-			}
-		case "token":
-			if config.OnToken != nil {
-				err = config.OnToken(ctx, event)
-			}
-		case "tool_status":
-			if config.OnToolStatus != nil {
-				err = config.OnToolStatus(ctx, event)
-			}
-		case "reasoning":
-			if config.OnReasoning != nil {
-				err = config.OnReasoning(ctx, event)
-			}
-		case "stream_end":
-			if config.OnStreamEnd != nil {
-				err = config.OnStreamEnd(ctx, event)
-			}
-		case "stream_error":
-			if config.OnStreamError != nil {
-				err = config.OnStreamError(ctx, event)
-			}
-		default:
-			LogDebug("stream: unknown event type: %s", event.Type)
-		}
-
-		if err != nil {
-			LogError("stream handler error for %s: %v", event.Type, err)
-			_ = EmitStreamStatus(AdapterStreamStatus{
-				Type:     "error",
-				ErrorMsg: err.Error(),
-			})
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("stream: stdin read error: %w", err)
-	}
-
-	return nil
 }
