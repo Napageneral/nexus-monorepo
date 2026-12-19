@@ -74,6 +74,9 @@ type BackfillResult = {
 
 function parseInput(ctx: JobScriptContext): BackfillInput {
   const input = asObject(ctx.input);
+  function bound(label: string, fallback: number, minimum: number, maximum: number) {
+    return boundedInteger({ value: input[label], fallback, minimum, maximum, label });
+  }
   const config = asObject(ctx.job.config);
   const runToken = asString(input.run_token);
   if (!/^[A-Za-z0-9._:-]{1,128}$/u.test(runToken)) {
@@ -99,52 +102,16 @@ function parseInput(ctx: JobScriptContext): BackfillInput {
   return {
     runToken,
     classifierJobId,
-    scanOffset: boundedInteger({
-      value: input.scan_offset,
-      fallback: 0,
-      minimum: 0,
-      maximum: 100_000_000,
-      label: "scan_offset",
-    }),
+    scanOffset: bound("scan_offset", 0, 0, 100_000_000),
     scanCursor:
       cursorFieldsPresent === 3
         ? { timestamp: cursorTimestamp, receivedAt: cursorReceivedAt, id: cursorId }
         : null,
-    step: boundedInteger({
-      value: input.step,
-      fallback: 0,
-      minimum: 0,
-      maximum: 1_000_000,
-      label: "step",
-    }),
-    pageSize: boundedInteger({
-      value: input.page_size,
-      fallback: 100,
-      minimum: 1,
-      maximum: MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_PAGE_SIZE,
-      label: "page_size",
-    }),
-    remainingEnqueueBudget: boundedInteger({
-      value: input.remaining_enqueue_budget,
-      fallback: 50,
-      minimum: 1,
-      maximum: MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_ENQUEUE_BUDGET,
-      label: "remaining_enqueue_budget",
-    }),
-    maxOutstanding: boundedInteger({
-      value: input.max_outstanding,
-      fallback: 2,
-      minimum: 1,
-      maximum: MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_OUTSTANDING,
-      label: "max_outstanding",
-    }),
-    continuationDelayMs: boundedInteger({
-      value: input.continuation_delay_ms,
-      fallback: 5_000,
-      minimum: 1_000,
-      maximum: 300_000,
-      label: "continuation_delay_ms",
-    }),
+    step: bound("step", 0, 0, 1_000_000),
+    pageSize: bound("page_size", 100, 1, MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_PAGE_SIZE),
+    remainingEnqueueBudget: bound("remaining_enqueue_budget", 50, 1, MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_ENQUEUE_BUDGET),
+    maxOutstanding: bound("max_outstanding", 2, 1, MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_MAX_OUTSTANDING),
+    continuationDelayMs: bound("continuation_delay_ms", 5_000, 1_000, 300_000),
     continueAutomatically: asBoolean(input.continue_automatically, true),
   };
 }

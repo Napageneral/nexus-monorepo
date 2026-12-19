@@ -577,6 +577,14 @@ func fetchCustomerPage(ctx context.Context, state *shopifyState, query string, a
 	}, nil
 }
 
+func projectionPage[T any](ctx context.Context, state *shopifyState, document string, variables map[string]any, operation, field string) (*T, error) {
+	response, err := executeShopifyGraphQL(ctx, state, document, variables, operation)
+	if err != nil {
+		return nil, err
+	}
+	return decodeGraphQLField[T](response, field)
+}
+
 func fetchProductsSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLProduct, shopifySourceRequest, time.Time, error) {
 	document := `query Tier1Products($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: ProductSortKeys!, $savedSearchId: ID) {
   products(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey, savedSearchId: $savedSearchId) {
@@ -630,11 +638,7 @@ func fetchProductsSince(ctx context.Context, state *shopifyState, since time.Tim
 			"sortKey":       "UPDATED_AT",
 			"savedSearchId": nil,
 		}
-		response, err := executeShopifyGraphQL(ctx, state, document, variables, "Tier1Products")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		connection, err := decodeGraphQLField[shopifyProductConnection](response, "products")
+		connection, err := projectionPage[shopifyProductConnection](ctx, state, document, variables, "Tier1Products", "products")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
@@ -725,11 +729,7 @@ func fetchCollectionsSince(ctx context.Context, state *shopifyState, since time.
 			"reverse": false,
 			"sortKey": "UPDATED_AT",
 		}
-		response, err := executeShopifyGraphQL(ctx, state, document, variables, "Tier1Collections")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		connection, err := decodeGraphQLField[shopifyCollectionConnection](response, "collections")
+		connection, err := projectionPage[shopifyCollectionConnection](ctx, state, document, variables, "Tier1Collections", "collections")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
@@ -823,11 +823,7 @@ func fetchInventoryItemsSince(ctx context.Context, state *shopifyState, since ti
 			"query":   query,
 			"reverse": false,
 		}
-		response, err := executeShopifyGraphQL(ctx, state, document, variables, "Tier1Inventory")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		connection, err := decodeGraphQLField[shopifyInventoryItemConnection](response, "inventoryItems")
+		connection, err := projectionPage[shopifyInventoryItemConnection](ctx, state, document, variables, "Tier1Inventory", "inventoryItems")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
@@ -910,11 +906,7 @@ func fetchFulfillmentOrdersSince(ctx context.Context, state *shopifyState, since
 			"reverse": false,
 			"sortKey": "UPDATED_AT",
 		}
-		response, err := executeShopifyGraphQL(ctx, state, document, variables, "Tier1Fulfillments")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		connection, err := decodeGraphQLField[shopifyFulfillmentOrderConnection](response, "fulfillmentOrders")
+		connection, err := projectionPage[shopifyFulfillmentOrderConnection](ctx, state, document, variables, "Tier1Fulfillments", "fulfillmentOrders")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
@@ -1004,11 +996,7 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
 			"reverse": false,
 			"sortKey": "UPDATED_AT",
 		}
-		response, err := executeShopifyGraphQL(ctx, state, codeDocument, variables, "Tier1CodeDiscounts")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		connection, err := decodeGraphQLField[shopifyCodeDiscountNodeConnection](response, "codeDiscountNodes")
+		connection, err := projectionPage[shopifyCodeDiscountNodeConnection](ctx, state, codeDocument, variables, "Tier1CodeDiscounts", "codeDiscountNodes")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
@@ -1047,11 +1035,7 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
 			"query":   query,
 			"reverse": false,
 		}
-		response, err := executeShopifyGraphQL(ctx, state, autoDocument, variables, "Tier1AutomaticDiscounts")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		connection, err := decodeGraphQLField[shopifyAutomaticDiscountNodeConnection](response, "automaticDiscountNodes")
+		connection, err := projectionPage[shopifyAutomaticDiscountNodeConnection](ctx, state, autoDocument, variables, "Tier1AutomaticDiscounts", "automaticDiscountNodes")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
@@ -1127,11 +1111,7 @@ func fetchMarketingActivitiesSince(ctx context.Context, state *shopifyState, sin
 			"reverse": false,
 			"sortKey": "ID",
 		}
-		response, err := executeShopifyGraphQL(ctx, state, document, variables, "Tier1Marketing")
-		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
-		}
-		connection, err := decodeGraphQLField[shopifyMarketingActivityConnection](response, "marketingActivities")
+		connection, err := projectionPage[shopifyMarketingActivityConnection](ctx, state, document, variables, "Tier1Marketing", "marketingActivities")
 		if err != nil {
 			return nil, sourceRequest, time.Time{}, err
 		}
@@ -1152,6 +1132,55 @@ func fetchMarketingActivitiesSince(ctx context.Context, state *shopifyState, sin
 	}
 
 	return activities, sourceRequest, latestUpdatedAt, nil
+}
+
+func projectionRecord(
+	state *shopifyState, sourceRequest shopifySourceRequest, connectionID, threadID, threadName string,
+	family, containerName, grain, logicalRowID, fingerprint string, providerIDs, row map[string]any,
+	externalID string, timestamp int64, content string, payload map[string]any,
+) nexadapter.AdapterInboundRecord {
+	return nexadapter.AdapterInboundRecord{
+		Operation: "record.ingest",
+		Routing: nexadapter.AdapterInboundRouting{
+			Adapter:       platformID,
+			Platform:      platformID,
+			ConnectionID:  connectionID,
+			SenderID:      state.ShopDomain,
+			SenderName:    "Shopify",
+			ReceiverID:    connectionID,
+			SpaceID:       state.ShopDomain,
+			SpaceName:     state.ShopDomain,
+			ContainerKind: "group",
+			ContainerID:   family,
+			ContainerName: containerName,
+			ThreadID:      threadID,
+			ThreadName:    threadName,
+			Metadata: map[string]any{
+				"family":      family,
+				"grain":       grain,
+				"shop_domain": state.ShopDomain,
+				"api_path":    sourceRequest.Path,
+			},
+		},
+		Payload: nexadapter.AdapterInboundPayload{
+			ExternalRecordID: externalID,
+			Timestamp:        timestamp,
+			Content:          content,
+			ContentType:      "text",
+			Payload:          payload,
+			Metadata: map[string]any{
+				"connection_id":               connectionID,
+				"adapter_id":                  platformID,
+				"family":                      family,
+				"logical_row_id":              logicalRowID,
+				"snapshot_fingerprint_sha256": fingerprint,
+				"provider_ids":                providerIDs,
+				"row":                         row,
+				"bridge_attributes":           map[string]any{},
+				"source_request":              sourceRequest.metadata(),
+			},
+		},
+	}
 }
 
 func buildCustomerRecord(state *shopifyState, customer shopifyGraphQLCustomer, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
@@ -1178,48 +1207,14 @@ func buildCustomerRecord(state *shopifyState, customer shopifyGraphQLCustomer, s
 		"customer_id":  emptyToNil(shopifyNumericGID(customerGID)),
 	}
 
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   "customer",
-			ContainerName: "Customers",
-			ThreadID:      threadID,
-			ThreadName:    threadName,
-			Metadata: map[string]any{
-				"family":      "customer",
-				"grain":       "customer",
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:customer:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), customerID, fingerprint),
-			Timestamp:        shopifyUpdatedAtOrNow(customer.UpdatedAt).UnixMilli(),
-			Content:          fmt.Sprintf("customer %s email=%s state=%s", threadName, firstNonBlank(customer.Email, "unknown"), firstNonBlank(customer.State, "unknown")),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(customer.rawProviderJSON, customer.rawProviderPayload, customer),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      "customer",
-				"logical_row_id":              logicalRowID,
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids":                providerIDs,
-				"row":                         row,
-				"bridge_attributes":           map[string]any{},
-				"source_request":              sourceRequest.metadata(),
-			},
-		},
-	}
+	return projectionRecord(
+		state, sourceRequest, connectionID, threadID, threadName,
+		"customer", "Customers", "customer", logicalRowID, fingerprint, providerIDs, row,
+		fmt.Sprintf("%s:%s:customer:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), customerID, fingerprint),
+		shopifyUpdatedAtOrNow(customer.UpdatedAt).UnixMilli(),
+		fmt.Sprintf("customer %s email=%s state=%s", threadName, firstNonBlank(customer.Email, "unknown"), firstNonBlank(customer.State, "unknown")),
+		providerPayloadEnvelope(customer.rawProviderJSON, customer.rawProviderPayload, customer),
+	)
 }
 
 func buildProductRecord(state *shopifyState, product shopifyGraphQLProduct, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
@@ -1247,48 +1242,14 @@ func buildProductRecord(state *shopifyState, product shopifyGraphQLProduct, sour
 		"product_handle": emptyToNil(product.Handle),
 	}
 
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   "product",
-			ContainerName: "Products",
-			ThreadID:      threadID,
-			ThreadName:    threadName,
-			Metadata: map[string]any{
-				"family":      "product",
-				"grain":       "product",
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:product:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), productID, fingerprint),
-			Timestamp:        shopifyUpdatedAtOrNow(product.UpdatedAt).UnixMilli(),
-			Content:          fmt.Sprintf("product %s handle=%s status=%s", threadName, firstNonBlank(product.Handle, "unknown"), firstNonBlank(product.Status, "unknown")),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(product.rawProviderJSON, product.rawProviderPayload, product),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      "product",
-				"logical_row_id":              logicalRowID,
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids":                providerIDs,
-				"row":                         row,
-				"bridge_attributes":           map[string]any{},
-				"source_request":              sourceRequest.metadata(),
-			},
-		},
-	}
+	return projectionRecord(
+		state, sourceRequest, connectionID, threadID, threadName,
+		"product", "Products", "product", logicalRowID, fingerprint, providerIDs, row,
+		fmt.Sprintf("%s:%s:product:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), productID, fingerprint),
+		shopifyUpdatedAtOrNow(product.UpdatedAt).UnixMilli(),
+		fmt.Sprintf("product %s handle=%s status=%s", threadName, firstNonBlank(product.Handle, "unknown"), firstNonBlank(product.Status, "unknown")),
+		providerPayloadEnvelope(product.rawProviderJSON, product.rawProviderPayload, product),
+	)
 }
 
 func buildCollectionRecord(state *shopifyState, collection shopifyGraphQLCollection, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
@@ -1316,48 +1277,14 @@ func buildCollectionRecord(state *shopifyState, collection shopifyGraphQLCollect
 		"collection_handle": emptyToNil(collection.Handle),
 	}
 
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   "collection",
-			ContainerName: "Collections",
-			ThreadID:      threadID,
-			ThreadName:    threadName,
-			Metadata: map[string]any{
-				"family":      "collection",
-				"grain":       "collection",
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:collection:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), collectionID, fingerprint),
-			Timestamp:        shopifyUpdatedAtOrNow(collection.UpdatedAt).UnixMilli(),
-			Content:          fmt.Sprintf("collection %s handle=%s products=%d", threadName, firstNonBlank(collection.Handle, "unknown"), collection.ProductsCount.Count),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(collection.rawProviderJSON, collection.rawProviderPayload, collection),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      "collection",
-				"logical_row_id":              logicalRowID,
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids":                providerIDs,
-				"row":                         row,
-				"bridge_attributes":           map[string]any{},
-				"source_request":              sourceRequest.metadata(),
-			},
-		},
-	}
+	return projectionRecord(
+		state, sourceRequest, connectionID, threadID, threadName,
+		"collection", "Collections", "collection", logicalRowID, fingerprint, providerIDs, row,
+		fmt.Sprintf("%s:%s:collection:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), collectionID, fingerprint),
+		shopifyUpdatedAtOrNow(collection.UpdatedAt).UnixMilli(),
+		fmt.Sprintf("collection %s handle=%s products=%d", threadName, firstNonBlank(collection.Handle, "unknown"), collection.ProductsCount.Count),
+		providerPayloadEnvelope(collection.rawProviderJSON, collection.rawProviderPayload, collection),
+	)
 }
 
 func buildInventoryRecords(state *shopifyState, item shopifyGraphQLInventoryItem, sourceRequest shopifySourceRequest) (records []nexadapter.AdapterInboundRecord) {
@@ -1411,48 +1338,14 @@ func buildInventoryRecords(state *shopifyState, item shopifyGraphQLInventoryItem
 			"variant_gids":        variantGIDs,
 			"variant_ids":         variantIDs,
 		}
-		record := nexadapter.AdapterInboundRecord{
-			Operation: "record.ingest",
-			Routing: nexadapter.AdapterInboundRouting{
-				Adapter:       platformID,
-				Platform:      platformID,
-				ConnectionID:  connectionID,
-				SenderID:      state.ShopDomain,
-				SenderName:    "Shopify",
-				ReceiverID:    connectionID,
-				SpaceID:       state.ShopDomain,
-				SpaceName:     state.ShopDomain,
-				ContainerKind: "group",
-				ContainerID:   "inventory",
-				ContainerName: "Inventory",
-				ThreadID:      threadID,
-				ThreadName:    threadName,
-				Metadata: map[string]any{
-					"family":      "inventory",
-					"grain":       "inventory_item+inventory_level",
-					"shop_domain": state.ShopDomain,
-					"api_path":    sourceRequest.Path,
-				},
-			},
-			Payload: nexadapter.AdapterInboundPayload{
-				ExternalRecordID: fmt.Sprintf("%s:%s:inventory:%s:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), itemID, nexadapter.SafeIDToken(levelGID), fingerprint),
-				Timestamp:        shopifyUpdatedAtOrNow(firstNonBlank(level.UpdatedAt, item.UpdatedAt)).UnixMilli(),
-				Content:          fmt.Sprintf("inventory item=%s location=%s available=%d tracked=%t", threadName, firstNonBlank(level.Location.Name, "unknown"), inventoryQuantity(level, "available"), item.Tracked),
-				ContentType:      "text",
-				Payload:          providerPayloadEnvelope(item.rawProviderJSON, item.rawProviderPayload, item),
-				Metadata: map[string]any{
-					"connection_id":               connectionID,
-					"adapter_id":                  platformID,
-					"family":                      "inventory",
-					"logical_row_id":              logicalRowID,
-					"snapshot_fingerprint_sha256": fingerprint,
-					"provider_ids":                providerIDs,
-					"row":                         row,
-					"bridge_attributes":           map[string]any{},
-					"source_request":              sourceRequest.metadata(),
-				},
-			},
-		}
+		record := projectionRecord(
+			state, sourceRequest, connectionID, threadID, threadName,
+			"inventory", "Inventory", "inventory_item+inventory_level", logicalRowID, fingerprint, providerIDs, row,
+			fmt.Sprintf("%s:%s:inventory:%s:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), itemID, nexadapter.SafeIDToken(levelGID), fingerprint),
+			shopifyUpdatedAtOrNow(firstNonBlank(level.UpdatedAt, item.UpdatedAt)).UnixMilli(),
+			fmt.Sprintf("inventory item=%s location=%s available=%d tracked=%t", threadName, firstNonBlank(level.Location.Name, "unknown"), inventoryQuantity(level, "available"), item.Tracked),
+			providerPayloadEnvelope(item.rawProviderJSON, item.rawProviderPayload, item),
+		)
 		records = append(records, record)
 	}
 	return records
@@ -1484,48 +1377,14 @@ func buildFulfillmentRecord(state *shopifyState, fulfillment shopifyGraphQLFulfi
 		"order_id":              emptyToNil(shopifyNumericGID(fulfillment.OrderID)),
 	}
 
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   "fulfillment",
-			ContainerName: "Fulfillments",
-			ThreadID:      threadID,
-			ThreadName:    threadName,
-			Metadata: map[string]any{
-				"family":      "fulfillment",
-				"grain":       "fulfillment_order",
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:fulfillment:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), fulfillmentID, fingerprint),
-			Timestamp:        shopifyUpdatedAtOrNow(fulfillment.UpdatedAt).UnixMilli(),
-			Content:          fmt.Sprintf("fulfillment %s status=%s request_status=%s", threadName, firstNonBlank(fulfillment.Status, "unknown"), firstNonBlank(fulfillment.RequestStatus, "unknown")),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(fulfillment.rawProviderJSON, fulfillment.rawProviderPayload, fulfillment),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      "fulfillment",
-				"logical_row_id":              logicalRowID,
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids":                providerIDs,
-				"row":                         row,
-				"bridge_attributes":           map[string]any{},
-				"source_request":              sourceRequest.metadata(),
-			},
-		},
-	}
+	return projectionRecord(
+		state, sourceRequest, connectionID, threadID, threadName,
+		"fulfillment", "Fulfillments", "fulfillment_order", logicalRowID, fingerprint, providerIDs, row,
+		fmt.Sprintf("%s:%s:fulfillment:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), fulfillmentID, fingerprint),
+		shopifyUpdatedAtOrNow(fulfillment.UpdatedAt).UnixMilli(),
+		fmt.Sprintf("fulfillment %s status=%s request_status=%s", threadName, firstNonBlank(fulfillment.Status, "unknown"), firstNonBlank(fulfillment.RequestStatus, "unknown")),
+		providerPayloadEnvelope(fulfillment.rawProviderJSON, fulfillment.rawProviderPayload, fulfillment),
+	)
 }
 
 func buildDiscountRecord(state *shopifyState, discount shopifyGraphQLDiscountRecord, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
@@ -1553,48 +1412,14 @@ func buildDiscountRecord(state *shopifyState, discount shopifyGraphQLDiscountRec
 		"discount_type": emptyToNil(discount.DiscountType),
 	}
 
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   "discount",
-			ContainerName: "Discounts",
-			ThreadID:      threadID,
-			ThreadName:    threadName,
-			Metadata: map[string]any{
-				"family":      "discount",
-				"grain":       "discount_node",
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:discount:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), discountID, fingerprint),
-			Timestamp:        shopifyUpdatedAtOrNow(discount.UpdatedAt).UnixMilli(),
-			Content:          fmt.Sprintf("discount %s status=%s class=%s", threadName, firstNonBlank(discount.Status, "unknown"), firstNonBlank(discount.DiscountType, "unknown")),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(discount.rawProviderJSON, discount.rawProviderPayload, discount),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      "discount",
-				"logical_row_id":              logicalRowID,
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids":                providerIDs,
-				"row":                         row,
-				"bridge_attributes":           map[string]any{},
-				"source_request":              sourceRequest.metadata(),
-			},
-		},
-	}
+	return projectionRecord(
+		state, sourceRequest, connectionID, threadID, threadName,
+		"discount", "Discounts", "discount_node", logicalRowID, fingerprint, providerIDs, row,
+		fmt.Sprintf("%s:%s:discount:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), discountID, fingerprint),
+		shopifyUpdatedAtOrNow(discount.UpdatedAt).UnixMilli(),
+		fmt.Sprintf("discount %s status=%s class=%s", threadName, firstNonBlank(discount.Status, "unknown"), firstNonBlank(discount.DiscountType, "unknown")),
+		providerPayloadEnvelope(discount.rawProviderJSON, discount.rawProviderPayload, discount),
+	)
 }
 
 func buildMarketingRecord(state *shopifyState, activity shopifyGraphQLMarketingActivity, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
@@ -1622,48 +1447,14 @@ func buildMarketingRecord(state *shopifyState, activity shopifyGraphQLMarketingA
 		"marketing_tactic": emptyToNil(activity.Tactic),
 	}
 
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   "marketing",
-			ContainerName: "Marketing",
-			ThreadID:      threadID,
-			ThreadName:    threadName,
-			Metadata: map[string]any{
-				"family":      "marketing",
-				"grain":       "marketing_activity",
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:marketing:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), activityID, fingerprint),
-			Timestamp:        shopifyUpdatedAtOrNow(activity.UpdatedAt).UnixMilli(),
-			Content:          fmt.Sprintf("marketing %s status=%s channel=%s tactic=%s", threadName, firstNonBlank(activity.Status, "unknown"), firstNonBlank(activity.MarketingChannel, "unknown"), firstNonBlank(activity.Tactic, "unknown")),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(activity.rawProviderJSON, activity.rawProviderPayload, activity),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      "marketing",
-				"logical_row_id":              logicalRowID,
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids":                providerIDs,
-				"row":                         row,
-				"bridge_attributes":           map[string]any{},
-				"source_request":              sourceRequest.metadata(),
-			},
-		},
-	}
+	return projectionRecord(
+		state, sourceRequest, connectionID, threadID, threadName,
+		"marketing", "Marketing", "marketing_activity", logicalRowID, fingerprint, providerIDs, row,
+		fmt.Sprintf("%s:%s:marketing:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), activityID, fingerprint),
+		shopifyUpdatedAtOrNow(activity.UpdatedAt).UnixMilli(),
+		fmt.Sprintf("marketing %s status=%s channel=%s tactic=%s", threadName, firstNonBlank(activity.Status, "unknown"), firstNonBlank(activity.MarketingChannel, "unknown"), firstNonBlank(activity.Tactic, "unknown")),
+		providerPayloadEnvelope(activity.rawProviderJSON, activity.rawProviderPayload, activity),
+	)
 }
 
 func normalizedCustomerRow(shopDomain string, customer shopifyGraphQLCustomer) map[string]any {

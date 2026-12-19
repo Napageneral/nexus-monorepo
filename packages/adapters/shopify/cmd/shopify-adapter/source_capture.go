@@ -42,91 +42,23 @@ type shopifySourceFamilySpec struct {
 	Priority        int
 }
 
+func sourceSchedule(name string, cadence int, overlap, lookback time.Duration, priority int) shopifySourceFamilySpec {
+	return shopifySourceFamilySpec{Name: name, CadenceSeconds: cadence, Overlap: overlap, InitialLookback: lookback, Priority: priority}
+}
+
 var shopifySourceFamilies = map[string]shopifySourceFamilySpec{
-	"orders.delta": {
-		Name:            "orders.delta",
-		CadenceSeconds:  60,
-		Overlap:         10 * time.Minute,
-		InitialLookback: 72 * time.Hour,
-		Priority:        100,
-	},
-	"customers.delta": {
-		Name:            "customers.delta",
-		CadenceSeconds:  60,
-		Overlap:         10 * time.Minute,
-		InitialLookback: 24 * time.Hour,
-		Priority:        95,
-	},
-	"inventory.hot": {
-		Name:            "inventory.hot",
-		CadenceSeconds:  60,
-		Overlap:         5 * time.Minute,
-		InitialLookback: 24 * time.Hour,
-		Priority:        100,
-	},
-	"inventory.reconcile": {
-		Name:            "inventory.reconcile",
-		CadenceSeconds:  300,
-		Overlap:         0,
-		InitialLookback: 0,
-		Priority:        65,
-	},
-	"fulfillment.delta": {
-		Name:            "fulfillment.delta",
-		CadenceSeconds:  300,
-		Overlap:         10 * time.Minute,
-		InitialLookback: 24 * time.Hour,
-		Priority:        80,
-	},
-	"discounts.delta": {
-		Name:            "discounts.delta",
-		CadenceSeconds:  300,
-		Overlap:         10 * time.Minute,
-		InitialLookback: 24 * time.Hour,
-		Priority:        75,
-	},
-	"finance.transactions": {
-		Name:            "finance.transactions",
-		CadenceSeconds:  300,
-		Overlap:         24 * time.Hour,
-		InitialLookback: 7 * 24 * time.Hour,
-		Priority:        70,
-	},
-	"disputes.delta": {
-		Name:            "disputes.delta",
-		CadenceSeconds:  300,
-		Overlap:         24 * time.Hour,
-		InitialLookback: 30 * 24 * time.Hour,
-		Priority:        70,
-	},
-	"products.delta": {
-		Name:            "products.delta",
-		CadenceSeconds:  900,
-		Overlap:         15 * time.Minute,
-		InitialLookback: 7 * 24 * time.Hour,
-		Priority:        60,
-	},
-	"catalog.delta": {
-		Name:            "catalog.delta",
-		CadenceSeconds:  900,
-		Overlap:         15 * time.Minute,
-		InitialLookback: 7 * 24 * time.Hour,
-		Priority:        55,
-	},
-	"marketing.delta": {
-		Name:            "marketing.delta",
-		CadenceSeconds:  3600,
-		Overlap:         30 * time.Minute,
-		InitialLookback: 7 * 24 * time.Hour,
-		Priority:        20,
-	},
-	"payouts.delta": {
-		Name:            "payouts.delta",
-		CadenceSeconds:  21600,
-		Overlap:         48 * time.Hour,
-		InitialLookback: 30 * 24 * time.Hour,
-		Priority:        10,
-	},
+	"orders.delta":         sourceSchedule("orders.delta", 60, 10*time.Minute, 72*time.Hour, 100),
+	"customers.delta":      sourceSchedule("customers.delta", 60, 10*time.Minute, 24*time.Hour, 95),
+	"inventory.hot":        sourceSchedule("inventory.hot", 60, 5*time.Minute, 24*time.Hour, 100),
+	"inventory.reconcile":  sourceSchedule("inventory.reconcile", 300, 0, 0, 65),
+	"fulfillment.delta":    sourceSchedule("fulfillment.delta", 300, 10*time.Minute, 24*time.Hour, 80),
+	"discounts.delta":      sourceSchedule("discounts.delta", 300, 10*time.Minute, 24*time.Hour, 75),
+	"finance.transactions": sourceSchedule("finance.transactions", 300, 24*time.Hour, 7*24*time.Hour, 70),
+	"disputes.delta":       sourceSchedule("disputes.delta", 300, 24*time.Hour, 30*24*time.Hour, 70),
+	"products.delta":       sourceSchedule("products.delta", 900, 15*time.Minute, 7*24*time.Hour, 60),
+	"catalog.delta":        sourceSchedule("catalog.delta", 900, 15*time.Minute, 7*24*time.Hour, 55),
+	"marketing.delta":      sourceSchedule("marketing.delta", 3600, 30*time.Minute, 7*24*time.Hour, 20),
+	"payouts.delta":        sourceSchedule("payouts.delta", 21600, 48*time.Hour, 30*24*time.Hour, 10),
 }
 
 var shopifySourceFamilyValues = []string{
