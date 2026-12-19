@@ -2915,20 +2915,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     | { ok: false; error: string; detail: string; status: number } {
     const policy = getPackageHostingPolicyForRelease(params.releaseId);
     if (!serverSatisfiesRequiredServerClass(params.server, policy.requiredServerClass)) {
-      return {
-        ok: false,
-        error: "package_requires_compliant_server",
-        detail: `${params.packageId} requires ${policy.requiredServerClass}`,
-        status: 409,
-      };
+      return packageFailure("package_requires_compliant_server", `${params.packageId} requires ${policy.requiredServerClass}`, 409);
     }
     if (!serverSatisfiesDeploymentClass(params.server, policy.deploymentClass)) {
-      return {
-        ok: false,
-        error: "package_deployment_class_mismatch",
-        detail: `${params.packageId} requires ${policy.deploymentClass}`,
-        status: 409,
-      };
+      return packageFailure("package_deployment_class_mismatch", `${params.packageId} requires ${policy.deploymentClass}`, 409);
     }
     return { ok: true };
   }
@@ -3403,12 +3393,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     const useCloudProvider = !useAutoProvisioner && !!provisionProvider;
 
     if (!useAutoProvisioner && !useCloudProvider) {
-      return {
-        ok: false,
-        status: 400,
-        error: "provisioning_not_configured",
-        detail: "Neither autoprovision command nor cloud provider is available",
-      };
+      return provisioningFailure(400, "provisioning_not_configured", "Neither autoprovision command nor cloud provider is available");
     }
     // Ensure user has an account
     const accounts = store.getAccountsForUser(user.userId);
@@ -3422,12 +3407,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     const hasInternalBypass = hasInternalCreatorBypassForEmail(user.email);
 
     if (!hasInternalBypass && !isFreeTier && !hasBalance) {
-      return {
-        ok: false,
-        status: 402,
-        error: "payment_required",
-        detail: "Add credits to your account before creating a server",
-      };
+      return provisioningFailure(402, "payment_required", "Add credits to your account before creating a server");
     }
 
     // Free tier: 1 server max
@@ -3436,12 +3416,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         .getServersForAccount(account.accountId)
         .filter((s: { status: string }) => s.status !== "destroyed");
       if (existingServers.length >= 1) {
-        return {
-          ok: false,
-          status: 402,
-          error: "free_tier_server_limit",
-          detail: "Free tier is limited to 1 server. Add credits for additional servers.",
-        };
+        return provisioningFailure(402, "free_tier_server_limit", "Free tier is limited to 1 server. Add credits for additional servers.");
       }
     }
 
@@ -3457,12 +3432,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     // ── Cloud Provider Path ──
     if (useCloudProvider) {
       if (appHostingPolicy.deploymentClass !== "customer_server") {
-        return {
-          ok: false,
-          status: 409,
-          error: "deployment_class_not_supported",
-          detail: "Product control plane server provisioning requires a dedicated provider path",
-        };
+        return provisioningFailure(409, "deployment_class_not_supported", "Product control plane server provisioning requires a dedicated provider path");
       }
       const serverId = `srv-${randomUUID().slice(0, 12)}`;
       const tenantId = `t-${randomUUID().slice(0, 12)}`;
@@ -3475,12 +3445,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         tenantId,
       });
       if (!bootstrapTransport) {
-        return {
-          ok: false,
-          status: 409,
-          error: "tailscale_not_configured",
-          detail: "standard hosted provisioning requires FRONTDOOR_TAILSCALE_BASE_URL and FRONTDOOR_STANDARD_TAILSCALE_AUTH_KEY",
-        };
+        return provisioningFailure(409, "tailscale_not_configured", "standard hosted provisioning requires FRONTDOOR_TAILSCALE_BASE_URL and FRONTDOOR_STANDARD_TAILSCALE_AUTH_KEY");
       }
 
       const server = store.createServer({
@@ -3535,12 +3500,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       } catch (err) {
         console.error(`[entry-provision] Managed provider failed:`, err);
         store.updateServer(serverId, { status: "failed" });
-        return {
-          ok: false,
-          status: 500,
-          error: "cloud_create_failed",
-          detail: String(err),
-        };
+        return provisioningFailure(500, "cloud_create_failed", String(err));
       }
 
       // Update session to point to new server
@@ -3566,20 +3526,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
     // ── Auto-Provisioner Path (legacy external command) ──
     if (appHostingPolicy.requiredServerClass !== "standard") {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_class_not_supported",
-        detail: "Compliant server provisioning requires the AWS provider path",
-      };
+      return provisioningFailure(409, "server_class_not_supported", "Compliant server provisioning requires the AWS provider path");
     }
     if (appHostingPolicy.deploymentClass !== "customer_server") {
-      return {
-        ok: false,
-        status: 409,
-        error: "deployment_class_not_supported",
-        detail: "Product control plane server provisioning requires the AWS provider path",
-      };
+      return provisioningFailure(409, "deployment_class_not_supported", "Product control plane server provisioning requires the AWS provider path");
     }
     const identity = resolvePreferredProvisionIdentity(user.userId);
     if (!identity) {
@@ -3599,12 +3549,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         productId: params.appId,
       });
     } catch (error) {
-      return {
-        ok: false,
-        status: 500,
-        error: "autoprovision_failed",
-        detail: String(error),
-      };
+      return provisioningFailure(500, "autoprovision_failed", String(error));
     }
     const tenantId = readOptionalString(resolvedPrincipal?.tenantId);
     if (!tenantId) {
@@ -3697,12 +3642,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       } {
     const user = store.getUserById(session.principal.userId);
     if (!user || user.disabled) {
-      return {
-        ok: false,
-        status: 401,
-        error: "user_not_found",
-        serverCount: 0,
-      };
+      return contextFailure(401, "user_not_found", 0);
     }
     const { activeAccount } = resolveAccessibleAccountsForSession(session);
     const allAccessibleServers = store.getServersForUser(user.userId);
@@ -3714,12 +3654,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       ? allAccessibleServers.find((item) => item.serverId === requestedServerId) ?? null
       : null;
     if (requestedServerId && !selected) {
-      return {
-        ok: false,
-        status: 403,
-        error: "server_not_authorized",
-        serverCount,
-      };
+      return contextFailure(403, "server_not_authorized", serverCount);
     }
 
     if (!selected) {
@@ -3734,38 +3669,18 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
     if (!selected) {
       if (serverCount === 0) {
-        return {
-          ok: false,
-          status: 403,
-          error: "no_server_access",
-          serverCount,
-        };
+        return contextFailure(403, "no_server_access", serverCount);
       }
-      return {
-        ok: false,
-        status: 409,
-        error: "server_selection_required",
-        serverCount,
-      };
+      return contextFailure(409, "server_selection_required", serverCount);
     }
 
     if (!serverSupportsActiveRuntime(selected.status)) {
-      return {
-        ok: false,
-        status: 409,
-        error: "server_not_running",
-        serverCount: scopedServers.length,
-      };
+      return contextFailure(409, "server_not_running", scopedServers.length);
     }
 
     const runtime = resolveServerRuntime(selected.serverId);
     if (!runtime) {
-      return {
-        ok: false,
-        status: 404,
-        error: "server_runtime_not_found",
-        serverCount: scopedServers.length,
-      };
+      return contextFailure(404, "server_runtime_not_found", scopedServers.length);
     }
 
     const nextPrincipal = store.toPrincipal({
@@ -4319,19 +4234,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
       const anyVariant = store.getLatestPackageReleaseVariant(params.kind, params.packageId);
       if (!anyVariant) {
-        return {
-          ok: false,
-          error: "package_not_found",
-          detail: `${params.packageId}@latest`,
-          status: 404,
-        };
+        return packageFailure("package_not_found", `${params.packageId}@latest`, 404);
       }
-      return {
-        ok: false,
-        error: "package_variant_not_found",
-        detail: `${params.packageId}@latest for ${params.targetOs}/${params.targetArch}`,
-        status: 404,
-      };
+      return packageFailure("package_variant_not_found", `${params.packageId}@latest for ${params.targetOs}/${params.targetArch}`, 404);
     }
 
     const exactVariant = store.getPackageReleaseVariantForTarget(
@@ -4353,12 +4258,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
     const exactAnyVariant = store.getPackageReleaseVariant(params.kind, params.packageId, versionConstraint);
     if (exactAnyVariant) {
-      return {
-        ok: false,
-        error: "package_variant_not_found",
-        detail: `${params.packageId}@${versionConstraint} for ${params.targetOs}/${params.targetArch}`,
-        status: 404,
-      };
+      return packageFailure("package_variant_not_found", `${params.packageId}@${versionConstraint} for ${params.targetOs}/${params.targetArch}`, 404);
     }
 
     const candidates = store.listPackageReleaseVariantsForTarget(
@@ -4382,19 +4282,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       };
     }
     if (candidates.length > 0) {
-      return {
-        ok: false,
-        error: "package_variant_not_found",
-        detail: `${params.packageId}@${versionConstraint} for ${params.targetOs}/${params.targetArch}`,
-        status: 404,
-      };
+      return packageFailure("package_variant_not_found", `${params.packageId}@${versionConstraint} for ${params.targetOs}/${params.targetArch}`, 404);
     }
-    return {
-      ok: false,
-      error: "package_not_found",
-      detail: `${params.packageId}@${versionConstraint}`,
-      status: 404,
-    };
+    return packageFailure("package_not_found", `${params.packageId}@${versionConstraint}`, 404);
   }
 
   function resolveAppInstallPlan(params: {
@@ -4439,39 +4329,19 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }): { ok: true } | { ok: false; error: string; detail?: string; status: number } => {
       const packageRecord = store.getPackage(node.packageId);
       if (!packageRecord) {
-        return {
-          ok: false,
-          error: "package_not_found",
-          detail: `${node.packageId}@${node.versionConstraint}`,
-          status: 404,
-        };
+        return packageFailure("package_not_found", `${node.packageId}@${node.versionConstraint}`, 404);
       }
       if (packageRecord.kind !== "app" && packageRecord.kind !== "adapter") {
-        return {
-          ok: false,
-          error: "package_kind_not_supported",
-          detail: `${node.packageId}:${packageRecord.kind}`,
-          status: 422,
-        };
+        return packageFailure("package_kind_not_supported", `${node.packageId}:${packageRecord.kind}`, 422);
       }
       if (node.dependencyClass && packageRecord.kind !== node.dependencyClass) {
-        return {
-          ok: false,
-          error: "package_kind_mismatch",
-          detail: `${node.packageId} declared as ${node.dependencyClass} but published as ${packageRecord.kind}`,
-          status: 422,
-        };
+        return packageFailure("package_kind_mismatch", `${node.packageId} declared as ${node.dependencyClass} but published as ${packageRecord.kind}`, 422);
       }
 
       const existing = byPackageId.get(node.packageId);
       if (existing) {
         if (!satisfiesVersionConstraint(existing.variant.version, node.versionConstraint)) {
-          return {
-            ok: false,
-            error: "dependency_version_conflict",
-            detail: `${node.packageId} resolved ${existing.variant.version} which does not satisfy ${node.versionConstraint}`,
-            status: 422,
-          };
+          return packageFailure("dependency_version_conflict", `${node.packageId} resolved ${existing.variant.version} which does not satisfy ${node.versionConstraint}`, 422);
         }
         if (node.direct) {
           existing.direct = true;
@@ -4489,12 +4359,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (visiting.has(node.packageId)) {
-        return {
-          ok: false,
-          error: "dependency_cycle_detected",
-          detail: node.packageId,
-          status: 422,
-        };
+        return packageFailure("dependency_cycle_detected", node.packageId, 422);
       }
       visiting.add(node.packageId);
 
@@ -4563,12 +4428,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
     const topLevelStep = byPackageId.get(params.appId);
     if (!topLevelStep) {
-      return {
-        ok: false,
-        error: "package_not_found",
-        detail: `${params.appId}@${params.versionConstraint}`,
-        status: 404,
-      };
+      return packageFailure("package_not_found", `${params.appId}@${params.versionConstraint}`, 404);
     }
     return {
       ok: true,
@@ -4576,6 +4436,158 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       requirements,
       topLevelVersion: topLevelStep.variant.version,
     };
+  }
+
+  function packageFailure<E extends string>(error: E, detail: string, status: number) {
+    return { ok: false as const, error, detail, status };
+  }
+
+  function provisioningFailure(status: number, error: string, detail: string) {
+    return { ok: false as const, status, error, detail };
+  }
+
+  function contextFailure(status: number, error: string, serverCount: number) {
+    return { ok: false as const, status, error, serverCount };
+  }
+
+  function sendPackageFailure(
+    res: ServerResponse, result: { status?: number; error: string; detail?: string },
+    target: { app_id: string } | { adapter_id: string }, serverId: string,
+  ) {
+    sendJson(res, result.status ?? 500, {
+      ok: false, error: result.error, detail: result.detail ?? null, ...target, server_id: serverId,
+    });
+  }
+
+  function sendProvisioningFailure(res: ServerResponse, status: number, error: string, message: string) {
+    sendJson(res, status, { ok: false, error, message });
+  }
+
+  function packageToken(session: SessionRecord | undefined, server: ServerRecord) {
+    return mintPackageOperatorRuntimeBearerToken({ config, store, session, server });
+  }
+
+  function installViaTransport(
+    server: ServerRecord, kind: FrontdoorPackageKind, packageId: string,
+    variant: ResolvedPackagePlanStep["variant"], runtimeBearerToken: string,
+  ) {
+    function viaSsh(operatorTarget: NonNullable<ReturnType<typeof resolveServerOperatorHost>>) {
+      return installPackageViaSSH({
+        host: operatorTarget.host,
+        privateKeyPath: config.vpsAccess.sshKeyPath,
+        username: resolveServerOperatorSshUsername(server),
+        localTarballPath: variant.tarballPath,
+        kind,
+        packageId,
+        version: variant.version,
+        releaseId: variant.releaseId,
+        runtimePort: operatorTarget.runtimePort,
+        runtimeBearerToken,
+      });
+    }
+    return shouldUseDirectRuntimeInstall(server, variant.tarballPath)
+      ? (async () => {
+          const directResult = await installPackageViaRuntimeHttp({
+            runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
+            localTarballPath: variant.tarballPath,
+            kind,
+            packageId,
+            version: variant.version,
+            releaseId: variant.releaseId,
+            runtimeBearerToken,
+            ...resolveDirectRuntimePackageStagingRoots(server),
+          });
+          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
+            return directResult;
+          }
+          const operatorTarget = resolveServerOperatorHost(server);
+          if (!operatorTarget) {
+            return directResult;
+          }
+          return await viaSsh(operatorTarget);
+        })()
+      : (async () => {
+          const operatorTarget = resolveServerOperatorHost(server);
+          if (!operatorTarget) {
+            return { ok: false as const, error: "server_no_transport_host", detail: "" };
+          }
+          return await viaSsh(operatorTarget);
+        })();
+  }
+
+  function upgradeViaTransport(
+    server: ServerRecord, kind: FrontdoorPackageKind, packageId: string,
+    variant: ResolvedPackagePlanStep["variant"], runtimeBearerToken: string,
+  ) {
+    function viaSsh(operatorTarget: NonNullable<ReturnType<typeof resolveServerOperatorHost>>) {
+      return upgradePackageViaSSH({
+        host: operatorTarget.host,
+        privateKeyPath: config.vpsAccess.sshKeyPath,
+        username: resolveServerOperatorSshUsername(server),
+        localTarballPath: variant.tarballPath,
+        kind,
+        packageId,
+        targetVersion: variant.version,
+        releaseId: variant.releaseId,
+        runtimePort: operatorTarget.runtimePort,
+        runtimeBearerToken,
+      });
+    }
+    return shouldUseDirectRuntimeInstall(server, variant.tarballPath)
+      ? (async () => {
+          const directResult = await upgradePackageViaRuntimeHttp({
+            runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
+            localTarballPath: variant.tarballPath,
+            kind,
+            packageId,
+            targetVersion: variant.version,
+            releaseId: variant.releaseId,
+            runtimeBearerToken,
+            ...resolveDirectRuntimePackageStagingRoots(server),
+          });
+          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
+            return directResult;
+          }
+          const operatorTarget = resolveServerOperatorHost(server);
+          if (!operatorTarget) {
+            return directResult;
+          }
+          return await viaSsh(operatorTarget);
+        })()
+      : (async () => {
+          const operatorTarget = resolveServerOperatorHost(server);
+          if (!operatorTarget) {
+            return { ok: false as const, error: "server_no_transport_host", detail: "" };
+          }
+          return await viaSsh(operatorTarget);
+        })();
+  }
+
+  function uninstallViaTransport(
+    server: ServerRecord, kind: FrontdoorPackageKind, packageId: string,
+    runtimeBearerToken: string,
+  ) {
+    return shouldUseDirectRuntimeOperatorApi(server)
+      ? uninstallPackageViaRuntimeHttp({
+          runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
+          kind,
+          packageId,
+          runtimeBearerToken,
+        })
+      : (async () => {
+          const operatorTarget = resolveServerOperatorHost(server);
+          if (!operatorTarget) {
+            return { ok: false as const, error: "server_no_transport_host", detail: "" };
+          }
+          return await uninstallPackageViaSSH({
+            host: operatorTarget.host,
+            privateKeyPath: config.vpsAccess.sshKeyPath,
+            kind,
+            packageId,
+            runtimePort: operatorTarget.runtimePort,
+            runtimeBearerToken,
+          });
+        })();
   }
 
   async function installResolvedPackageOnServer(params: {
@@ -4602,12 +4614,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return { ok: true };
     }
     if (existing?.status === "installed" && existing.activeReleaseId !== params.packageStep.variant.releaseId) {
-      return {
-        ok: false,
-        error: "dependency_upgrade_required",
-        detail: `${params.packageStep.packageId}: ${existing.activeVersion ?? "unknown"} -> ${params.packageStep.variant.version}`,
-        status: 409,
-      };
+      return packageFailure("dependency_upgrade_required", `${params.packageStep.packageId}: ${existing.activeVersion ?? "unknown"} -> ${params.packageStep.variant.version}`, 409);
     }
 
     store.upsertServerPackageInstall({
@@ -4633,64 +4640,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         lastError: `package_not_found: ${params.packageStep.variant.tarballPath}`,
         installReason: params.installReason,
       });
-      return {
-        ok: false,
-        error: "package_not_found",
-        detail: params.packageStep.variant.tarballPath,
-        status: 404,
-      };
+      return packageFailure("package_not_found", params.packageStep.variant.tarballPath, 404);
     }
 
-    const result = shouldUseDirectRuntimeInstall(params.server, params.packageStep.variant.tarballPath)
-      ? await (async () => {
-          const directResult = await installPackageViaRuntimeHttp({
-            runtimeUrl: resolveServerOperatorRuntimeUrl(params.server) ?? "",
-            localTarballPath: params.packageStep.variant.tarballPath,
-            kind: params.packageStep.kind,
-            packageId: params.packageStep.packageId,
-            version: params.packageStep.variant.version,
-            releaseId: params.packageStep.variant.releaseId,
-            runtimeBearerToken: params.runtimeBearerToken,
-            ...resolveDirectRuntimePackageStagingRoots(params.server),
-          });
-          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
-            return directResult;
-          }
-          const operatorTarget = resolveServerOperatorHost(params.server);
-          if (!operatorTarget) {
-            return directResult;
-          }
-          return await installPackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(params.server),
-            localTarballPath: params.packageStep.variant.tarballPath,
-            kind: params.packageStep.kind,
-            packageId: params.packageStep.packageId,
-            version: params.packageStep.variant.version,
-            releaseId: params.packageStep.variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken: params.runtimeBearerToken,
-          });
-        })()
-      : await (async () => {
-          const operatorTarget = resolveServerOperatorHost(params.server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await installPackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(params.server),
-            localTarballPath: params.packageStep.variant.tarballPath,
-            kind: params.packageStep.kind,
-            packageId: params.packageStep.packageId,
-            version: params.packageStep.variant.version,
-            releaseId: params.packageStep.variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken: params.runtimeBearerToken,
-          });
-        })();
+    const result = await installViaTransport(params.server, params.packageStep.kind, params.packageStep.packageId, params.packageStep.variant, params.runtimeBearerToken);
 
     const alreadyInstalledActive =
       !result.ok &&
@@ -4742,6 +4695,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
   > {
     const requestedVersion = params.version?.trim() || "latest";
     const topLevelPolicy = getRequestedPackageHostingPolicy("app", params.appId, requestedVersion);
+    function recordFailure(lastError: string, includeVersion = false) {
+      store.upsertServerPackageInstall({
+        serverId: params.serverId, kind: "app", packageId: params.appId, status: "failed",
+        ...(includeVersion ? { desiredVersion: requestedVersion } : {}),
+        entryPath: defaultEntryPathForApp(params.appId),
+        lastError, installReason: params.source,
+      });
+    }
 
     // 1. Check entitlement
     const subscription = store.getAppSubscription(params.accountId, params.appId);
@@ -4758,96 +4719,29 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     // 3. Resolve server + platform
     const server = store.getServer(params.serverId);
     if (!server) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: "server_not_found",
-        installReason: params.source,
-      });
+      recordFailure("server_not_found");
       return { ok: false, error: "server_not_found", status: 404 };
     }
     if (!serverSatisfiesRequiredServerClass(server, topLevelPolicy.requiredServerClass)) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        desiredVersion: requestedVersion,
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: `package_requires_compliant_server: ${params.appId} requires ${topLevelPolicy.requiredServerClass}`,
-        installReason: params.source,
-      });
-      return {
-        ok: false,
-        error: "package_requires_compliant_server",
-        detail: `${params.appId} requires ${topLevelPolicy.requiredServerClass}`,
-        status: 409,
-      };
+      recordFailure(`package_requires_compliant_server: ${params.appId} requires ${topLevelPolicy.requiredServerClass}`, true);
+      return packageFailure("package_requires_compliant_server", `${params.appId} requires ${topLevelPolicy.requiredServerClass}`, 409);
     }
     if (!serverSatisfiesDeploymentClass(server, topLevelPolicy.deploymentClass)) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        desiredVersion: requestedVersion,
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: `package_deployment_class_mismatch: ${params.appId} requires ${topLevelPolicy.deploymentClass}`,
-        installReason: params.source,
-      });
-      return {
-        ok: false,
-        error: "package_deployment_class_mismatch",
-        detail: `${params.appId} requires ${topLevelPolicy.deploymentClass}`,
-        status: 409,
-      };
+      recordFailure(`package_deployment_class_mismatch: ${params.appId} requires ${topLevelPolicy.deploymentClass}`, true);
+      return packageFailure("package_deployment_class_mismatch", `${params.appId} requires ${topLevelPolicy.deploymentClass}`, 409);
     }
-    const runtimeBearerToken = mintPackageOperatorRuntimeBearerToken({
-      config,
-      store,
-      session: params.session,
-      server,
-    });
+    const runtimeBearerToken = packageToken(params.session, server);
     if (!runtimeBearerToken) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        desiredVersion: requestedVersion,
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: "runtime_operator_token_unavailable",
-        installReason: params.source,
-      });
+      recordFailure("runtime_operator_token_unavailable", true);
       return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
     }
     if (server.status !== "running") {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: "server_not_running",
-        installReason: params.source,
-      });
+      recordFailure("server_not_running");
       return { ok: false, error: "server_not_running", status: 409 };
     }
     const platform = await resolveServerRuntimePlatform(server, runtimeBearerToken);
     if (!platform) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        desiredVersion: requestedVersion,
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: "server_runtime_platform_unavailable",
-        installReason: params.source,
-      });
+      recordFailure("server_runtime_platform_unavailable", true);
       return { ok: false, error: "server_runtime_platform_unavailable", status: 502 };
     }
 
@@ -4858,16 +4752,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       targetArch: platform.arch,
     });
     if (!plan.ok) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        desiredVersion: requestedVersion,
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: `${plan.error}: ${plan.detail ?? ""}`,
-        installReason: params.source,
-      });
+      recordFailure(`${plan.error}: ${plan.detail ?? ""}`, true);
       return plan;
     }
     const policyValidation = validateResolvedPackagePlanForServer({
@@ -4875,16 +4760,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       steps: plan.steps,
     });
     if (!policyValidation.ok) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "app",
-        packageId: params.appId,
-        status: "failed",
-        desiredVersion: requestedVersion,
-        entryPath: defaultEntryPathForApp(params.appId),
-        lastError: `${policyValidation.error}: ${policyValidation.detail}`,
-        installReason: params.source,
-      });
+      recordFailure(`${policyValidation.error}: ${policyValidation.detail}`, true);
       return policyValidation;
     }
 
@@ -4896,16 +4772,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         packageStep: step,
       });
       if (!installed.ok) {
-        store.upsertServerPackageInstall({
-          serverId: params.serverId,
-          kind: "app",
-          packageId: params.appId,
-          status: "failed",
-          desiredVersion: requestedVersion,
-          entryPath: defaultEntryPathForApp(params.appId),
-          lastError: `${installed.error}: ${installed.detail ?? ""}`,
-          installReason: params.source,
-        });
+        recordFailure(`${installed.error}: ${installed.detail ?? ""}`, true);
         console.error(`[app-install] Failed to install ${step.packageId} while installing ${params.appId}: ${installed.error}`);
         return installed;
       }
@@ -4938,6 +4805,13 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     | { ok: false; error: string; detail?: string; status?: number }
   > {
     const version = params.version ?? "latest";
+    function recordFailure(lastError: string) {
+      store.upsertServerPackageInstall({
+        serverId: params.serverId, kind: "adapter", packageId: params.adapterId, status: "failed",
+        desiredVersion: version,
+        lastError, installReason: params.source,
+      });
+    }
     const topLevelPolicy = getRequestedPackageHostingPolicy("adapter", params.adapterId, version);
     const existing = store.getServerPackageInstall(params.serverId, "adapter", params.adapterId);
     if (existing?.status === "installed") {
@@ -4946,92 +4820,29 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
     const server = store.getServer(params.serverId);
     if (!server) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredVersion: version,
-        lastError: "server_not_found",
-        installReason: params.source,
-      });
+      recordFailure("server_not_found");
       return { ok: false, error: "server_not_found", status: 404 };
     }
     if (!serverSatisfiesRequiredServerClass(server, topLevelPolicy.requiredServerClass)) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredVersion: version,
-        lastError: `package_requires_compliant_server: ${params.adapterId} requires ${topLevelPolicy.requiredServerClass}`,
-        installReason: params.source,
-      });
-      return {
-        ok: false,
-        error: "package_requires_compliant_server",
-        detail: `${params.adapterId} requires ${topLevelPolicy.requiredServerClass}`,
-        status: 409,
-      };
+      recordFailure(`package_requires_compliant_server: ${params.adapterId} requires ${topLevelPolicy.requiredServerClass}`);
+      return packageFailure("package_requires_compliant_server", `${params.adapterId} requires ${topLevelPolicy.requiredServerClass}`, 409);
     }
     if (!serverSatisfiesDeploymentClass(server, topLevelPolicy.deploymentClass)) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredVersion: version,
-        lastError: `package_deployment_class_mismatch: ${params.adapterId} requires ${topLevelPolicy.deploymentClass}`,
-        installReason: params.source,
-      });
-      return {
-        ok: false,
-        error: "package_deployment_class_mismatch",
-        detail: `${params.adapterId} requires ${topLevelPolicy.deploymentClass}`,
-        status: 409,
-      };
+      recordFailure(`package_deployment_class_mismatch: ${params.adapterId} requires ${topLevelPolicy.deploymentClass}`);
+      return packageFailure("package_deployment_class_mismatch", `${params.adapterId} requires ${topLevelPolicy.deploymentClass}`, 409);
     }
-    const runtimeBearerToken = mintPackageOperatorRuntimeBearerToken({
-      config,
-      store,
-      session: params.session,
-      server,
-    });
+    const runtimeBearerToken = packageToken(params.session, server);
     if (!runtimeBearerToken) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredVersion: version,
-        lastError: "runtime_operator_token_unavailable",
-        installReason: params.source,
-      });
+      recordFailure("runtime_operator_token_unavailable");
       return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
     }
     if (server.status !== "running") {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredVersion: version,
-        lastError: "server_not_running",
-        installReason: params.source,
-      });
+      recordFailure("server_not_running");
       return { ok: false, error: "server_not_running", status: 409 };
     }
     const platform = await resolveServerRuntimePlatform(server, runtimeBearerToken);
     if (!platform) {
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredVersion: version,
-        lastError: "server_runtime_platform_unavailable",
-        installReason: params.source,
-      });
+      recordFailure("server_runtime_platform_unavailable");
       return { ok: false, error: "server_runtime_platform_unavailable", status: 502 };
     }
 
@@ -5054,38 +4865,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         ? store.getLatestPackageReleaseVariant("adapter", params.adapterId)
         : store.getPackageReleaseVariant("adapter", params.adapterId, version);
       if (!anyVariant) {
-        store.upsertServerPackageInstall({
-          serverId: params.serverId,
-          kind: "adapter",
-          packageId: params.adapterId,
-          status: "failed",
-          desiredVersion: version,
-          lastError: `package_not_found: ${params.adapterId}@${version}`,
-          installReason: params.source,
-        });
-        return {
-          ok: false,
-          error: "package_not_found",
-          detail: `${params.adapterId}@${version}`,
-          status: 404,
-        };
+        recordFailure(`package_not_found: ${params.adapterId}@${version}`);
+        return packageFailure("package_not_found", `${params.adapterId}@${version}`, 404);
       }
       const detail = `${params.adapterId}@${version} for ${platform.os}/${platform.arch}`;
-      store.upsertServerPackageInstall({
-        serverId: params.serverId,
-        kind: "adapter",
-        packageId: params.adapterId,
-        status: "failed",
-        desiredVersion: version,
-        lastError: `package_variant_not_found: ${detail}`,
-        installReason: params.source,
-      });
-      return {
-        ok: false,
-        error: "package_variant_not_found",
-        detail,
-        status: 404,
-      };
+      recordFailure(`package_variant_not_found: ${detail}`);
+      return packageFailure("package_variant_not_found", detail, 404);
     }
     const policyValidation = validatePackageInstallPolicyForServer({
       server,
@@ -5129,56 +4914,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return { ok: false, error: "package_not_found", detail: variant.tarballPath, status: 404 };
     }
 
-    const result = shouldUseDirectRuntimeInstall(server, variant.tarballPath)
-      ? await (async () => {
-          const directResult = await installPackageViaRuntimeHttp({
-            runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
-            localTarballPath: variant.tarballPath,
-            kind: "adapter",
-            packageId: params.adapterId,
-            version: variant.version,
-            releaseId: variant.releaseId,
-            runtimeBearerToken,
-            ...resolveDirectRuntimePackageStagingRoots(server),
-          });
-          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
-            return directResult;
-          }
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return directResult;
-          }
-          return await installPackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(server),
-            localTarballPath: variant.tarballPath,
-            kind: "adapter",
-            packageId: params.adapterId,
-            version: variant.version,
-            releaseId: variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })()
-      : await (async () => {
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await installPackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(server),
-            localTarballPath: variant.tarballPath,
-            kind: "adapter",
-            packageId: params.adapterId,
-            version: variant.version,
-            releaseId: variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })();
+    const result = await installViaTransport(server, "adapter", params.adapterId, variant, runtimeBearerToken);
 
     if (result.ok) {
       store.upsertServerPackageInstall({
@@ -5224,12 +4960,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     if (!server) {
       return { ok: false, error: "server_not_found", status: 404 };
     }
-    const runtimeBearerToken = mintPackageOperatorRuntimeBearerToken({
-      config,
-      store,
-      session: params.session,
-      server,
-    });
+    const runtimeBearerToken = packageToken(params.session, server);
     if (!runtimeBearerToken) {
       store.upsertServerPackageInstall({
         serverId: params.serverId,
@@ -5249,27 +4980,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       installReason: "manual",
     });
 
-    const result = shouldUseDirectRuntimeOperatorApi(server)
-      ? await uninstallPackageViaRuntimeHttp({
-          runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
-          kind: "app",
-          packageId: params.appId,
-          runtimeBearerToken,
-        })
-      : await (async () => {
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await uninstallPackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            kind: "app",
-            packageId: params.appId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })();
+    const result = await uninstallViaTransport(server, "app", params.appId, runtimeBearerToken);
 
     if (!result.ok) {
       console.error(`[app-uninstall] Failed to uninstall ${params.appId} from ${params.serverId}: ${result.error}`);
@@ -5312,12 +5023,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     if (!server) {
       return { ok: false, error: "server_not_found", status: 404 };
     }
-    const runtimeBearerToken = mintPackageOperatorRuntimeBearerToken({
-      config,
-      store,
-      session: params.session,
-      server,
-    });
+    const runtimeBearerToken = packageToken(params.session, server);
     if (!runtimeBearerToken) {
       store.upsertServerPackageInstall({
         serverId: params.serverId,
@@ -5345,27 +5051,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       installReason: "manual",
     });
 
-    const result = shouldUseDirectRuntimeOperatorApi(server)
-      ? await uninstallPackageViaRuntimeHttp({
-          runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
-          kind: "adapter",
-          packageId: params.adapterId,
-          runtimeBearerToken,
-        })
-      : await (async () => {
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await uninstallPackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            kind: "adapter",
-            packageId: params.adapterId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })();
+    const result = await uninstallViaTransport(server, "adapter", params.adapterId, runtimeBearerToken);
 
     if (!result.ok) {
       store.upsertServerPackageInstall({
@@ -5413,12 +5099,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     if (!server) {
       return { ok: false, error: "server_not_found", status: 404 };
     }
-    const runtimeBearerToken = mintPackageOperatorRuntimeBearerToken({
-      config,
-      store,
-      session: params.session,
-      server,
-    });
+    const runtimeBearerToken = packageToken(params.session, server);
     if (!runtimeBearerToken) {
       return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
     }
@@ -5436,19 +5117,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     if (!variant) {
       const anyVariant = store.getPackageReleaseVariant("app", params.appId, params.targetVersion);
       if (!anyVariant) {
-        return {
-          ok: false,
-          error: "package_not_found",
-          detail: `${params.appId}@${params.targetVersion}`,
-          status: 404,
-        };
+        return packageFailure("package_not_found", `${params.appId}@${params.targetVersion}`, 404);
       }
-      return {
-        ok: false,
-        error: "package_variant_not_found",
-        detail: `${params.appId}@${params.targetVersion} for ${platform.os}/${platform.arch}`,
-        status: 404,
-      };
+      return packageFailure("package_variant_not_found", `${params.appId}@${params.targetVersion} for ${platform.os}/${platform.arch}`, 404);
     }
     const policyValidation = validatePackageInstallPolicyForServer({
       server,
@@ -5471,56 +5142,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       installReason: params.source,
     });
 
-    const result = shouldUseDirectRuntimeInstall(server, variant.tarballPath)
-      ? await (async () => {
-          const directResult = await upgradePackageViaRuntimeHttp({
-            runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
-            localTarballPath: variant.tarballPath,
-            kind: "app",
-            packageId: params.appId,
-            targetVersion: variant.version,
-            releaseId: variant.releaseId,
-            runtimeBearerToken,
-            ...resolveDirectRuntimePackageStagingRoots(server),
-          });
-          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
-            return directResult;
-          }
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return directResult;
-          }
-          return await upgradePackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(server),
-            localTarballPath: variant.tarballPath,
-            kind: "app",
-            packageId: params.appId,
-            targetVersion: variant.version,
-            releaseId: variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })()
-      : await (async () => {
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await upgradePackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(server),
-            localTarballPath: variant.tarballPath,
-            kind: "app",
-            packageId: params.appId,
-            targetVersion: variant.version,
-            releaseId: variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })();
+    const result = await upgradeViaTransport(server, "app", params.appId, variant, runtimeBearerToken);
 
     if (!result.ok) {
       store.upsertServerPackageInstall({
@@ -5573,12 +5195,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     if (!server) {
       return { ok: false, error: "server_not_found", status: 404 };
     }
-    const runtimeBearerToken = mintPackageOperatorRuntimeBearerToken({
-      config,
-      store,
-      session: params.session,
-      server,
-    });
+    const runtimeBearerToken = packageToken(params.session, server);
     if (!runtimeBearerToken) {
       return { ok: false, error: "runtime_operator_token_unavailable", status: 502 };
     }
@@ -5596,19 +5213,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     if (!variant) {
       const anyVariant = store.getPackageReleaseVariant("adapter", params.adapterId, params.targetVersion);
       if (!anyVariant) {
-        return {
-          ok: false,
-          error: "package_not_found",
-          detail: `${params.adapterId}@${params.targetVersion}`,
-          status: 404,
-        };
+        return packageFailure("package_not_found", `${params.adapterId}@${params.targetVersion}`, 404);
       }
-      return {
-        ok: false,
-        error: "package_variant_not_found",
-        detail: `${params.adapterId}@${params.targetVersion} for ${platform.os}/${platform.arch}`,
-        status: 404,
-      };
+      return packageFailure("package_variant_not_found", `${params.adapterId}@${params.targetVersion} for ${platform.os}/${platform.arch}`, 404);
     }
     const policyValidation = validatePackageInstallPolicyForServer({
       server,
@@ -5631,56 +5238,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       installReason: params.source,
     });
 
-    const result = shouldUseDirectRuntimeInstall(server, variant.tarballPath)
-      ? await (async () => {
-          const directResult = await upgradePackageViaRuntimeHttp({
-            runtimeUrl: resolveServerOperatorRuntimeUrl(server) ?? "",
-            localTarballPath: variant.tarballPath,
-            kind: "adapter",
-            packageId: params.adapterId,
-            targetVersion: variant.version,
-            releaseId: variant.releaseId,
-            runtimeBearerToken,
-            ...resolveDirectRuntimePackageStagingRoots(server),
-          });
-          if (!shouldFallbackToSshAfterDirectFailure(directResult)) {
-            return directResult;
-          }
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return directResult;
-          }
-          return await upgradePackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(server),
-            localTarballPath: variant.tarballPath,
-            kind: "adapter",
-            packageId: params.adapterId,
-            targetVersion: variant.version,
-            releaseId: variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })()
-      : await (async () => {
-          const operatorTarget = resolveServerOperatorHost(server);
-          if (!operatorTarget) {
-            return { ok: false as const, error: "server_no_transport_host", detail: "" };
-          }
-          return await upgradePackageViaSSH({
-            host: operatorTarget.host,
-            privateKeyPath: config.vpsAccess.sshKeyPath,
-            username: resolveServerOperatorSshUsername(server),
-            localTarballPath: variant.tarballPath,
-            kind: "adapter",
-            packageId: params.adapterId,
-            targetVersion: variant.version,
-            releaseId: variant.releaseId,
-            runtimePort: operatorTarget.runtimePort,
-            runtimeBearerToken,
-          });
-        })();
+    const result = await upgradeViaTransport(server, "adapter", params.adapterId, variant, runtimeBearerToken);
 
     if (!result.ok) {
       store.upsertServerPackageInstall({
@@ -7279,13 +6837,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             source: "purchase",
           });
           if (!installed.ok) {
-            sendJson(res, installed.status ?? 500, {
-              ok: false,
-              error: installed.error,
-              detail: installed.detail ?? null,
-              app_id: appId,
-              server_id: requestedServerId,
-            });
+            sendPackageFailure(res, installed, { app_id: appId }, requestedServerId);
             return;
           }
           installedServerId = requestedServerId;
@@ -7714,13 +7266,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           session,
         });
         if (!installed.ok) {
-          sendJson(res, installed.status ?? 500, {
-            ok: false,
-            error: installed.error,
-            detail: installed.detail ?? null,
-            app_id: appId,
-            server_id: serverId,
-          });
+          sendPackageFailure(res, installed, { app_id: appId }, serverId);
           return;
         }
         const install = store.getServerAppInstall(serverId, appId);
@@ -7802,13 +7348,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           session,
         });
         if (!installed.ok) {
-          sendJson(res, installed.status ?? 500, {
-            ok: false,
-            error: installed.error,
-            detail: installed.detail ?? null,
-            adapter_id: adapterId,
-            server_id: serverId,
-          });
+          sendPackageFailure(res, installed, { adapter_id: adapterId }, serverId);
           return;
         }
         const install = store.getServerPackageInstall(serverId, "adapter", adapterId);
@@ -7845,13 +7385,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           session,
         });
         if (!upgraded.ok) {
-          sendJson(res, upgraded.status ?? 500, {
-            ok: false,
-            error: upgraded.error,
-            detail: upgraded.detail ?? null,
-            adapter_id: adapterId,
-            server_id: serverId,
-          });
+          sendPackageFailure(res, upgraded, { adapter_id: adapterId }, serverId);
           return;
         }
         sendJson(res, 200, {
@@ -7878,13 +7412,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           session,
         });
         if (!uninstalled.ok) {
-          sendJson(res, uninstalled.status ?? 500, {
-            ok: false,
-            error: uninstalled.error,
-            detail: uninstalled.detail ?? null,
-            adapter_id: adapterId,
-            server_id: serverId,
-          });
+          sendPackageFailure(res, uninstalled, { adapter_id: adapterId }, serverId);
           return;
         }
         sendJson(res, 200, {
@@ -7918,13 +7446,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           session,
         });
         if (!upgraded.ok) {
-          sendJson(res, upgraded.status ?? 500, {
-            ok: false,
-            error: upgraded.error,
-            detail: upgraded.detail ?? null,
-            app_id: appId,
-            server_id: serverId,
-          });
+          sendPackageFailure(res, upgraded, { app_id: appId }, serverId);
           return;
         }
         sendJson(res, 200, {
@@ -7954,13 +7476,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           session,
         });
         if (!uninstalled.ok) {
-          sendJson(res, uninstalled.status ?? 500, {
-            ok: false,
-            error: uninstalled.error,
-            detail: uninstalled.detail ?? null,
-            app_id: appId,
-            server_id: serverId,
-          });
+          sendPackageFailure(res, uninstalled, { app_id: appId }, serverId);
           return;
         }
         sendJson(res, 200, {
@@ -8199,13 +7715,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
               source: requestedAction === "purchase_app_then_install" ? "purchase" : "manual",
             });
             if (!installed.ok) {
-              sendJson(res, installed.status ?? 500, {
-                ok: false,
-                error: installed.error,
-                detail: installed.detail ?? null,
-                app_id: appId,
-                server_id: targetServerId,
-              });
+              sendPackageFailure(res, installed, { app_id: appId }, targetServerId);
               return;
             }
           }
@@ -8906,11 +8416,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const requestedDeploymentClass = parseRequestedServerDeploymentClass(bodyRecord?.deployment_class);
         if (!requestedDeploymentClass) return sendJsonError(res, 400, "invalid_deployment_class");
         if (requestedDeploymentClass !== "customer_server") {
-          sendJson(res, 400, {
-            ok: false,
-            error: "deployment_class_not_supported",
-            message: "Product control plane server provisioning requires a dedicated provider path",
-          });
+          sendProvisioningFailure(res, 400, "deployment_class_not_supported", "Product control plane server provisioning requires a dedicated provider path");
           return;
         }
         const provisionProvider = resolveProvisionProviderForServerClass(requestedServerClass);
@@ -8923,33 +8429,21 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const hasInternalBypass = hasInternalCreatorBypass(session.principal);
 
         if (!hasInternalBypass && !isFreeTier && !hasBalance) {
-          sendJson(res, 402, {
-            ok: false,
-            error: "payment_required",
-            message: "Add credits to your account before creating a server",
-          });
+          sendProvisioningFailure(res, 402, "payment_required", "Add credits to your account before creating a server");
           return;
         }
 
         // Free tier constraints: cax11 only, 1 server max
         if (!hasInternalBypass && isFreeTier && !hasBalance) {
           if (plan !== "cax11") {
-            sendJson(res, 402, {
-              ok: false,
-              error: "free_tier_plan_limit",
-              message: "Free tier is limited to the Starter (cax11) plan",
-            });
+            sendProvisioningFailure(res, 402, "free_tier_plan_limit", "Free tier is limited to the Starter (cax11) plan");
             return;
           }
           const existingServers = store
             .getServersForAccount(accountId)
             .filter((s) => s.status !== "destroyed");
           if (existingServers.length >= 1) {
-            sendJson(res, 402, {
-              ok: false,
-              error: "free_tier_server_limit",
-              message: "Free tier is limited to 1 server. Add credits for additional servers.",
-            });
+            sendProvisioningFailure(res, 402, "free_tier_server_limit", "Free tier is limited to 1 server. Add credits for additional servers.");
             return;
           }
         }
@@ -8969,11 +8463,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           tenantId,
         });
         if (!bootstrapTransport) {
-          sendJson(res, 409, {
-            ok: false,
-            error: "tailscale_not_configured",
-            message: "standard hosted provisioning requires FRONTDOOR_TAILSCALE_BASE_URL and FRONTDOOR_STANDARD_TAILSCALE_AUTH_KEY",
-          });
+          sendProvisioningFailure(res, 409, "tailscale_not_configured", "standard hosted provisioning requires FRONTDOOR_TAILSCALE_BASE_URL and FRONTDOOR_STANDARD_TAILSCALE_AUTH_KEY");
           return;
         }
 
