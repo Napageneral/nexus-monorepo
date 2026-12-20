@@ -58,21 +58,6 @@ func ChunkText(text string, limit int) []string {
 	appendText := func(segment string) {
 		remaining := segment
 		for len(remaining) > 0 {
-			if current == "" {
-				if len(remaining) <= limit {
-					current = remaining
-					return
-				}
-				splitAt := findSplitPoint(remaining, limit)
-				piece := strings.TrimRight(remaining[:splitAt], " ")
-				if piece != "" {
-					current = piece
-					pushCurrent()
-				}
-				remaining = strings.TrimLeft(remaining[splitAt:], " ")
-				continue
-			}
-
 			available := limit - len(current)
 			if available <= 0 {
 				pushCurrent()
@@ -96,19 +81,14 @@ func ChunkText(text string, limit int) []string {
 	segments := splitByFencedCodeBlocks(text)
 
 	splitFence := func(open, body, close string) []string {
-		full := open + body + close
-		if len(full) <= limit {
-			return []string{full}
-		}
-
 		overhead := len(open) + len(close)
 		maxBody := limit - overhead
 		if maxBody <= 0 {
-			return []string{full}
+			return []string{open + body + close}
 		}
 
 		var parts []string
-		lines := splitLinesPreserveNewline(body)
+		lines := strings.SplitAfter(body, "\n")
 		var buf strings.Builder
 
 		flush := func() {
@@ -172,10 +152,6 @@ func ChunkText(text string, limit int) []string {
 		}
 
 		fenceText := seg.open + seg.body + seg.close
-		if current == "" {
-			current = fenceText
-			continue
-		}
 		if len(current)+len(fenceText) <= limit {
 			current += fenceText
 			continue
@@ -191,25 +167,6 @@ func ChunkText(text string, limit int) []string {
 	return chunks
 }
 
-func splitLinesPreserveNewline(s string) []string {
-	if s == "" {
-		return nil
-	}
-	var lines []string
-	start := 0
-	for start < len(s) {
-		idx := strings.IndexByte(s[start:], '\n')
-		if idx == -1 {
-			lines = append(lines, s[start:])
-			break
-		}
-		end := start + idx + 1
-		lines = append(lines, s[start:end])
-		start = end
-	}
-	return lines
-}
-
 func splitByFencedCodeBlocks(text string) []chunkSegment {
 	var segments []chunkSegment
 
@@ -220,24 +177,19 @@ func splitByFencedCodeBlocks(text string) []chunkSegment {
 	var fenceChar byte
 	fenceLen := 0
 
-	i := 0
-	for i < len(text) {
-		lineStart := i
-		j := strings.IndexByte(text[i:], '\n')
-		lineEnd := 0
-		if j == -1 {
-			lineEnd = len(text)
-			i = len(text)
-		} else {
-			lineEnd = i + j + 1
-			i = lineEnd
+	lineEnd := 0
+	for lineEnd < len(text) {
+		lineStart := lineEnd
+		line, _, newline := strings.Cut(text[lineStart:], "\n")
+		lineEnd += len(line)
+		if newline {
+			lineEnd++
 		}
-		line := text[lineStart:lineEnd]
-		lineNoNL := strings.TrimRight(line, "\n")
-		trimmed := strings.TrimLeft(lineNoNL, " \t")
+		trimmed := strings.TrimLeft(line, " \t")
 
+		ch, n, delimiter := parseFenceDelimiter(trimmed)
 		if !inFence {
-			if ch, n, ok := parseFenceDelimiter(trimmed); ok {
+			if delimiter {
 				if lineStart > last {
 					segments = append(segments, chunkSegment{kind: "text", text: text[last:lineStart]})
 				}
@@ -252,7 +204,7 @@ func splitByFencedCodeBlocks(text string) []chunkSegment {
 		}
 
 		// inside fence: look for closing delimiter
-		if isFenceClose(trimmed, fenceChar, fenceLen) {
+		if delimiter && ch == fenceChar && n >= fenceLen {
 			openLine := text[fenceStart:openEnd]
 			body := text[openEnd:lineStart]
 			closeLine := text[lineStart:lineEnd]
@@ -291,37 +243,7 @@ func parseFenceDelimiter(trimmedLine string) (ch byte, n int, ok bool) {
 	for n < len(trimmedLine) && trimmedLine[n] == ch {
 		n++
 	}
-	if n < 3 {
-		return 0, 0, false
-	}
 	return ch, n, true
-}
-
-func isFenceClose(trimmedLine string, fenceChar byte, fenceLen int) bool {
-	if fenceLen < 3 {
-		return false
-	}
-	if len(trimmedLine) < fenceLen {
-		return false
-	}
-	for i := 0; i < fenceLen; i++ {
-		if trimmedLine[i] != fenceChar {
-			return false
-		}
-	}
-	// Allow longer fences to close shorter openings (common markdown behavior).
-	i := fenceLen
-	for i < len(trimmedLine) && trimmedLine[i] == fenceChar {
-		i++
-	}
-	return i >= fenceLen
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // findSplitPoint finds the best position to split text at, searching
@@ -331,31 +253,23 @@ func findSplitPoint(text string, limit int) int {
 		return len(text)
 	}
 
-	// 1. Look for paragraph break (\n\n) in the last 30% of the chunk
-	searchStart := limit * 70 / 100
-	if searchStart < 0 {
-		searchStart = 0
+	boundary := func(percent int, separator string) int {
+		start := max(0, limit*percent/100)
+		index := strings.LastIndex(text[start:limit], separator)
+		if index == -1 {
+			return -1
+		}
+		return start + index + len(separator)
 	}
-	window := text[searchStart:limit]
-	if idx := strings.LastIndex(window, "\n\n"); idx != -1 {
-		return searchStart + idx + 2 // Include the newlines in the first chunk
+	if end := boundary(70, "\n\n"); end != -1 {
+		return end
 	}
-
-	// 2. Look for line break (\n) in the last 40%
-	searchStart = limit * 60 / 100
-	if searchStart < 0 {
-		searchStart = 0
-	}
-	window = text[searchStart:limit]
-	if idx := strings.LastIndex(window, "\n"); idx != -1 {
-		return searchStart + idx + 1
+	if end := boundary(60, "\n"); end != -1 {
+		return end
 	}
 
 	// 3. Look for sentence end (. ! ?) in the last 50%
-	searchStart = limit * 50 / 100
-	if searchStart < 0 {
-		searchStart = 0
-	}
+	searchStart := max(0, limit*50/100)
 	for i := limit - 1; i >= searchStart; i-- {
 		r := rune(text[i])
 		if r == '.' || r == '!' || r == '?' {
@@ -367,13 +281,8 @@ func findSplitPoint(text string, limit int) int {
 	}
 
 	// 4. Look for word boundary (space) in the last 20%
-	searchStart = limit * 80 / 100
-	if searchStart < 0 {
-		searchStart = 0
-	}
-	window = text[searchStart:limit]
-	if idx := strings.LastIndex(window, " "); idx != -1 {
-		return searchStart + idx + 1
+	if end := boundary(80, " "); end != -1 {
+		return end
 	}
 
 	// 5. Hard cut at limit (no good break point found)

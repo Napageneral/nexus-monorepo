@@ -371,14 +371,18 @@ export const AdapterConnectionIdentitySchema = z.object({
 
 export type AdapterConnectionIdentity = z.infer<typeof AdapterConnectionIdentitySchema>;
 
-export const AdapterServeEndpointSchema = z.object({
-  endpoint_id: z.string(),
-  display_name: z.string().optional(),
-  platform: z.string().optional(),
-  caps: z.array(z.string()),
-  commands: z.array(z.string()),
-  permissions: z.record(z.string(), z.boolean()).optional(),
-});
+function endpointFields() {
+  return {
+    endpoint_id: z.string(),
+    display_name: z.string().optional(),
+    platform: z.string().optional(),
+    caps: z.array(z.string()),
+    commands: z.array(z.string()),
+    permissions: z.record(z.string(), z.boolean()).optional(),
+  };
+}
+
+export const AdapterServeEndpointSchema = z.object(endpointFields());
 
 export type AdapterServeEndpoint = z.infer<typeof AdapterServeEndpointSchema>;
 
@@ -421,12 +425,7 @@ export type AdapterServeInputFrame = z.infer<typeof AdapterServeInputFrameSchema
 
 export const AdapterServeEndpointUpsertFrameSchema = z.object({
   type: z.literal("endpoint.upsert"),
-  endpoint_id: z.string(),
-  display_name: z.string().optional(),
-  platform: z.string().optional(),
-  caps: z.array(z.string()),
-  commands: z.array(z.string()),
-  permissions: z.record(z.string(), z.boolean()).optional(),
+  ...endpointFields(),
 });
 
 export type AdapterServeEndpointUpsertFrame = z.infer<

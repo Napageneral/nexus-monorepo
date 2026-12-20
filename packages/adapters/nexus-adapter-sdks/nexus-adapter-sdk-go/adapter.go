@@ -135,14 +135,8 @@ func Run(adapter Adapter) {
 		err = runHealth(adapter, filteredArgs)
 	case "adapter.connections.list":
 		err = runConnections(adapter, filteredArgs)
-	case "adapter.setup.start":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupStart)
-	case "adapter.setup.submit":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupSubmit)
-	case "adapter.setup.status":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupStatus)
-	case "adapter.setup.cancel":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupCancel)
+	case "adapter.setup.start", "adapter.setup.submit", "adapter.setup.status", "adapter.setup.cancel":
+		err = runSetup(adapter, filteredArgs, AdapterOperation(command))
 	case "help", "--help", "-h":
 		printUsage()
 		os.Exit(0)
@@ -336,15 +330,11 @@ func runSetup(adapter Adapter, args []string, operation AdapterOperation) error 
 		return err
 	}
 
-	req := AdapterSetupRequest{}
-	if trimmed := strings.TrimSpace(*connection); trimmed != "" {
-		req.ConnectionID = trimmed
+	req := AdapterSetupRequest{
+		ConnectionID: strings.TrimSpace(*connection),
+		SessionID:    strings.TrimSpace(*sessionID),
 	}
-	if trimmed := strings.TrimSpace(*sessionID); trimmed != "" {
-		req.SessionID = trimmed
-	}
-
-	if operation != OpAdapterSetupStart && strings.TrimSpace(req.SessionID) == "" {
+	if operation != OpAdapterSetupStart && req.SessionID == "" {
 		return fmt.Errorf("--session-id is required for %s", operation)
 	}
 
@@ -352,9 +342,7 @@ func runSetup(adapter Adapter, args []string, operation AdapterOperation) error 
 	if err != nil {
 		return err
 	}
-	if payload != nil {
-		req.Payload = payload
-	}
+	req.Payload = payload
 
 	result, err := handler(signalContext(), req)
 	if err != nil {
@@ -393,9 +381,6 @@ func runMethod(adapter Adapter, methodName string, args []string) error {
 	if adapter.Operations.AdapterInfo == nil {
 		return fmt.Errorf("adapter.info handler not implemented")
 	}
-	if adapter.Operations.Methods == nil {
-		return fmt.Errorf("unknown command: %s", methodName)
-	}
 	handler, ok := adapter.Operations.Methods[methodName]
 	if !ok || handler == nil {
 		return fmt.Errorf("unknown command: %s", methodName)
@@ -418,11 +403,8 @@ func runMethod(adapter Adapter, methodName string, args []string) error {
 		return err
 	}
 
-	req := AdapterMethodRequest{}
-	if trimmed := strings.TrimSpace(*connection); trimmed != "" {
-		req.ConnectionID = trimmed
-	}
-	if method.ConnectionRequired && strings.TrimSpace(req.ConnectionID) == "" {
+	req := AdapterMethodRequest{ConnectionID: strings.TrimSpace(*connection)}
+	if method.ConnectionRequired && req.ConnectionID == "" {
 		return fmt.Errorf("--connection is required for %s", methodName)
 	}
 

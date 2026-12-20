@@ -53,30 +53,15 @@ export function chunkText(text: string, limit: number): string[] {
     while (n < trimmed.length && trimmed[n] === ch) {
       n++;
     }
-    if (n < 3) {
-      return null;
-    }
     return { ch, n };
-  };
-
-  const isFenceClose = (lineNoNL: string, ch: string, n: number) => {
-    const trimmed = lineNoNL.replace(/^[ \t]+/u, "");
-    if (!trimmed.startsWith(ch.repeat(Math.min(3, n)))) {
-      return false;
-    }
-    let i = 0;
-    while (i < trimmed.length && trimmed[i] === ch) {
-      i++;
-    }
-    return i >= n;
   };
 
   for (let i = 0; i < lines.length; i++) {
     const lineNoNL = lines[i] ?? "";
     const fullLine = i < lines.length - 1 ? `${lineNoNL}\n` : lineNoNL;
 
+    const fence = isFenceLine(lineNoNL);
     if (!inFence) {
-      const fence = isFenceLine(lineNoNL);
       if (fence) {
         flushOutside();
         inFence = true;
@@ -90,7 +75,7 @@ export function chunkText(text: string, limit: number): string[] {
       continue;
     }
 
-    if (isFenceClose(lineNoNL, fenceChar, fenceLen)) {
+    if (fence && fence.ch === fenceChar && fence.n >= fenceLen) {
       const closeLine = fullLine;
       segments.push({ kind: "fence", open: openLine, body, close: closeLine });
       inFence = false;
@@ -126,21 +111,6 @@ export function chunkText(text: string, limit: number): string[] {
   const appendText = (segment: string) => {
     let remaining = segment;
     while (remaining.length > 0) {
-      if (!current) {
-        if (remaining.length <= limit) {
-          current = remaining;
-          return;
-        }
-        const splitAt = findSplitPoint(remaining, limit);
-        const piece = remaining.slice(0, splitAt).replace(/[ ]+$/u, "");
-        if (piece) {
-          current = piece;
-          pushCurrent();
-        }
-        remaining = remaining.slice(splitAt).replace(/^[ ]+/u, "");
-        continue;
-      }
-
       const available = limit - current.length;
       if (available <= 0) {
         pushCurrent();
@@ -162,15 +132,10 @@ export function chunkText(text: string, limit: number): string[] {
   };
 
   const splitFence = (open: string, bodyText: string, close: string): string[] => {
-    const full = `${open}${bodyText}${close}`;
-    if (full.length <= limit) {
-      return [full];
-    }
-
     const overhead = open.length + close.length;
     const maxBody = limit - overhead;
     if (maxBody <= 0) {
-      return [full];
+      return [`${open}${bodyText}${close}`];
     }
 
     const parts: string[] = [];
@@ -232,10 +197,6 @@ export function chunkText(text: string, limit: number): string[] {
     }
 
     const fenceText = `${seg.open}${seg.body}${seg.close}`;
-    if (!current) {
-      current = fenceText;
-      continue;
-    }
     if (current.length + fenceText.length <= limit) {
       current += fenceText;
       continue;
@@ -256,33 +217,22 @@ function findSplitPoint(text: string, limit: number): number {
     return text.length;
   }
 
-  // 1) Paragraph break in last 30%.
-  let searchStart = Math.floor((limit * 70) / 100);
-  if (searchStart < 0) {
-    searchStart = 0;
+  const boundary = (percent: number, separator: string) => {
+    const start = Math.max(0, Math.floor((limit * percent) / 100));
+    const index = text.slice(start, limit).lastIndexOf(separator);
+    return index === -1 ? -1 : start + index + separator.length;
+  };
+  const paragraph = boundary(70, "\n\n");
+  if (paragraph !== -1) {
+    return paragraph;
   }
-  let window = text.slice(searchStart, limit);
-  let idx = window.lastIndexOf("\n\n");
-  if (idx !== -1) {
-    return searchStart + idx + 2;
-  }
-
-  // 2) Line break in last 40%.
-  searchStart = Math.floor((limit * 60) / 100);
-  if (searchStart < 0) {
-    searchStart = 0;
-  }
-  window = text.slice(searchStart, limit);
-  idx = window.lastIndexOf("\n");
-  if (idx !== -1) {
-    return searchStart + idx + 1;
+  const line = boundary(60, "\n");
+  if (line !== -1) {
+    return line;
   }
 
   // 3) Sentence end in last 50%.
-  searchStart = Math.floor((limit * 50) / 100);
-  if (searchStart < 0) {
-    searchStart = 0;
-  }
+  const searchStart = Math.max(0, Math.floor((limit * 50) / 100));
   for (let i = limit - 1; i >= searchStart; i--) {
     const ch = text[i];
     if (ch === "." || ch === "!" || ch === "?") {
@@ -294,14 +244,9 @@ function findSplitPoint(text: string, limit: number): number {
   }
 
   // 4) Word boundary in last 20%.
-  searchStart = Math.floor((limit * 80) / 100);
-  if (searchStart < 0) {
-    searchStart = 0;
-  }
-  window = text.slice(searchStart, limit);
-  idx = window.lastIndexOf(" ");
-  if (idx !== -1) {
-    return searchStart + idx + 1;
+  const word = boundary(80, " ");
+  if (word !== -1) {
+    return word;
   }
 
   // 5) Hard cut.

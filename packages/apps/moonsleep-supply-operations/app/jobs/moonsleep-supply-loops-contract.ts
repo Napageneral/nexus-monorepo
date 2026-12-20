@@ -97,34 +97,18 @@ export const MOONSLEEP_SUPPLY_SENDERS: readonly MoonSleepSupplySender[] = [
     counterpartyClass: "supplier",
     label: "Rebecca (Surewal) by email",
   },
-  {
-    sender: "ernestoc@greatampack.com",
+  ...[
+    ["ernestoc@greatampack.com", "Ernesto (GAP) — polybags"],
+    ["ar@greatampack.com", "GAP accounts receivable (invoices)"],
+    ["orders@greatampack.com", "GAP order confirmations"],
+    ["bsmith@greatampack.com", "GAP (B. Smith)"],
+  ].map(([sender, label]): MoonSleepSupplySender => ({
+    sender,
     platform: "gmail",
     supplier: "gap",
     counterpartyClass: "packaging",
-    label: "Ernesto (GAP) — polybags",
-  },
-  {
-    sender: "ar@greatampack.com",
-    platform: "gmail",
-    supplier: "gap",
-    counterpartyClass: "packaging",
-    label: "GAP accounts receivable (invoices)",
-  },
-  {
-    sender: "orders@greatampack.com",
-    platform: "gmail",
-    supplier: "gap",
-    counterpartyClass: "packaging",
-    label: "GAP order confirmations",
-  },
-  {
-    sender: "bsmith@greatampack.com",
-    platform: "gmail",
-    supplier: "gap",
-    counterpartyClass: "packaging",
-    label: "GAP (B. Smith)",
-  },
+    label,
+  })),
   {
     sender: "vistaprint@mail.vistaprint.com",
     platform: "gmail",
@@ -154,30 +138,17 @@ export type MoonSleepSupplyPlaceSender = {
 
 /** Measured 2026-09-22 over 14 days: jjp@ 60, sean@ 29, alejandra@ 26, gtp@ 14, zap@ 8, xochitl@ 5. */
 export const MOONSLEEP_SUPPLY_PLACE_SENDERS: readonly MoonSleepSupplyPlaceSender[] = [
-  {
-    sender: "alejandra@lapillow.com",
+  ...[
+    ["alejandra@lapillow.com", "Alejandra (LA Pillow): receiving counts"],
+    ["sean@lapillow.com", "Sean (LA Pillow): pickups, supplies"],
+    ["xochitl@lapillow.com", "Xochitl (LA Pillow)"],
+    ["orders@lapillow.com", "LA Pillow orders inbox"],
+  ].map(([sender, label]): MoonSleepSupplyPlaceSender => ({
+    sender,
     platform: "gmail",
     place: "lapillow",
-    label: "Alejandra (LA Pillow): receiving counts",
-  },
-  {
-    sender: "sean@lapillow.com",
-    platform: "gmail",
-    place: "lapillow",
-    label: "Sean (LA Pillow): pickups, supplies",
-  },
-  {
-    sender: "xochitl@lapillow.com",
-    platform: "gmail",
-    place: "lapillow",
-    label: "Xochitl (LA Pillow)",
-  },
-  {
-    sender: "orders@lapillow.com",
-    platform: "gmail",
-    place: "lapillow",
-    label: "LA Pillow orders inbox",
-  },
+    label,
+  })),
   { sender: "jjp@bordentextile.com", platform: "gmail", place: "borden", label: "Jim (Borden)" },
   { sender: "gtp@bordentextile.com", platform: "gmail", place: "borden", label: "Guy (Borden)" },
   { sender: "zap@bordentextile.com", platform: "gmail", place: "borden", label: "Zac (Borden)" },

@@ -7,7 +7,7 @@ function metadataValue(record: MoonSleepCommunicationRuntimeRecord, field: strin
   return metadata[field] ?? asObject(metadata.headers)[field] ?? payload[field];
 }
 
-const AUTOMATIC_REPLY_SUBJECT_PREFIXES = [
+export const AUTOMATIC_REPLY_SUBJECT_PREFIXES = Object.freeze([
   "automatic reply",
   "auto-reply",
   "auto reply",
@@ -17,7 +17,7 @@ const AUTOMATIC_REPLY_SUBJECT_PREFIXES = [
   "auto response",
   "out of office",
   "out-of-office",
-];
+]);
 const AUTOMATIC_REPLY_HEADER_NAMES = ["x-autoreply", "x-autorespond", "x-auto-response-suppress"];
 const AUTOMATIC_PRECEDENCE_VALUES = new Set(["auto_reply", "auto-reply", "bulk", "junk"]);
 
