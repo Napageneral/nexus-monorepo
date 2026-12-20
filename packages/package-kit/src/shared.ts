@@ -5,10 +5,14 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
-  parseAdapterManifest,
+  type AdapterPackageManifest,
   validateAdapterManifest,
 } from "../../../nex/src/runtime/domains/apps/adapter-manifest.ts";
-import { parseManifest, validateManifest } from "../../../nex/src/runtime/domains/apps/manifest.ts";
+import {
+  type NexAppManifest,
+  parseManifest,
+  validateManifest,
+} from "../../../nex/src/runtime/domains/apps/manifest.ts";
 
 export type PackageKind = "app" | "adapter";
 export type PackageLanguage = "ts" | "go";
@@ -122,76 +126,40 @@ export function validatePackageRoot(targetPath: string): {
     "api/openapi.yaml",
     "api/openapi.lock.json",
     "scripts/package-release.sh",
+    "SKILL.md",
   ]) {
     if (!fs.existsSync(path.join(detected.rootDir, relative))) {
       docsErrors.push(`required package artifact missing: ${relative}`);
     }
   }
 
-  if (detected.kind === "app") {
-    const manifest = detected.manifest as Record<string, unknown>;
-    if (!fs.existsSync(path.join(detected.rootDir, "SKILL.md"))) {
-      docsErrors.push("required package artifact missing: SKILL.md");
-    }
-    const skillPath = typeof manifest.skill === "string" ? manifest.skill.trim() : "";
-    if (!skillPath) {
-      docsErrors.push("app manifest missing required skill field");
-    } else {
-      const resolvedSkillPath = path.resolve(detected.rootDir, skillPath);
-      if (!fs.existsSync(resolvedSkillPath)) {
-        docsErrors.push(`skill does not exist: ${skillPath}`);
-      }
-    }
-    const result = validateManifest(detected.manifest as any, detected.rootDir);
-    return {
-      errors: [...result.errors, ...docsErrors],
-      warnings: result.warnings,
-      detected,
-    };
-  }
-
-  const manifest = detected.manifest as {
-    skill?: string;
-    command?: string;
-    hooks?: {
-      onInstall?: string;
-      onUninstall?: string;
-      onUpgrade?: string;
-      onActivate?: string;
-      onDeactivate?: string;
-    };
-  };
-  if (!fs.existsSync(path.join(detected.rootDir, "SKILL.md"))) {
-    docsErrors.push("required package artifact missing: SKILL.md");
-  }
+  const { manifest, rootDir } = detected;
   const skillPath = typeof manifest.skill === "string" ? manifest.skill.trim() : "";
   if (!skillPath) {
-    docsErrors.push("adapter manifest missing required skill field");
-  } else {
-    const resolvedSkillPath = path.resolve(detected.rootDir, skillPath);
-    if (!fs.existsSync(resolvedSkillPath)) {
-      docsErrors.push(`skill does not exist: ${skillPath}`);
-    }
+    docsErrors.push(`${detected.kind} manifest missing required skill field`);
+  } else if (!fs.existsSync(path.resolve(rootDir, skillPath))) {
+    docsErrors.push(`skill does not exist: ${skillPath}`);
   }
+
   const pathErrors: string[] = [];
-  const checkPathExists = (relativePath: string | undefined, label: string) => {
-    if (!relativePath) {
-      return;
+  let result;
+  if (detected.kind === "app") {
+    result = validateManifest(manifest as unknown as NexAppManifest, rootDir);
+  } else {
+    const adapter = manifest as AdapterPackageManifest;
+    const checkPath = (relative: string | undefined, label: string) => {
+      if (relative && !fs.existsSync(path.resolve(rootDir, relative))) {
+        pathErrors.push(`${label} does not exist: ${relative}`);
+      }
+    };
+    checkPath(adapter.command, "command");
+    const hooks = ["onInstall", "onUninstall", "onUpgrade", "onActivate", "onDeactivate"] as const;
+    for (const hook of hooks) {
+      checkPath(adapter.hooks?.[hook], `hooks.${hook}`);
     }
-    const resolved = path.resolve(detected.rootDir, relativePath);
-    if (!fs.existsSync(resolved)) {
-      pathErrors.push(`${label} does not exist: ${relativePath}`);
-    }
-  };
+    result = validateAdapterManifest(adapter, rootDir);
+  }
 
-  checkPathExists(manifest.command, "command");
-  checkPathExists(manifest.hooks?.onInstall, "hooks.onInstall");
-  checkPathExists(manifest.hooks?.onUninstall, "hooks.onUninstall");
-  checkPathExists(manifest.hooks?.onUpgrade, "hooks.onUpgrade");
-  checkPathExists(manifest.hooks?.onActivate, "hooks.onActivate");
-  checkPathExists(manifest.hooks?.onDeactivate, "hooks.onDeactivate");
-
-  const result = validateAdapterManifest(detected.manifest as any, detected.rootDir);
   return {
     errors: [...result.errors, ...pathErrors, ...docsErrors],
     warnings: result.warnings,

@@ -1,18 +1,16 @@
 import type { EventLogEntry } from "./app-events.ts";
 import type { NexusApp } from "./app.ts";
-import type { AclPermissionRequest } from "./controllers/acl-requests.ts";
 import type { IngressCredential } from "./controllers/ingress-credentials.ts";
 import type { Tab } from "./navigation.ts";
 import type { RuntimeEventFrame, RuntimeHelloOk } from "./runtime.ts";
 import type { UiSettings } from "./storage.ts";
 import type {
-  AgentsListResult,
   PresenceEntry,
   HealthSnapshot,
   StatusSummary,
   SessionsListResult,
 } from "./types.ts";
-import { CHAT_SESSIONS_ACTIVE_MINUTES, flushChatQueueForEvent } from "./app-chat.ts";
+import { CHAT_SESSIONS_ACTIVE_MINUTES, flushChatQueueForEvent, type ChatHost } from "./app-chat.ts";
 import {
   applySettings,
   loadSchedules,
@@ -20,9 +18,9 @@ import {
   setLastActiveSessionKey,
 } from "./app-settings.ts";
 import { handleAgentEvent, resetToolStream, type AgentEventPayload } from "./app-tool-stream.ts";
-import { loadAclRequests } from "./controllers/acl-requests.ts";
-import { loadAgents } from "./controllers/agents.ts";
-import { loadAssistantIdentity } from "./controllers/assistant-identity.ts";
+import { loadAclRequests, type AclRequestsState } from "./controllers/acl-requests.ts";
+import { loadAgents, type AgentsState } from "./controllers/agents.ts";
+import { loadAssistantIdentity, type AssistantIdentityState } from "./controllers/assistant-identity.ts";
 import { loadChatHistory } from "./controllers/chat.ts";
 import { handleChatEvent, type ChatEventPayload } from "./controllers/chat.ts";
 import { loadNodes } from "./controllers/nodes.ts";
@@ -30,12 +28,13 @@ import { loadSessions } from "./controllers/sessions.ts";
 import { sessionBelongsToConversation } from "./conversation-session.ts";
 import { RuntimeBrowserClient } from "./runtime.ts";
 
-type RuntimeHost = {
+interface RuntimeHost extends
+  AclRequestsState,
+  AssistantIdentityState,
+  Pick<AgentsState, "agentsLoading" | "agentsList" | "agentsError">,
+  Pick<ChatHost, "hello" | "conversationId" | "chatRunId" | "refreshSessionsAfterChat"> {
   settings: UiSettings;
   password: string;
-  client: RuntimeBrowserClient | null;
-  connected: boolean;
-  hello: RuntimeHelloOk | null;
   lastError: string | null;
   onboarding?: boolean;
   eventLogBuffer: EventLogEntry[];
@@ -45,28 +44,14 @@ type RuntimeHost = {
   presenceEntries: PresenceEntry[];
   presenceError: string | null;
   presenceStatus: StatusSummary | null;
-  agentsLoading: boolean;
-  agentsList: AgentsListResult | null;
-  agentsError: string | null;
   debugHealth: HealthSnapshot | null;
-  assistantName: string;
-  assistantAvatar: string | null;
-  assistantAgentId: string | null;
-  conversationId: string;
   sessionsResult: SessionsListResult | null;
-  sessionKey: string;
-  chatRunId: string | null;
-  refreshSessionsAfterChat: Set<string>;
-  aclRequestsLoading: boolean;
-  aclRequestsError: string | null;
-  aclRequests: AclPermissionRequest[];
-  aclRequestsResolvingId: string | null;
   ingressCredentialsLoading: boolean;
   ingressCredentialsError: string | null;
   ingressCredentials: IngressCredential[];
   ingressCredentialCreating: boolean;
   ingressCredentialBusyId: string | null;
-};
+}
 
 type SessionDefaultsSnapshot = {
   defaultAgentId?: string;

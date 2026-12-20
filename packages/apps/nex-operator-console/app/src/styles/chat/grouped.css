@@ -101,16 +101,8 @@
   color: var(--accent);
 }
 
-.chat-avatar.assistant {
-  background: var(--secondary);
-  color: var(--muted);
-}
-
-.chat-avatar.other {
-  background: var(--secondary);
-  color: var(--muted);
-}
-
+.chat-avatar.assistant,
+.chat-avatar.other,
 .chat-avatar.tool {
   background: var(--secondary);
   color: var(--muted);
@@ -266,21 +258,6 @@ img.chat-avatar {
 
 .chat-group.user .chat-bubble:hover {
   background: rgba(255, 77, 77, 0.15);
-}
-
-/* Streaming animation */
-.chat-bubble.streaming {
-  animation: pulsing-border 1.5s ease-out infinite;
-}
-
-@keyframes pulsing-border {
-  0%,
-  100% {
-    border-color: var(--border);
-  }
-  50% {
-    border-color: var(--accent);
-  }
 }
 
 /* Fade-in animation for new messages */
