@@ -236,6 +236,45 @@ export type ConversationsListResult = {
   conversations: RuntimeConversationRow[];
 };
 
+type UsageMessageCounts = {
+  total: number;
+  user: number;
+  assistant: number;
+  toolCalls: number;
+  toolResults: number;
+  errors: number;
+};
+
+type UsageLatency = {
+  count: number;
+  avgMs: number;
+  p95Ms: number;
+  minMs: number;
+  maxMs: number;
+};
+
+type DailyUsageLatency = UsageLatency & { date: string };
+
+type ModelUsage = {
+  provider?: string;
+  model?: string;
+  count: number;
+};
+
+type ModelUsageTotals = ModelUsage & { totals: SessionsUsageTotals };
+
+type DailyModelUsage = ModelUsage & {
+  date: string;
+  tokens: number;
+  cost: number;
+};
+
+type UsageTools = {
+  totalCalls: number;
+  uniqueTools: number;
+  tools: Array<{ name: string; count: number }>;
+};
+
 export type SessionsUsageEntry = {
   key: string;
   label?: string;
@@ -275,57 +314,13 @@ export type SessionsUsageEntry = {
     durationMs?: number;
     activityDates?: string[]; // YYYY-MM-DD dates when session had activity
     dailyBreakdown?: Array<{ date: string; tokens: number; cost: number }>;
-    dailyMessageCounts?: Array<{
-      date: string;
-      total: number;
-      user: number;
-      assistant: number;
-      toolCalls: number;
-      toolResults: number;
-      errors: number;
-    }>;
-    dailyLatency?: Array<{
-      date: string;
-      count: number;
-      avgMs: number;
-      p95Ms: number;
-      minMs: number;
-      maxMs: number;
-    }>;
-    dailyModelUsage?: Array<{
-      date: string;
-      provider?: string;
-      model?: string;
-      tokens: number;
-      cost: number;
-      count: number;
-    }>;
-    messageCounts?: {
-      total: number;
-      user: number;
-      assistant: number;
-      toolCalls: number;
-      toolResults: number;
-      errors: number;
-    };
-    toolUsage?: {
-      totalCalls: number;
-      uniqueTools: number;
-      tools: Array<{ name: string; count: number }>;
-    };
-    modelUsage?: Array<{
-      provider?: string;
-      model?: string;
-      count: number;
-      totals: SessionsUsageTotals;
-    }>;
-    latency?: {
-      count: number;
-      avgMs: number;
-      p95Ms: number;
-      minMs: number;
-      maxMs: number;
-    };
+    dailyMessageCounts?: Array<UsageMessageCounts & { date: string }>;
+    dailyLatency?: DailyUsageLatency[];
+    dailyModelUsage?: DailyModelUsage[];
+    messageCounts?: UsageMessageCounts;
+    toolUsage?: UsageTools;
+    modelUsage?: ModelUsageTotals[];
+    latency?: UsageLatency;
   } | null;
   contextWeight?: {
     systemPrompt: { chars: number; projectContextChars: number; nonProjectContextChars: number };
@@ -366,56 +361,15 @@ export type SessionsUsageResult = {
   sessions: SessionsUsageEntry[];
   totals: SessionsUsageTotals;
   aggregates: {
-    messages: {
-      total: number;
-      user: number;
-      assistant: number;
-      toolCalls: number;
-      toolResults: number;
-      errors: number;
-    };
-    tools: {
-      totalCalls: number;
-      uniqueTools: number;
-      tools: Array<{ name: string; count: number }>;
-    };
-    byModel: Array<{
-      provider?: string;
-      model?: string;
-      count: number;
-      totals: SessionsUsageTotals;
-    }>;
-    byProvider: Array<{
-      provider?: string;
-      model?: string;
-      count: number;
-      totals: SessionsUsageTotals;
-    }>;
+    messages: UsageMessageCounts;
+    tools: UsageTools;
+    byModel: ModelUsageTotals[];
+    byProvider: ModelUsageTotals[];
     byAgent: Array<{ agentId: string; totals: SessionsUsageTotals }>;
     byChannel: Array<{ channel: string; totals: SessionsUsageTotals }>;
-    latency?: {
-      count: number;
-      avgMs: number;
-      p95Ms: number;
-      minMs: number;
-      maxMs: number;
-    };
-    dailyLatency?: Array<{
-      date: string;
-      count: number;
-      avgMs: number;
-      p95Ms: number;
-      minMs: number;
-      maxMs: number;
-    }>;
-    modelDaily?: Array<{
-      date: string;
-      provider?: string;
-      model?: string;
-      tokens: number;
-      cost: number;
-      count: number;
-    }>;
+    latency?: UsageLatency;
+    dailyLatency?: DailyUsageLatency[];
+    modelDaily?: DailyModelUsage[];
     daily: Array<{
       date: string;
       tokens: number;
