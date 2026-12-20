@@ -16,9 +16,22 @@
 /* ─── Top Navigation ──────────────────────────────────────────────── */
 /* Reference: ~40px height, very compact, no visible border in dark */
 
-.console-topnav {
+.console-topnav,
+.console-topnav-left,
+.console-topnav-center,
+.console-topnav-right,
+.console-logo,
+.console-workspace,
+.console-nav-tab,
+.console-env-toggle,
+.console-icon-btn,
+.console-avatar,
+.console-dropdown-item {
   display: flex;
   align-items: center;
+}
+
+.console-topnav {
   justify-content: flex-start;
   height: 44px;
   padding: 0 var(--console-space-5);
@@ -34,21 +47,15 @@
    Layout: [logo] [Personal] [Apps] [Agents] [Monitor] ---- [Production] [icons] [avatar] */
 
 .console-topnav-left {
-  display: flex;
-  align-items: center;
   gap: var(--console-space-3);
 }
 
 .console-topnav-center {
-  display: flex;
-  align-items: center;
   gap: 2px;
   margin-left: var(--console-space-3);
 }
 
 .console-topnav-right {
-  display: flex;
-  align-items: center;
   gap: 2px;
   margin-left: auto;
 }
@@ -57,8 +64,6 @@
 /* Reference: "one" wordmark ~18px, bold */
 
 .console-logo {
-  display: flex;
-  align-items: center;
   gap: var(--console-space-2);
   text-decoration: none;
   color: var(--console-text-strong);
@@ -85,8 +90,6 @@
 /* Reference: "Personal" + sparkle icon, compact */
 
 .console-workspace {
-  display: flex;
-  align-items: center;
   gap: 4px;
   padding: 2px 6px;
   border-radius: var(--console-radius-sm);
@@ -104,14 +107,23 @@
   color: var(--console-text-strong);
 }
 
-.console-workspace svg {
-  width: 13px;
-  height: 13px;
+.console-workspace svg,
+.console-nav-tab svg,
+.console-icon-btn svg {
   stroke: currentColor;
   fill: none;
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.console-workspace svg,
+.console-nav-tab svg {
+  width: 13px;
+  height: 13px;
+}
+
+.console-workspace svg {
   opacity: 0.5;
 }
 
@@ -119,8 +131,6 @@
 /* Reference: very compact pills, ~28px height, tiny icons, ~12px text */
 
 .console-nav-tab {
-  display: flex;
-  align-items: center;
   gap: 5px;
   padding: 5px 12px;
   border-radius: var(--console-radius-full);
@@ -148,16 +158,6 @@
   color: var(--console-nav-text-active);
 }
 
-.console-nav-tab svg {
-  width: 13px;
-  height: 13px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 /* ─── Nav separator ───────────────────────────────────────────────── */
 
 .console-nav-sep {
@@ -173,8 +173,6 @@
 
 /* Reference: "Production" with a toggle switch next to it */
 .console-env-toggle {
-  display: flex;
-  align-items: center;
   gap: 6px;
   font-size: var(--console-text-xs);
   font-weight: var(--console-weight-medium);
@@ -206,8 +204,6 @@
 /* Reference: icons are ~16px, tightly spaced, muted color */
 
 .console-icon-btn {
-  display: flex;
-  align-items: center;
   justify-content: center;
   width: 30px;
   height: 30px;
@@ -228,11 +224,6 @@
 .console-icon-btn svg {
   width: 16px;
   height: 16px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* ─── User Avatar ─────────────────────────────────────────────────── */
@@ -247,8 +238,6 @@
   border: 2px solid var(--console-border-strong);
   transition: border-color var(--console-transition-fast);
   background: var(--console-bg-card);
-  display: flex;
-  align-items: center;
   justify-content: center;
   color: var(--console-text-muted);
   font-size: 10px;
@@ -336,8 +325,6 @@
 }
 
 .console-dropdown-item {
-  display: flex;
-  align-items: center;
   gap: var(--console-space-2);
   padding: 6px 10px;
   border-radius: var(--console-radius-sm);

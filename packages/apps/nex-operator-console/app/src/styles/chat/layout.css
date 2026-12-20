@@ -29,11 +29,15 @@
   background: transparent;
 }
 
-.chat-header__left {
+.chat-header__left,
+.chat-controls {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.chat-header__left {
   min-width: 0;
 }
 
@@ -60,23 +64,27 @@
 }
 
 /* Focus mode exit button */
-.chat-focus-exit {
+.chat-focus-exit,
+.chat-attachment__remove {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 100;
-  width: 32px;
-  height: 32px;
   border-radius: 50%;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--muted);
-  font-size: 20px;
   line-height: 1;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.chat-focus-exit {
+  top: 12px;
+  right: 12px;
+  z-index: 100;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 20px;
   transition:
     background 150ms ease-out,
     color 150ms ease-out,
@@ -90,14 +98,19 @@
   border-color: var(--accent);
 }
 
+.chat-focus-exit svg,
+.chat-new-messages svg,
+.btn--icon svg {
+  stroke: currentColor;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .chat-focus-exit svg {
   width: 16px;
   height: 16px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 2px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* New messages indicator - floating pill above compose */
@@ -130,11 +143,7 @@
 .chat-new-messages svg {
   width: 16px;
   height: 16px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
   flex-shrink: 0;
 }
 
@@ -183,21 +192,14 @@
 }
 
 .chat-attachment__remove {
-  position: absolute;
   top: 4px;
   right: 4px;
   width: 20px;
   height: 20px;
-  border-radius: 50%;
   border: none;
   background: rgba(0, 0, 0, 0.7);
   color: #fff;
   font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   opacity: 0;
   transition: opacity 150ms ease-out;
 }
@@ -324,23 +326,12 @@
 
 /* Chat controls - moved to content-header area, left aligned */
 .chat-controls {
-  display: flex;
-  align-items: center;
   justify-content: flex-start;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 
 .chat-controls__session {
   min-width: 140px;
   max-width: 420px;
-}
-
-.chat-controls__thinking {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
 }
 
 /* Icon button style */
@@ -390,11 +381,7 @@
   display: block;
   width: 18px;
   height: 18px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .chat-controls__session select {
@@ -432,7 +419,6 @@
   }
 
   .chat-controls {
-    flex-wrap: wrap;
     gap: 8px;
   }
 
