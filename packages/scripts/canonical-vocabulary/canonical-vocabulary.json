@@ -1,0 +1,77 @@
+{
+  "status": "Draft design guidance from ADR 0017 (#8922) and the read rehearsal (#8921). The policy store governs. Preserve existing contracts and historical payloads.",
+  "renames": {
+    "Channel": {
+      "use": "Conversation",
+      "allow_identifiers": ["commerce_channel_*", "cross_channel_dispatch_*", "communication_loop_channels"],
+      "scope": "A communications container or thread. Preserve provider IDs, platform, participants and access intervals.",
+      "allow_before": ["inventory", "commerce", "marketplace", "sales", "selling", "distribution", "acquisition", "marketing", "attribution", "advertising", "ad", "traffic", "dispatch", "cross", "retail", "shopify", "amazon", "tiktok shop", "release", "update", "provider", "service"],
+      "allow_after": ["sales", "orders", "quota", "dispatch", "attribution", "exposure"]
+    },
+    "Loop": {
+      "use": "Task",
+      "allow_identifiers": ["communication_loop_*"],
+      "scope": "Open work with a waiting party. Preserve the request, respondent, predecessor and closure evidence. Customer Service retains Loop for an open customer matter.",
+      "policy": ["docs/language.md", "docs/systems/customer-service/language.md"],
+      "states": ["open", "closed", "superseded", "withdrawn"],
+      "warning": "The Nex graph lacks withdrawn. Never map withdrawal to closed or combine state histories without parity.",
+      "allow_before": ["customer service", "customer", "customer ops", "customer support", "customer's", "customer’s", "event", "for", "while", "end", "feedback", "retry", "infinite", "nested", "main", "running", "control", "asyncio", "polling", "game", "render", "in the"],
+      "allow_paths": ["docs/systems/customer-service/*", "docs/customer-comms/*", "customer_service/*", "customer-service/*", "CustomerService*.tsx"]
+    },
+    "Facet definition": {
+      "use": "Property definition",
+      "scope": "A configurable schema with version, subjects, owner, validation, privacy and cardinality. Keep fixed columns, search filters and taxonomy separate.",
+      "allow_before": ["search", "catalog", "taxonomy", "filter"]
+    },
+    "Facet attachment": {
+      "use": "Property value",
+      "scope": "Pin the observed and resolved subject, exact definition version, scope, instance, revisions and withdrawals. File and photo attachments retain their own evidence and access controls."
+    },
+    "Assignment": {
+      "use": "Allocation",
+      "allow_identifiers": ["experiment_*"],
+      "scope": "Only a measured application of an event to a duty revision. Preserve amount, unit, evidence and original reversal link.",
+      "allow_before": ["role", "roles", "permission", "permissions", "rbac", "access", "group", "principal", "user", "team", "staff", "staffing", "employee", "task", "work", "owner", "contact", "place", "operator", "legal", "contract", "rights", "experiment", "variant", "cohort", "bucket", "test", "ab", "a b", "taxonomy", "variable", "value", "set", "sql", "destructuring"],
+      "allow_paths": ["experiments/*", "rbac/*"]
+    }
+  },
+  "clarifications": {
+    "Entity": "Keep Entity. Separate an agency, its representative and an appearance.",
+    "Contact": "Keep Contact and separate its holder. Date links, retain conflicts and never infer consent.",
+    "Place": "Keep Place. Preserve historical addresses when the operator changes.",
+    "Record": "Label Source record where useful. Keep the original version and exact file bindings.",
+    "Observation": "Keep Observation for attributed statements. Track source versions and independent corrections.",
+    "Commitment": "Keep separate from Task and Case. A reply can leave a promise outstanding.",
+    "Canonical Object": "Hide the storage mechanism. Expose a named read model over the authoritative revision.",
+    "Resource": "Use the actual noun, such as lot or recording. Preserve authorization resources.",
+    "Specification": "Keep as a version within its domain. Pin the version that applied.",
+    "Member": "Use Line, Part or Participant within a parent. Preserve line identity, referral Members and group membership.",
+    "Terms": "Keep versioned conditions with their owner. Freeze the accepted version.",
+    "Activity": "Use the named undertaking, such as shipment or visit. Keep audit activity separate.",
+    "Event": "Name the occurrence. Preserve source, occurrence and recording times, and corrections.",
+    "Case": "Keep for independently resolved matters with appeal and reopening history.",
+    "Grant": "Keep scoped permissions with the issuing owner. Check subject, action, purpose, target, dates and revocation.",
+    "Task": "Use as the open-work model. Keep assignee, withdrawal and evidence separate from promises.",
+    "Agreement": "Promote accepted terms to Agreement. Link parties and exact Terms, preserving amendment, expiry and voiding."
+  },
+  "methods": {
+    "channels": ["create", "get", "history", "list", "participants.get", "participants.history", "participants.list", "resolve", "search", "status", "update"],
+    "loops": ["create", "get", "history", "list", "resolve", "search", "supersede", "transition"]
+  },
+  "protected_identifiers": [
+    "inventory_channels", "marketplace_channels",
+    "customer_ops_attachments", "record_attachments", "file_attachments", "photo_attachments",
+    "ops_portal_role_assignment", "contactassignment", "placeassignment",
+    "channel_id", "provider_channel_id", "channel_key", "assignment_id", "loop_id",
+    "communication_loops", "supersedes_communication_loop_id",
+    "core_graph_facet_definition_versions", "core_graph_facet_attachments", "core_graph_facet_attachment_revisions"
+  ],
+  "compatibility_views": [
+    "channels_v", "communication_loops_v", "loops_v", "assignments_v",
+    "facet_definitions_v", "facet_attachments_v", "core_graph_facet_definition_versions_v",
+    "core_graph_facet_attachments_v", "core_graph_facet_attachment_revisions_v",
+    "creator_partner_v", "creator_meta_lookup_v", "creator_tiktok_lookup_v",
+    "creator_meta_lookup", "creator_tiktok_lookup",
+    "conversations_v", "tasks_v", "property_definitions_v", "property_values_v", "allocations_v"
+  ]
+}
