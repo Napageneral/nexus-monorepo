@@ -14,6 +14,7 @@ export type {
   DefinedAdapterContext,
 } from "./define.js";
 export { defineAdapter, method } from "./define.js";
+export { defineExternalCaptureAdapter } from "./external-capture.js";
 export type { CredentialLookupOptions } from "./credentials.js";
 export { readCredential, requireCredential } from "./credentials.js";
 export { requireContainerTarget, readReplyToTarget, readThreadTarget } from "./targets.js";

@@ -233,33 +233,25 @@ export function loopEvidenceProfiles(
   >,
 ): Array<Record<string, unknown>> {
   const manifest = loopEvidenceSourceManifestSha256(profile);
+  const evidence = profile.evidence;
+  function registration(elementType: string, profileId: string, schema: object, description: string) {
+    return {
+      profileId,
+      profileVersion: evidence.profileVersion,
+      elementType,
+      schema,
+      ownerPackage: profile.ownerPackage,
+      sourceManifestSha256: manifest,
+      compatibility: {
+        compatibility_mode: "initial",
+        previous_profile_version: null,
+      },
+      description,
+    };
+  }
   return [
-    {
-      profileId: profile.evidence.messageFactProfileId,
-      profileVersion: profile.evidence.profileVersion,
-      elementType: "fact",
-      schema: loopMessageFactSchema(profile),
-      ownerPackage: profile.ownerPackage,
-      sourceManifestSha256: manifest,
-      compatibility: {
-        compatibility_mode: "initial",
-        previous_profile_version: null,
-      },
-      description: profile.evidence.factDescription,
-    },
-    {
-      profileId: profile.evidence.eventObservationProfileId,
-      profileVersion: profile.evidence.profileVersion,
-      elementType: "observation",
-      schema: loopEventObservationSchema(profile),
-      ownerPackage: profile.ownerPackage,
-      sourceManifestSha256: manifest,
-      compatibility: {
-        compatibility_mode: "initial",
-        previous_profile_version: null,
-      },
-      description: profile.evidence.observationDescription,
-    },
+    registration("fact", evidence.messageFactProfileId, loopMessageFactSchema(profile), evidence.factDescription),
+    registration("observation", evidence.eventObservationProfileId, loopEventObservationSchema(profile), evidence.observationDescription),
   ];
 }
 

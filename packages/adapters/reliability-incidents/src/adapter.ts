@@ -155,36 +155,23 @@ function asRecord(value: unknown): UnknownRecord {
 }
 
 function setupFields() {
-  return [
-    {
-      name: "source_id",
-      label: "Source ID",
-      type: "text" as const,
-      required: true,
-      placeholder: "moonsleep-production",
-    },
-    {
-      name: "display_name",
-      label: "Display name",
-      type: "text" as const,
-      required: true,
-      placeholder: "MoonSleep Production",
-    },
-    {
-      name: "environment",
-      label: "Environment",
-      type: "text" as const,
-      required: false,
-      placeholder: "production",
-    },
+  const fields = [
+    { name: "source_id", label: "Source ID", placeholder: "moonsleep-production" },
+    { name: "display_name", label: "Display name", placeholder: "MoonSleep Production" },
+    { name: "environment", label: "Environment", placeholder: "production" },
     {
       name: "confirm_source_boundary",
       label: "Read-only source confirmation",
-      type: "text" as const,
-      required: true,
       placeholder: "REGISTER_RELIABILITY_SOURCE_READ_ONLY",
     },
   ];
+  return fields.map(({ name, label, placeholder }) => ({
+    name,
+    label,
+    type: "text" as const,
+    required: name !== "environment",
+    placeholder,
+  }));
 }
 
 function setupConfig(payload: unknown): ReliabilityRuntimeConfig {

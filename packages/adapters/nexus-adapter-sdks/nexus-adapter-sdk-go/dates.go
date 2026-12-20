@@ -32,37 +32,16 @@ func MetricTimestamp(isoDate string, tz *time.Location) int64 {
 	return parsed.Add(12 * time.Hour).UnixMilli()
 }
 
-// ExtractISODate attempts to extract a YYYY-MM-DD date from various timestamp
-// formats. Tries direct substring extraction first (for timestamps starting with
-// a date), then falls back to parsing common formats.
+// ExtractISODate returns a valid YYYY-MM-DD prefix, regardless of any trailing time or offset.
 //
 // Returns "" if no date could be extracted.
 func ExtractISODate(timestamp string) string {
 	trimmed := strings.TrimSpace(timestamp)
-	if trimmed == "" {
-		return ""
-	}
-
-	// Fast path: if it starts with YYYY-MM-DD, extract directly
 	if len(trimmed) >= 10 {
 		candidate := trimmed[:10]
 		if _, err := time.Parse(isoDateLayout, candidate); err == nil {
 			return candidate
 		}
 	}
-
-	// Try common timestamp formats
-	formats := []string{
-		time.RFC3339,
-		"2006-01-02T15:04:05-07:00",
-		"2006-01-02 15:04:05",
-		isoDateLayout,
-	}
-	for _, layout := range formats {
-		if parsed, err := time.Parse(layout, trimmed); err == nil {
-			return parsed.UTC().Format(isoDateLayout)
-		}
-	}
-
 	return ""
 }

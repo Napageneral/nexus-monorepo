@@ -21,8 +21,8 @@ export type AdapterCheckpoint = {
 
 export type AdapterCheckpointLine = AdapterCheckpoint & { nex: typeof ADAPTER_CHECKPOINT_LINE_KIND };
 
-export const AdapterCheckpointSchema: z.ZodType<AdapterCheckpoint> = z
-  .object({
+function checkpointFields() {
+  return {
     scope: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u),
     key: z
       .string()
@@ -33,22 +33,17 @@ export const AdapterCheckpointSchema: z.ZodType<AdapterCheckpoint> = z
       }),
     value: z.unknown().refine((value) => value !== undefined, { message: "checkpoint requires a value" }),
     expected_version: z.number().int().nonnegative().optional(),
-  })
+  };
+}
+
+export const AdapterCheckpointSchema: z.ZodType<AdapterCheckpoint> = z
+  .object(checkpointFields())
   .strict();
 
 export const AdapterCheckpointLineSchema: z.ZodType<AdapterCheckpointLine> = z
   .object({
     nex: z.literal(ADAPTER_CHECKPOINT_LINE_KIND),
-    scope: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u),
-    key: z
-      .string()
-      .min(1)
-      .max(256)
-      .refine((value) => ![...value].some((ch) => (ch.codePointAt(0) ?? 0) < 0x20 || ch === "\u007f"), {
-        message: "checkpoint key must be printable",
-      }),
-    value: z.unknown().refine((value) => value !== undefined, { message: "checkpoint requires a value" }),
-    expected_version: z.number().int().nonnegative().optional(),
+    ...checkpointFields(),
   })
   .strict();
 

@@ -1064,33 +1064,10 @@ export async function recordLoopEvent<C extends string, B extends string>(
         opened_at: input.occurredAt,
         relationships: [
           relationship("initiated_by", "initiator", "required_one", "nex.entity", initiator),
-          relationship(
-            "participant",
-            "participant",
-            "required_many",
-            "nex.entity",
-            input.counterpartyEntityId,
-          ),
-          relationship(
-            "participant",
-            "participant",
-            "required_many",
-            "nex.entity",
-            input.agentEntityId,
-          ),
-          relationship(
-            "expected_contributor",
-            "expected_contributor",
-            "required_many",
-            "nex.entity",
-            input.counterpartyEntityId,
-          ),
-          relationship(
-            "expected_contributor",
-            "expected_contributor",
-            "required_many",
-            "nex.entity",
-            input.agentEntityId,
+          ...["participant", "expected_contributor"].flatMap((role) =>
+            [input.counterpartyEntityId, input.agentEntityId].map((entityId) =>
+              relationship(role, role, "required_many", "nex.entity", entityId),
+            ),
           ),
           relationship(
             "evidence_record",

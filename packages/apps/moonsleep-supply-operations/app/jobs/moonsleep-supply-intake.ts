@@ -10,6 +10,7 @@ import {
   type MoonSleepCommunicationRuntimeRecord,
 } from "./communication-identity.js";
 import {
+  AUTOMATIC_REPLY_SUBJECT_PREFIXES,
   isMoonSleepInboundAutomaticReplyRecord,
   moonSleepAutoSubmittedValue,
 } from "./automatic-replies.js";
@@ -390,18 +391,6 @@ function readAlibabaMessage(record: SupplyRecord, config: Record<string, unknown
     entityType: "organization",
   };
 }
-
-const AUTOMATIC_REPLY_SUBJECT_PREFIXES = [
-  "automatic reply",
-  "auto-reply",
-  "auto reply",
-  "autoreply",
-  "automated response",
-  "auto-response",
-  "auto response",
-  "out of office",
-  "out-of-office",
-];
 
 /**
  * An automatic reply from a supplier-side sender. A REGISTERED sender's automated documents are
@@ -1020,6 +1009,17 @@ async function readThreadRecords(
   if (!thread.thread_id) {
     return [];
   }
+  const placeholder: MoonSleepSupplySituation["thread_records"][number] = {
+    record_id: triggeringRecordId,
+    timestamp: null,
+    sender: "",
+    speaker: "",
+    direction: "inbound",
+    subject: "",
+    excerpt: "",
+    attachments: [],
+    attachment_count: 0,
+  };
   try {
     const alibaba = thread.platform === "alibaba";
     const latest = await readThreadWindow(ctx, thread, null);
@@ -1048,36 +1048,14 @@ async function readThreadRecords(
       );
     }
     if (!kept.some((row) => row.record_id === triggeringRecordId)) {
-      kept.unshift({
-        record_id: triggeringRecordId,
-        timestamp: null,
-        sender: "",
-        speaker: "",
-        direction: "inbound",
-        subject: "",
-        excerpt: "",
-        attachments: [],
-        attachment_count: 0,
-      });
+      kept.unshift(placeholder);
     }
     return kept.toSorted((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
   } catch (error) {
     ctx.log.warn(
       `supply Situation thread read failed: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return [
-      {
-        record_id: triggeringRecordId,
-        timestamp: null,
-        sender: "",
-        speaker: "",
-        direction: "inbound",
-        subject: "",
-        excerpt: "",
-        attachments: [],
-        attachment_count: 0,
-      },
-    ];
+    return [placeholder];
   }
 }
 

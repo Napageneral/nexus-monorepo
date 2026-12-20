@@ -171,14 +171,8 @@ function pickContentSchema(content: unknown, root: OpenApiObject): Record<string
     return null;
   }
   const preferred = ["application/json", "application/*+json", "multipart/form-data", "text/plain"];
-  for (const key of preferred) {
-    const mediaType = asRecord(record[key]);
-    const schema = materializeSchema(mediaType?.schema, root);
-    if (schema) {
-      return schema;
-    }
-  }
-  for (const value of Object.values(record)) {
+  for (const key of [...preferred, ...Object.keys(record)]) {
+    const value = record[key];
     const mediaType = asRecord(value);
     const schema = materializeSchema(mediaType?.schema, root);
     if (schema) {
@@ -295,10 +289,7 @@ function normalizeOperationName(params: {
   method: OpenApiHttpMethod;
   operation: OpenApiObject;
 }): string {
-  const normalized = params.upstreamOperationId.trim();
-  if (!normalized) {
-    throw new Error(`OpenAPI operation missing operationId: ${params.method.toUpperCase()} ${params.path}`);
-  }
+  const normalized = params.upstreamOperationId;
   if (normalized.includes(".")) {
     return normalized;
   }
@@ -707,16 +698,11 @@ export function createOpenApiMethods<TClient>(
           const bodyHeaders: Record<string, string | undefined> = {
             Accept: "application/json",
           };
-          if (contentType === "application/json") {
-            const json = buildJsonBody(payload, consumedKeys, operation.requestBodyRequired);
-            if (json !== undefined) {
-              body = json;
-              bodyHeaders["Content-Type"] = "application/json";
-            }
-          } else if (contentType === "multipart/form-data") {
+          if (contentType === "multipart/form-data") {
             body = buildMultipartBody(payload, consumedKeys, operation.requestBodyRequired);
           } else if (contentType) {
-            body = buildBinaryBody(payload, consumedKeys, operation.requestBodyRequired);
+            const buildBody = contentType === "application/json" ? buildJsonBody : buildBinaryBody;
+            body = buildBody(payload, consumedKeys, operation.requestBodyRequired);
             if (body !== undefined) {
               bodyHeaders["Content-Type"] = contentType;
             }
