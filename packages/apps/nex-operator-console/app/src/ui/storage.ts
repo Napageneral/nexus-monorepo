@@ -17,13 +17,9 @@ export type UiSettings = {
 };
 
 export function loadSettings(): UiSettings {
-  const defaultUrl = (() => {
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    return `${proto}://${location.host}`;
-  })();
-
+  const proto = location.protocol === "https:" ? "wss" : "ws";
   const defaults: UiSettings = {
-    runtimeUrl: defaultUrl,
+    runtimeUrl: `${proto}://${location.host}`,
     token: "",
     conversationId: "",
     lastActiveSessionKey: "",
@@ -41,42 +37,26 @@ export function loadSettings(): UiSettings {
       return defaults;
     }
     const parsed = JSON.parse(raw) as Partial<UiSettings>;
-    const resolved = {
-      runtimeUrl:
-        typeof parsed.runtimeUrl === "string" && parsed.runtimeUrl.trim()
-          ? parsed.runtimeUrl.trim()
-          : defaults.runtimeUrl,
+    const trimmed = (value: unknown, fallback: string) =>
+      typeof value === "string" ? value.trim() || fallback : fallback;
+    const flag = (value: unknown, fallback: boolean) =>
+      typeof value === "boolean" ? value : fallback;
+    const { theme, splitRatio, navGroupsCollapsed } = parsed;
+    const resolved: UiSettings = {
+      runtimeUrl: trimmed(parsed.runtimeUrl, defaults.runtimeUrl),
       token: typeof parsed.token === "string" ? parsed.token : defaults.token,
-      conversationId:
-        typeof parsed.conversationId === "string" && parsed.conversationId.trim()
-          ? parsed.conversationId.trim()
-          : defaults.conversationId,
-      lastActiveSessionKey:
-        typeof parsed.lastActiveSessionKey === "string" && parsed.lastActiveSessionKey.trim()
-          ? parsed.lastActiveSessionKey.trim()
-          : defaults.lastActiveSessionKey,
-      theme:
-        parsed.theme === "light" || parsed.theme === "dark" || parsed.theme === "system"
-          ? parsed.theme
-          : defaults.theme,
-      chatFocusMode:
-        typeof parsed.chatFocusMode === "boolean" ? parsed.chatFocusMode : defaults.chatFocusMode,
-      chatShowThinking:
-        typeof parsed.chatShowThinking === "boolean"
-          ? parsed.chatShowThinking
-          : defaults.chatShowThinking,
-      splitRatio:
-        typeof parsed.splitRatio === "number" &&
-        parsed.splitRatio >= 0.4 &&
-        parsed.splitRatio <= 0.7
-          ? parsed.splitRatio
-          : defaults.splitRatio,
-      navCollapsed:
-        typeof parsed.navCollapsed === "boolean" ? parsed.navCollapsed : defaults.navCollapsed,
-      navGroupsCollapsed:
-        typeof parsed.navGroupsCollapsed === "object" && parsed.navGroupsCollapsed !== null
-          ? parsed.navGroupsCollapsed
-          : defaults.navGroupsCollapsed,
+      conversationId: trimmed(parsed.conversationId, defaults.conversationId),
+      lastActiveSessionKey: trimmed(parsed.lastActiveSessionKey, defaults.lastActiveSessionKey),
+      theme: theme === "light" || theme === "dark" ? theme : defaults.theme,
+      chatFocusMode: flag(parsed.chatFocusMode, defaults.chatFocusMode),
+      chatShowThinking: flag(parsed.chatShowThinking, defaults.chatShowThinking),
+      splitRatio: typeof splitRatio === "number" && splitRatio >= 0.4 && splitRatio <= 0.7
+        ? splitRatio
+        : defaults.splitRatio,
+      navCollapsed: flag(parsed.navCollapsed, defaults.navCollapsed),
+      navGroupsCollapsed: typeof navGroupsCollapsed === "object" && navGroupsCollapsed !== null
+        ? navGroupsCollapsed
+        : defaults.navGroupsCollapsed,
     };
     if (!localStorage.getItem(KEY)) {
       localStorage.setItem(KEY, JSON.stringify(resolved));
