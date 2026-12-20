@@ -63,3 +63,24 @@ func TestShopifyPrivateStateAtomicReplacementIsDurableAndPrivate(t *testing.T) {
 		t.Fatalf("raw=%q mode=%v", raw, info.Mode())
 	}
 }
+
+func TestShopifyPrivateStateSizeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	const limit = 8 << 20
+	raw := make([]byte, limit+1)
+	if err := writeShopifyPrivateFileAtomic(path, raw[:limit]); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeShopifyPrivateFileAtomic(path, raw); err == nil {
+		t.Error("published oversized state")
+	}
+	if got, err := readShopifyPrivateFile(path); err != nil || len(got) != limit {
+		t.Errorf("exact-limit state lost: size=%d err=%v", len(got), err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readShopifyPrivateFile(path); err == nil || got != nil {
+		t.Error("accepted oversized state from disk")
+	}
+}

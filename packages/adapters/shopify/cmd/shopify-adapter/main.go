@@ -939,6 +939,18 @@ func shopifyOrdersWindowRequestWithLimit(state *shopifyState, since time.Time, u
 	return sourceRequest, baseURL + path + "?" + params.Encode()
 }
 
+// Read one extra byte so a valid JSON prefix cannot hide a truncated response.
+func readShopifyLimited(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("Shopify input exceeds %d bytes", limit)
+	}
+	return raw, nil
+}
+
 func fetchOrderPage(ctx context.Context, state *shopifyState, accessToken string, requestURL string) (shopifyOrderPage, error) {
 	if err := validateShopifyOrderPageURL(state, requestURL); err != nil {
 		return shopifyOrderPage{}, err
@@ -953,7 +965,7 @@ func fetchOrderPage(ctx context.Context, state *shopifyState, accessToken string
 	if err != nil {
 		return shopifyOrderPage{}, fmt.Errorf("Shopify orders request failed: %w", err)
 	}
-	bodyBytes, readErr := io.ReadAll(io.LimitReader(res.Body, maxResponseBodyBytes))
+	bodyBytes, readErr := readShopifyLimited(res.Body, maxResponseBodyBytes)
 	_ = res.Body.Close()
 	if readErr != nil {
 		return shopifyOrderPage{}, fmt.Errorf("read Shopify orders response: %w", readErr)
@@ -1049,7 +1061,10 @@ func fetchFreshShopifyAccessToken(ctx context.Context, state *shopifyState) (sho
 	}
 	defer res.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, maxOAuthResponseBytes))
+	bodyBytes, err := readShopifyLimited(res.Body, maxOAuthResponseBytes)
+	if err != nil {
+		return shopifyAccessToken{}, fmt.Errorf("read Shopify token response: %w", err)
+	}
 	bodyText := strings.TrimSpace(string(bodyBytes))
 	if res.StatusCode >= 400 {
 		return shopifyAccessToken{}, fmt.Errorf("Shopify token exchange failed (%d): %s", res.StatusCode, bodyText)

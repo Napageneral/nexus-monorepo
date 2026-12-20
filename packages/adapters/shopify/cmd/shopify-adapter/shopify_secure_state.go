@@ -3,11 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 )
+
+// Private state holds cursors, leases and credentials, not captured pages.
+const maxShopifyPrivateStateBytes = 8 << 20
 
 func secureShopifyStateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
@@ -61,10 +63,13 @@ func readShopifyPrivateFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	return io.ReadAll(file)
+	return readShopifyLimited(file, maxShopifyPrivateStateBytes)
 }
 
 func writeShopifyPrivateFileAtomic(path string, raw []byte) error {
+	if len(raw) > maxShopifyPrivateStateBytes {
+		return fmt.Errorf("Shopify private state exceeds %d bytes", maxShopifyPrivateStateBytes)
+	}
 	dirPath := filepath.Dir(path)
 	if err := secureShopifyStateDirectory(dirPath); err != nil {
 		return err
