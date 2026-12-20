@@ -18,20 +18,12 @@ type RuntimeRow = Record<string, unknown>;
 const MAX_COHORT_RECORDS = 100;
 const SHOPIFY_SOURCE_IDENTITY_OBSERVED_AT = Date.UTC(2026, 6, 20);
 const MOONSLEEP_OPS_ENTITY_ID = "entity_moonsleep_ops";
-const SOURCE_JOB_NAMES = Object.freeze({
-  "orders.delta": "moonsleep-commerce.shopify-source.orders-delta",
-  "customers.delta": "moonsleep-commerce.shopify-source.customers-delta",
-  "inventory.hot": "moonsleep-commerce.shopify-source.inventory-hot",
-  "inventory.reconcile": "moonsleep-commerce.shopify-source.inventory-reconcile",
-  "fulfillment.delta": "moonsleep-commerce.shopify-source.fulfillment-delta",
-  "discounts.delta": "moonsleep-commerce.shopify-source.discounts-delta",
-  "finance.transactions": "moonsleep-commerce.shopify-source.finance-transactions",
-  "disputes.delta": "moonsleep-commerce.shopify-source.disputes-delta",
-  "products.delta": "moonsleep-commerce.shopify-source.products-delta",
-  "catalog.delta": "moonsleep-commerce.shopify-source.catalog-delta",
-  "marketing.delta": "moonsleep-commerce.shopify-source.marketing-delta",
-  "payouts.delta": "moonsleep-commerce.shopify-source.payouts-delta",
-});
+const SOURCE_JOB_NAMES = Object.freeze(Object.fromEntries(
+  Object.keys(SHOPIFY_SOURCE_SCHEDULES).map((family) => [
+    family,
+    `moonsleep-commerce.shopify-source.${family.replace(".", "-")}`,
+  ]),
+));
 const SOURCE_SCHEDULE_CONFIRMATION = "CONFIGURE_MOONSLEEP_SHOPIFY_SOURCE_SCHEDULES";
 const PROJECTION_CONFIRMATION = "CONFIGURE_MOONSLEEP_SHOPIFY_PROJECTIONS";
 const PROJECTION_SPECS = Object.freeze({
@@ -159,6 +151,14 @@ function requireShopifyObservation(value: unknown, family: string): RuntimeRow |
   };
 }
 
+function uniqueJob(jobs: RuntimeRow[], name: string, label: string) {
+  const matches = jobs.filter((job) => asString(job.name) === name);
+  if (matches.length !== 1) {
+    throw new Error(`${label} is missing or duplicated`);
+  }
+  return matches[0]!;
+}
+
 function listJobs(ctx: NexAppMethodContext): Promise<RuntimeRow[]> {
   return listEveryPage("jobs.list", async (page) => unwrapPayload(await ctx.nex.jobs.list(page)));
 }
@@ -223,32 +223,25 @@ export function buildShopifySourceIdentityObservations(
 ): ShopifySourceIdentityObservation[] {
   const shopDomain = requireShopDomain(params.shop_domain);
   const connectionId = requireConnectionId(params.connection_id);
-  return [
-    {
-      role: "store",
+  return (["store", "integration"] as const).map((role) => {
+    const store = role === "store";
+    const label = store ? "Store" : "Integration";
+    const name = `MoonSleep Shopify ${label}`;
+    return {
+      role,
       platform: "shopify",
       space_id: shopDomain,
-      contact_id: shopDomain,
-      source_observation_id: `moonsleep-commerce:shopify-source:store:v1:${shopDomain}`,
+      contact_id: store ? shopDomain : connectionId,
+      source_observation_id: store
+        ? `moonsleep-commerce:shopify-source:store:v1:${shopDomain}`
+        : `moonsleep-commerce:shopify-source:integration:v2:${shopDomain}:${connectionId}`,
       observed_at: SHOPIFY_SOURCE_IDENTITY_OBSERVED_AT,
-      contact_name: "MoonSleep Shopify Store",
-      entity_name: "MoonSleep Shopify Store",
-      entity_type: "store",
-      tags: ["MoonSleep", "Shopify", "Store"],
-    },
-    {
-      role: "integration",
-      platform: "shopify",
-      space_id: shopDomain,
-      contact_id: connectionId,
-      source_observation_id: `moonsleep-commerce:shopify-source:integration:v2:${shopDomain}:${connectionId}`,
-      observed_at: SHOPIFY_SOURCE_IDENTITY_OBSERVED_AT,
-      contact_name: "MoonSleep Shopify Integration",
-      entity_name: "MoonSleep Shopify Integration",
-      entity_type: "integration",
-      tags: ["Integration", "MoonSleep", "Shopify"],
-    },
-  ];
+      contact_name: name,
+      entity_name: name,
+      entity_type: role,
+      tags: store ? ["MoonSleep", "Shopify", label] : [label, "MoonSleep", "Shopify"],
+    };
+  });
 }
 
 function shopifySourceIdentityContractSha256(
@@ -341,9 +334,7 @@ async function ensureShopifyReceiverGrounding(params: {
   }
   return {
     outcome,
-    platform: anchor.platform,
-    space_id: anchor.space_id,
-    contact_id: anchor.contact_id,
+    ...anchor,
     canonical_entity_id: MOONSLEEP_OPS_ENTITY_ID,
   };
 }
@@ -444,7 +435,7 @@ const healthcheck: NexAppMethodHandler = async (ctx) => ({
 });
 
 export const triggerShopifySource: NexAppMethodHandler = async (ctx) => {
-  const family = asString(ctx.params.family) as keyof typeof SOURCE_JOB_NAMES;
+  const family = asString(ctx.params.family) as ShopifySourceFamily;
   const connectionId = asString(ctx.params.connection_id);
   const jobName = SOURCE_JOB_NAMES[family];
   if (!jobName) {
@@ -466,11 +457,7 @@ export const triggerShopifySource: NexAppMethodHandler = async (ctx) => {
   if (reissueOf && !observation) {
     throw new Error("reissue_of requires an observation");
   }
-  const matches = (await listJobs(ctx)).filter((job) => asString(job.name) === jobName);
-  if (matches.length !== 1) {
-    throw new Error("Shopify source job is missing or duplicated");
-  }
-  const job = matches[0]!;
+  const job = uniqueJob(await listJobs(ctx), jobName, "Shopify source job");
   if (asString(job.status) !== "active") {
     throw new Error("Shopify source job is not active for manual invocation");
   }
@@ -518,21 +505,51 @@ export const triggerShopifySource: NexAppMethodHandler = async (ctx) => {
   };
 };
 
-function requireSourceFamilies(value: unknown): ShopifySourceFamily[] {
+function enabledKeys<K extends string>(
+  value: unknown,
+  field: string,
+  installed: { [key in K]: unknown },
+  label: string,
+): K[] {
   if (!Array.isArray(value)) {
-    throw new Error("enabled_families must be an array");
+    throw new Error(`${field} must be an array`);
   }
-  const families = value.map((entry, index) => {
-    const family = asString(entry) as ShopifySourceFamily;
-    if (entry !== family || !SOURCE_JOB_NAMES[family]) {
-      throw new Error(`enabled_families[${index}] is not an installed Shopify source family`);
+  const keys = value.map((entry, index) => {
+    const key = asString(entry) as K;
+    if (entry !== key || !installed[key]) {
+      throw new Error(`${field}[${index}] is not an installed Shopify ${label}`);
     }
-    return family;
+    return key;
   });
-  if (new Set(families).size !== families.length) {
-    throw new Error("enabled_families must be unique");
+  if (new Set(keys).size !== keys.length) {
+    throw new Error(`${field} must be unique`);
   }
-  return [...families].sort();
+  return [...keys].sort();
+}
+
+function withPlanDigest<T extends object>(plan: T) {
+  return {
+    ...plan,
+    plan_sha256: createHash("sha256").update(JSON.stringify(plan), "utf8").digest("hex"),
+  };
+}
+
+async function rollback(actions: Array<() => Promise<unknown>>, label: string, cause: unknown): Promise<never> {
+  const errors: string[] = [];
+  for (const action of actions) {
+    try {
+      await action();
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (errors.length) {
+    throw new Error(
+      `Shopify ${label} configuration failed and disable rollback failed: ${errors.join("; ")}`,
+      { cause },
+    );
+  }
+  throw cause;
 }
 
 function sourceSchedulePlan(connectionId: string, enabledFamilies: ShopifySourceFamily[]) {
@@ -554,10 +571,7 @@ function sourceSchedulePlan(connectionId: string, enabledFamilies: ShopifySource
     schedules,
     provider_write_authority: false,
   };
-  return {
-    ...plan,
-    plan_sha256: createHash("sha256").update(JSON.stringify(plan), "utf8").digest("hex"),
-  };
+  return withPlanDigest(plan);
 }
 
 export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) => {
@@ -566,7 +580,9 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
     throw new Error("mode must be plan or apply");
   }
   const connectionId = requireConnectionId(ctx.params.connection_id);
-  const enabledFamilies = requireSourceFamilies(ctx.params.enabled_families);
+  const enabledFamilies = enabledKeys(
+    ctx.params.enabled_families, "enabled_families", SHOPIFY_SOURCE_SCHEDULES, "source family",
+  );
   const plan = sourceSchedulePlan(connectionId, enabledFamilies);
   if (mode === "plan") {
     return { state: "planned", ...plan };
@@ -581,12 +597,8 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
   const jobs = await listJobs(ctx);
   const schedules = await listSchedules(ctx);
 
-  for (const target of plan.schedules) {
-    const jobMatches = jobs.filter((job) => asString(job.name) === target.job_name);
-    if (jobMatches.length !== 1) {
-      throw new Error(`Shopify source job ${target.family} is missing or duplicated`);
-    }
-    const job = jobMatches[0]!;
+  const bound = plan.schedules.map((target) => {
+    const job = uniqueJob(jobs, target.job_name, `Shopify source job ${target.family}`);
     const jobId = asString(job.id);
     if (!jobId || asString(job.status) !== "active") {
       throw new Error(`Shopify source job ${target.family} is not active`);
@@ -601,21 +613,18 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
     if (asString(schedule.job_definition_id) !== jobId) {
       throw new Error(`Shopify source schedule ${target.family} is bound to another job`);
     }
-  }
-  const sourceSchedules = plan.schedules.map(
-    (target) => schedules.find((schedule) => asString(schedule.name) === target.schedule_name)!,
+    return { target, job, schedule };
+  });
+  const disable = bound.map(({ schedule }) =>
+    () => ctx.nex.schedules.update({ id: asString(schedule.id), enabled: false }),
   );
 
   try {
     // Disable only this app's exact source schedules first. A failed
     // reconfiguration can leave updated job metadata, but it can never leave a
     // partially activated family set or mutate another package's schedule.
-    for (const schedule of sourceSchedules) {
-      await ctx.nex.schedules.update({ id: asString(schedule.id), enabled: false });
-    }
-    for (const target of plan.schedules) {
-      const job = jobs.find((entry) => asString(entry.name) === target.job_name)!;
-      const schedule = schedules.find((entry) => asString(entry.name) === target.schedule_name)!;
+    for (const action of disable) await action();
+    for (const { target, job, schedule } of bound) {
       await ctx.nex.jobs.update({
         id: asString(job.id),
         config_json: JSON.stringify({ family: target.family, connection_id: connectionId }),
@@ -627,28 +636,12 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
         enabled: false,
       });
     }
-    for (const target of plan.schedules.filter((entry) => entry.enabled)) {
-      const schedule = schedules.find((entry) => asString(entry.name) === target.schedule_name)!;
+    for (const { target, schedule } of bound) {
+      if (!target.enabled) continue;
       await ctx.nex.schedules.update({ id: asString(schedule.id), enabled: true });
     }
   } catch (error) {
-    const rollbackErrors: string[] = [];
-    for (const schedule of sourceSchedules) {
-      try {
-        await ctx.nex.schedules.update({ id: asString(schedule.id), enabled: false });
-      } catch (rollbackError) {
-        rollbackErrors.push(
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-        );
-      }
-    }
-    if (rollbackErrors.length > 0) {
-      throw new Error(
-        `Shopify source schedule configuration failed and disable rollback failed: ${rollbackErrors.join("; ")}`,
-        { cause: error },
-      );
-    }
-    throw error;
+    return rollback(disable, "source schedule", error);
   }
 
   const jobRows = await listJobs(ctx);
@@ -673,21 +666,14 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
 
 type ShopifyProjection = keyof typeof PROJECTION_SPECS;
 
-function requireProjections(value: unknown): ShopifyProjection[] {
-  if (!Array.isArray(value)) {
-    throw new Error("enabled_projections must be an array");
-  }
-  const projections = value.map((entry, index) => {
-    const projection = asString(entry) as ShopifyProjection;
-    if (entry !== projection || !PROJECTION_SPECS[projection]) {
-      throw new Error(`enabled_projections[${index}] is not an installed Shopify projection`);
-    }
-    return projection;
-  });
-  if (new Set(projections).size !== projections.length) {
-    throw new Error("enabled_projections must be unique");
-  }
-  return [...projections].sort();
+async function projectionSubscriptions(ctx: NexAppMethodContext, jobId: string) {
+  const listed = unwrapPayload(
+    await ctx.nex.events.subscriptions.list({
+      event_type: "record.ingested",
+      job_definition_id: jobId,
+    }),
+  );
+  return Array.isArray(listed.subscriptions) ? listed.subscriptions.map(asRecord) : [];
 }
 
 function projectionPlan(enabledProjections: ShopifyProjection[]) {
@@ -707,10 +693,7 @@ function projectionPlan(enabledProjections: ShopifyProjection[]) {
     provider_read_authority: false,
     provider_write_authority: false,
   };
-  return {
-    ...plan,
-    plan_sha256: createHash("sha256").update(JSON.stringify(plan), "utf8").digest("hex"),
-  };
+  return withPlanDigest(plan);
 }
 
 export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
@@ -718,7 +701,9 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
   if (mode !== "plan" && mode !== "apply") {
     throw new Error("mode must be plan or apply");
   }
-  const enabledProjections = requireProjections(ctx.params.enabled_projections);
+  const enabledProjections = enabledKeys(
+    ctx.params.enabled_projections, "enabled_projections", PROJECTION_SPECS, "projection",
+  );
   const plan = projectionPlan(enabledProjections);
   if (mode === "plan") {
     return { state: "planned", ...plan };
@@ -737,24 +722,12 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
     subscriptions: RuntimeRow[];
   }> = [];
   for (const target of plan.projections) {
-    const jobMatches = jobs.filter((job) => asString(job.name) === target.job_name);
-    if (jobMatches.length !== 1) {
-      throw new Error(`Shopify projection ${target.projection} job is missing or duplicated`);
-    }
-    const job = jobMatches[0]!;
+    const job = uniqueJob(jobs, target.job_name, `Shopify projection ${target.projection} job`);
     const jobId = asString(job.id);
     if (!jobId) {
       throw new Error(`Shopify projection ${target.projection} job is missing its id`);
     }
-    const listedSubscriptions = unwrapPayload(
-      await ctx.nex.events.subscriptions.list({
-        event_type: "record.ingested",
-        job_definition_id: jobId,
-      }),
-    );
-    const subscriptions = Array.isArray(listedSubscriptions.subscriptions)
-      ? listedSubscriptions.subscriptions.map(asRecord)
-      : [];
+    const subscriptions = await projectionSubscriptions(ctx, jobId);
     const expectedMatches = target.matches.map((match) => JSON.stringify(match)).sort();
     const actualMatches = subscriptions.map((row) => asString(row.match_json)).sort();
     if (
@@ -766,16 +739,14 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
     bound.push({ projection: target.projection, job, subscriptions });
   }
 
+  const disable = bound.flatMap(({ job, subscriptions }) => [
+    ...subscriptions.map((subscription) => () =>
+      ctx.nex.events.subscriptions.update({ id: asString(subscription.id), enabled: false }),
+    ),
+    () => ctx.nex.jobs.update({ id: asString(job.id), status: "inactive" }),
+  ]);
   try {
-    for (const target of bound) {
-      for (const subscription of target.subscriptions) {
-        await ctx.nex.events.subscriptions.update({
-          id: asString(subscription.id),
-          enabled: false,
-        });
-      }
-      await ctx.nex.jobs.update({ id: asString(target.job.id), status: "inactive" });
-    }
+    for (const action of disable) await action();
     for (const target of bound.filter((entry) => enabledProjections.includes(entry.projection))) {
       await ctx.nex.jobs.update({ id: asString(target.job.id), status: "active" });
       for (const subscription of target.subscriptions) {
@@ -786,35 +757,7 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
       }
     }
   } catch (error) {
-    const rollbackErrors: string[] = [];
-    for (const target of bound) {
-      for (const subscription of target.subscriptions) {
-        try {
-          await ctx.nex.events.subscriptions.update({
-            id: asString(subscription.id),
-            enabled: false,
-          });
-        } catch (rollbackError) {
-          rollbackErrors.push(
-            rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-          );
-        }
-      }
-      try {
-        await ctx.nex.jobs.update({ id: asString(target.job.id), status: "inactive" });
-      } catch (rollbackError) {
-        rollbackErrors.push(
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-        );
-      }
-    }
-    if (rollbackErrors.length > 0) {
-      throw new Error(
-        `Shopify projection configuration failed and disable rollback failed: ${rollbackErrors.join("; ")}`,
-        { cause: error },
-      );
-    }
-    throw error;
+    return rollback(disable, "projection", error);
   }
 
   const jobRows = await listJobs(ctx);
@@ -824,15 +767,7 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
     if (!job || (asString(job.status) === "active") !== enabled) {
       throw new Error(`Shopify projection ${target.projection} job failed exact readback`);
     }
-    const listedSubscriptions = unwrapPayload(
-      await ctx.nex.events.subscriptions.list({
-        event_type: "record.ingested",
-        job_definition_id: asString(job.id),
-      }),
-    );
-    const subscriptions = Array.isArray(listedSubscriptions.subscriptions)
-      ? listedSubscriptions.subscriptions.map(asRecord)
-      : [];
+    const subscriptions = await projectionSubscriptions(ctx, asString(job.id));
     if (
       subscriptions.length !== target.matches.length ||
       subscriptions.some(

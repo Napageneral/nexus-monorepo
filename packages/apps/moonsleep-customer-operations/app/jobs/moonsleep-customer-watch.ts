@@ -1,3 +1,4 @@
+import { readPollAttachment } from "./operations-input-cursor.js";
 import type { JobScriptContext } from "./runtime.js";
 import { MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
 import {
@@ -222,9 +223,6 @@ const WRITE_ATTEMPTS = 3;
 
 type Invoke = JobScriptContext["invoke"];
 
-function isNotFound(error: unknown): boolean {
-  return /not_found|not found/iu.test(errorMessage(error));
-}
 function isConflict(error: unknown): boolean {
   return /revision_conflict|revision is stale|revision stale|already has an active attachment|already_exists|already exists/iu.test(
     errorMessage(error),
@@ -261,17 +259,7 @@ export async function readMoonSleepLoopWatch(
   invoke: Invoke,
   loopId: string,
 ): Promise<WatchFacet | null> {
-  try {
-    const got = asObject(
-      await invoke("facets.attachments.get", {
-        id: moonSleepLoopWatchAttachmentId(loopId),
-      }),
-    );
-    const attachment = asObject(got.attachment);
-    if (Object.keys(attachment).length === 0) {
-      return null;
-    }
-    const values = asObject(attachment.values);
+  return readPollAttachment(invoke, () => moonSleepLoopWatchAttachmentId(loopId), (values) => {
     let orders: WatchFacet["orders"] = {};
     try {
       orders = JSON.parse(asString(values.orders_json) || "{}") as WatchFacet["orders"];
@@ -279,20 +267,13 @@ export async function readMoonSleepLoopWatch(
       orders = {};
     }
     return {
-      attachment_id: asString(attachment.id) || null,
-      revision: asNumber(attachment.revision),
       orders,
       checked_at: asNumber(values.checked_at) ?? 0,
       last_change_at: asNumber(values.last_change_at),
       last_change_kind: asString(values.last_change_kind) || null,
       changes_count: asNumber(values.changes_count) ?? 0,
     };
-  } catch (error) {
-    if (isNotFound(error)) {
-      return null;
-    }
-    throw error;
-  }
+  });
 }
 
 async function writeMoonSleepLoopWatch(

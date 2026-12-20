@@ -23,23 +23,14 @@ function checkedSession(session: Session, ctx: JobScriptContext) {
     throw new Error("Unexpected supply session owner");
   }
   // Only the binding fields may cross the boundary, even if a runtime returns more.
-  const {
-    id,
-    entity_id,
-    workspace_id,
-    role_config_id,
-    model_config_id,
-    parent_session_id,
-    status,
-  } = session;
   return {
-    id,
-    entity_id,
-    workspace_id,
-    role_config_id,
-    model_config_id,
-    parent_session_id,
-    status,
+    id: session.id,
+    entity_id: session.entity_id,
+    workspace_id: session.workspace_id,
+    role_config_id: session.role_config_id,
+    model_config_id: session.model_config_id,
+    parent_session_id: session.parent_session_id,
+    status: session.status,
   };
 }
 export interface SessionAccess {

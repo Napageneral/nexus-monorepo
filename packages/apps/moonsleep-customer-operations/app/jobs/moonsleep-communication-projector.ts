@@ -40,30 +40,20 @@ function normalizeEmail(value: string): string | null {
 }
 
 function addressesFromValue(value: unknown): string[] {
-  const texts: string[] = [];
-  const visit = (item: unknown): void => {
-    if (typeof item === "string") {
-      texts.push(item);
-      return;
-    }
-    if (Array.isArray(item)) {
-      item.forEach(visit);
-      return;
-    }
-    if (item && typeof item === "object") {
-      Object.values(item as Record<string, unknown>).forEach(visit);
-    }
-  };
-  visit(value);
   const found = new Set<string>();
-  for (const text of texts) {
-    for (const match of text.matchAll(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+/giu)) {
-      const normalized = normalizeEmail(match[0]);
-      if (normalized) {
-        found.add(normalized);
+  function visit(item: unknown): void {
+    if (typeof item === "string") {
+      for (const match of item.matchAll(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+/giu)) {
+        const email = normalizeEmail(match[0]);
+        if (email) found.add(email);
       }
+    } else if (Array.isArray(item)) {
+      item.forEach(visit);
+    } else if (item && typeof item === "object") {
+      Object.values(item).forEach(visit);
     }
   }
+  visit(value);
   return [...found].toSorted();
 }
 
@@ -73,25 +63,14 @@ function isMoonSleepOperatorAddress(email: string): boolean {
 
 function normalizeMessageId(value: unknown): string | null {
   const candidate = asString(value).replace(/[\r\n\t ]+/gu, "");
-  if (!candidate) {
-    return null;
-  }
-  const inner =
-    candidate.startsWith("<") && candidate.endsWith(">") ? candidate.slice(1, -1) : candidate;
-  if (!inner || /[<>\s]/u.test(inner)) {
-    return null;
-  }
-  return `<${inner}>`;
+  const inner = candidate.replace(/^<([^<>\s]+)>$/u, "$1");
+  return /^[^<>\s]+$/u.test(inner) ? `<${inner}>` : null;
 }
 
 function referenceMessageIds(value: unknown): string[] {
   const text = asString(value);
-  if (!text) {
-    return [];
-  }
-  const bracketed = text.match(/<[^<>\s]+>/gu) ?? [];
-  const values = bracketed.length > 0 ? bracketed : text.split(/\s+/u);
-  return values.map(normalizeMessageId).filter((row): row is string => Boolean(row));
+  return text.match(/<[^<>\s]+>/gu) ??
+    text.split(/\s+/u).map(normalizeMessageId).filter((id): id is string => Boolean(id));
 }
 
 function metadataValue(record: RuntimeRecord, field: string): unknown {
@@ -121,22 +100,13 @@ export function moonSleepMessageDirection(
   const sender = normalizeEmail(asString(record.sender_contact_id));
   const receiver = normalizeEmail(asString(record.receiver_contact_id));
   const recipients = moonSleepMessageRecipients(record);
-  if (
-    sender &&
-    !isMoonSleepOperatorAddress(sender) &&
-    ((receiver && isMoonSleepOperatorAddress(receiver)) ||
-      recipients.some(isMoonSleepOperatorAddress))
-  ) {
-    return "inbound";
+  if (!sender) return "unknown";
+  if (isMoonSleepOperatorAddress(sender)) {
+    return recipients.some((email) => !isMoonSleepOperatorAddress(email)) ? "outbound" : "unknown";
   }
-  if (
-    sender &&
-    isMoonSleepOperatorAddress(sender) &&
-    recipients.some((email) => !isMoonSleepOperatorAddress(email))
-  ) {
-    return "outbound";
-  }
-  return "unknown";
+  const toOperator = (receiver && isMoonSleepOperatorAddress(receiver)) ||
+    recipients.some(isMoonSleepOperatorAddress);
+  return toOperator ? "inbound" : "unknown";
 }
 
 /** Tyler's mailbox, and Casey's two: her send that copies his hands a conversation to him. */
@@ -232,17 +202,14 @@ export function moonSleepExternalParticipantEmail(record: RuntimeRecord): string
   if (direction === "inbound" && sender && !isMoonSleepOperatorAddress(sender)) {
     return sender;
   }
-  const recipients = addressesFromValue(record.recipients).filter(
-    (email) => !isMoonSleepOperatorAddress(email),
-  );
-  if (direction === "outbound" && recipients.length === 1) {
-    return recipients[0] ?? null;
+  const external = (value: unknown) =>
+    addressesFromValue(value).filter((email) => !isMoonSleepOperatorAddress(email));
+  if (direction === "outbound") {
+    const recipients = external(record.recipients);
+    if (recipients.length === 1) return recipients[0] ?? null;
   }
-  const metadataRecipients = addressesFromValue({
-    to: metadataValue(record, "to"),
-    cc: metadataValue(record, "cc"),
-  }).filter((email) => !isMoonSleepOperatorAddress(email));
-  return metadataRecipients.length === 1 ? (metadataRecipients[0] ?? null) : null;
+  const headers = external([metadataValue(record, "to"), metadataValue(record, "cc")]);
+  return headers.length === 1 ? headers[0] ?? null : null;
 }
 
 export function isMoonSleepGmailDraft(record: RuntimeRecord): boolean {
@@ -280,11 +247,11 @@ export function moonSleepCommunicationProjectionIds(
   const logicalBasis = rfcMessageId
     ? `rfc-message-id:${rfcMessageId}`
     : `source-record:${sourceRecordId}`;
-  const conversationBasis = rootMessageId
-    ? `rfc-root:${rootMessageId}`
+  const [conversationBasis, conversationType] = rootMessageId
+    ? [`rfc-root:${rootMessageId}`, "rfc_reply_root"]
     : gmailThreadId && mailbox
-      ? `gmail-thread:${mailbox}:${gmailThreadId}`
-      : logicalBasis;
+      ? [`gmail-thread:${mailbox}:${gmailThreadId}`, "mailbox_provider_thread"]
+      : [logicalBasis, "logical_message"];
   const participantEmail = moonSleepExternalParticipantEmail(record);
   return {
     logical_message_id: `logical_email_${sha256(logicalBasis)}`,
@@ -293,11 +260,7 @@ export function moonSleepCommunicationProjectionIds(
     reply_root_message_id: rootMessageId,
     provider_thread_id: gmailThreadId || null,
     conversation_id: `email_conversation_${sha256(conversationBasis)}`,
-    conversation_basis: rootMessageId
-      ? "rfc_reply_root"
-      : gmailThreadId && mailbox
-        ? "mailbox_provider_thread"
-        : "logical_message",
+    conversation_basis: conversationType,
     communication_stream_id: participantEmail
       ? `email_stream_${sha256(`email:${participantEmail}`)}`
       : `email_stream_unresolved_${sha256(logicalBasis)}`,
@@ -343,12 +306,9 @@ export async function saveMoonSleepCommunicationObservation(
   }
   const projectionObservedAt = Number(projectionRecord.received_at);
   if (
-    !Number.isSafeInteger(messageTimestamp) ||
-    messageTimestamp < 0 ||
-    !Number.isSafeInteger(sourceReceivedAt) ||
-    sourceReceivedAt < 0 ||
-    !Number.isSafeInteger(projectionObservedAt) ||
-    projectionObservedAt < 0
+    [messageTimestamp, sourceReceivedAt, projectionObservedAt].some(
+      (time) => !Number.isSafeInteger(time) || time < 0,
+    )
   ) {
     throw nonRetryable("communication source record timestamps are invalid");
   }

@@ -29,14 +29,8 @@ export const DIGEST_POLL_CURSOR_METHODS = [
 
 const VOLATILE_KEYS = new Set([
   "evidence_cutoff",
-  "generated_at",
-  "computed_at",
-  "oldest_computed_at",
-  "latest_computed_at",
   "age_seconds",
   "as_of",
-  "read_at",
-  "fetched_at",
   "references",
   "elapsed_ms",
   "now",

@@ -59,23 +59,33 @@ export function ensureInputCursorFacetDefinition(
   );
 }
 
+export async function readPollAttachment<T>(
+  invoke: Invoke,
+  getId: () => string,
+  decode: (values: Record<string, unknown>) => T,
+) {
+  try {
+    const got = asObject(await invoke("facets.attachments.get", { id: getId() }));
+    const attachment = asObject(got.attachment);
+    if (Object.keys(attachment).length === 0) return null;
+    return {
+      attachment_id: asString(attachment.id) || null,
+      revision: asNumber(attachment.revision),
+      ...decode(asObject(attachment.values)),
+    };
+  } catch (error) {
+    if (isNotFound(error)) return null;
+    throw error;
+  }
+}
+
 export async function readInputCursor(
   invoke: Invoke,
   inputs: OperationsInputsProfile,
   actorEntityId: string,
   input: string,
 ): Promise<InputCursor | null> {
-  try {
-    const got = asObject(
-      await invoke("facets.attachments.get", {
-        id: inputs.cursorAttachmentId(actorEntityId, input),
-      }),
-    );
-    const attachment = asObject(got.attachment);
-    if (Object.keys(attachment).length === 0) {
-      return null;
-    }
-    const values = asObject(attachment.values);
+  return readPollAttachment(invoke, () => inputs.cursorAttachmentId(actorEntityId, input), (values) => {
     const parse = (text: string): Record<string, unknown> => {
       try {
         return asObject(JSON.parse(text || "{}"));
@@ -84,20 +94,13 @@ export async function readInputCursor(
       }
     };
     return {
-      attachment_id: asString(attachment.id) || null,
-      revision: asNumber(attachment.revision),
       input: asString(values.input) || input,
       cursor: parse(asString(values.cursor_json)),
       digest: asString(values.digest) || null,
       summary: parse(asString(values.summary_json)),
       updated_at: asNumber(values.updated_at) ?? 0,
     };
-  } catch (error) {
-    if (isNotFound(error)) {
-      return null;
-    }
-    throw error;
-  }
+  });
 }
 
 export async function writeInputCursor(

@@ -157,6 +157,15 @@ export function findSessionTurnReplyInRunOutput(
   return null;
 }
 
+function turnData(value: unknown) {
+  if (typeof value !== "string") return asObject(value);
+  try {
+    return asObject(JSON.parse(value));
+  } catch {
+    return null;
+  }
+}
+
 /** The completed agent-turn Job Run whose input carries this request id, or null. */
 export function findSessionTurnRun(
   runs: readonly unknown[],
@@ -177,15 +186,7 @@ export function findSessionTurnRun(
     if (!statuses.includes(status)) {
       continue;
     }
-    let input: unknown = run.input ?? run.input_json;
-    if (typeof input === "string") {
-      try {
-        input = JSON.parse(input);
-      } catch {
-        input = null;
-      }
-    }
-    const inputObject = asObject(input);
+    const inputObject = turnData(run.input ?? run.input_json) ?? {};
     const requestId = asString(inputObject.request_id);
     if (params.requestId && requestId !== params.requestId) {
       continue;
@@ -219,15 +220,8 @@ export function findSessionTurnRunFailure(
     if (!TERMINAL_FAILURE_STATUSES.has(status)) {
       continue;
     }
-    let input: unknown = run.input ?? run.input_json;
-    if (typeof input === "string") {
-      try {
-        input = JSON.parse(input);
-      } catch {
-        continue;
-      }
-    }
-    if (asString(asObject(input).request_id) !== params.requestId) {
+    const input = turnData(run.input ?? run.input_json);
+    if (!input || asString(input.request_id) !== params.requestId) {
       continue;
     }
     return `${status}: ${asString(run.error) || "no error recorded"}`;
@@ -450,16 +444,7 @@ export async function runMoonSleepMainSessionTurn(
         "jobs.runs.get",
         { id: completedTurnRun.id },
       );
-      const rawOutput = done.run?.output ?? done.run?.output_json;
-      let output: unknown = rawOutput;
-      if (typeof rawOutput === "string") {
-        try {
-          output = JSON.parse(rawOutput);
-        } catch {
-          output = null;
-        }
-      }
-      reply = findSessionTurnReplyInRunOutput(output);
+      reply = findSessionTurnReplyInRunOutput(turnData(done.run?.output ?? done.run?.output_json));
       if (reply) {
         break;
       }
