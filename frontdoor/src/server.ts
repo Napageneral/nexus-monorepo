@@ -225,12 +225,26 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T | null> {
   }
 }
 
+const MAX_BUFFERED_BODY_BYTES = 8 * 1024 * 1024;
+
+class PayloadTooLargeError extends Error {}
+
 async function readRawBody(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  if (Number(req.headers["content-length"]) > MAX_BUFFERED_BODY_BYTES) {
+    throw new PayloadTooLargeError();
   }
-  return Buffer.concat(chunks).toString("utf8");
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  // Keep the socket writable for the 413 when a chunk crosses the limit.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buffer.length;
+    if (bytes > MAX_BUFFERED_BODY_BYTES) {
+      throw new PayloadTooLargeError();
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks, bytes).toString("utf8");
 }
 
 function sendJson(res: ServerResponse, status: number, payload: JsonResponse): void {
@@ -9304,6 +9318,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       sendText(res, 404, "Not Found");
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        req.resume();
+        res.setHeader("connection", "close");
+        return sendJsonError(res, 413, "payload_too_large");
+      }
       sendJsonError(res, 500, String(error));
     }
   });

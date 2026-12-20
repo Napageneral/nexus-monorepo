@@ -3708,6 +3708,69 @@ describe("frontdoor scaffold", () => {
     expect(invoice?.currency).toBe("usd");
   });
 
+  it("rejects a chunked webhook one byte over 8 MiB and processes the same event at the limit", async () => {
+    const config = baseConfig("http://127.0.0.1");
+    const { origin } = await listen(createFrontdoorServer({ config }).server);
+    const event = JSON.stringify({
+      id: "evt_boundary",
+      type: "subscription.updated",
+      server_id: "tenant-dev",
+      plan_id: "pro",
+      status: "active",
+      note: "café",
+    });
+    const padding = " ".repeat(8 * 1024 * 1024 - Buffer.byteLength(event));
+    function post(extra: string): Promise<IncomingMessage> {
+      const timestamp = String(Date.now());
+      const signature = createHmac("sha256", "billing-webhook-secret-test")
+        .update(`${timestamp}.${event}`)
+        .update(padding)
+        .update(extra)
+        .digest("base64");
+      return new Promise((resolve, reject) => {
+        const req = httpRequest(`${origin}/api/billing/webhook`, {
+          method: "POST",
+          headers: {
+            "x-frontdoor-webhook-timestamp": timestamp,
+            "x-frontdoor-webhook-signature": signature,
+          },
+        }, resolve);
+        req.on("error", reject);
+        req.write(event);
+        req.write(padding);
+        req.end(extra);
+      });
+    }
+
+    const oversized = await post(" ");
+    expect(oversized.statusCode).toBe(413);
+    expect(JSON.parse(await readRequestText(oversized))).toEqual({ ok: false, error: "payload_too_large" });
+
+    const accepted = await post("");
+    expect(accepted.statusCode).toBe(200);
+    expect(JSON.parse(await readRequestText(accepted))).toMatchObject({
+      event_id: "evt_boundary",
+      status: "processed",
+    });
+  });
+
+  it("rejects oversized JSON by Content-Length before waiting for the body", async () => {
+    const config = baseConfig("http://127.0.0.1");
+    const { origin } = await listen(createFrontdoorServer({ config }).server);
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const req = httpRequest(`${origin}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-length": 8 * 1024 * 1024 + 1 },
+        signal: AbortSignal.timeout(3000),
+      }, resolve);
+      req.on("error", reject);
+      req.flushHeaders();
+    });
+    response.resume();
+    expect(response.statusCode).toBe(413);
+    expect(response.headers.connection).toBe("close");
+  });
+
   it("rejects billing webhook events with invalid signatures", async () => {
     const runtime = await listen(
       createHttpServer((_req, res) => {
