@@ -3,7 +3,6 @@
   "version": "1.0.0",
   "displayName": "GlowBot",
   "description": "AI-powered growth intelligence for healthcare practices",
-  "handler": "methods/index.ts",
   "ui": {
     "root": "dist",
     "entryPath": "/app/glowbot/",

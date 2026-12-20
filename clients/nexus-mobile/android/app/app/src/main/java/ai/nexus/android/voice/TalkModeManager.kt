@@ -20,6 +20,8 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.content.ContextCompat
+import ai.nexus.android.chat.chatHistory
+import ai.nexus.android.chat.sendChat
 import ai.nexus.android.runtime.RuntimeSession
 import ai.nexus.android.isCanonicalMainSessionKey
 import ai.nexus.android.normalizeMainKey
@@ -47,7 +49,6 @@ class TalkModeManager(
   private val context: Context,
   private val scope: CoroutineScope,
   private val session: RuntimeSession,
-  private val supportsChatSubscribe: Boolean,
   private val isConnected: () -> Boolean,
 ) {
   companion object {
@@ -104,7 +105,6 @@ class TalkModeManager(
 
   private var pendingRunId: String? = null
   private var pendingFinal: CompletableDeferred<Boolean>? = null
-  private var chatSubscribedSessionKey: String? = null
 
   private var player: MediaPlayer? = null
   private var streamingSource: StreamingMediaDataSource? = null
@@ -143,13 +143,12 @@ class TalkModeManager(
       } catch (_: Throwable) {
         null
       } ?: return
-    val runId = obj["runId"].asStringOrNull() ?: return
-    if (runId != pending) return
-    val state = obj["state"].asStringOrNull() ?: return
-    if (state == "final") {
-      pendingFinal?.complete(true)
-      pendingFinal = null
-      pendingRunId = null
+    if (obj["event_name"].asStringOrNull() != "lane.state-changed") return
+    val data = obj["data"].asObjectOrNull() ?: return
+    if (data["request_id"].asStringOrNull() != pending) return
+    when (data["run_state"].asStringOrNull()) {
+      "idle" -> pendingFinal?.complete(true)
+      "error" -> pendingFinal?.completeExceptionally(IllegalStateException("Chat failed"))
     }
   }
 
@@ -201,7 +200,6 @@ class TalkModeManager(
     _statusText.value = "Off"
     stopSpeaking()
     _usingFallbackTts.value = false
-    chatSubscribedSessionKey = null
 
     mainHandler.post {
       recognizer?.cancel()
@@ -312,15 +310,28 @@ class TalkModeManager(
 
     try {
       val startedAt = System.currentTimeMillis().toDouble() / 1000.0
-      subscribeChatIfNeeded(session = session, sessionKey = mainSessionKey)
       Log.d(tag, "chat.send start sessionKey=${mainSessionKey.ifBlank { "main" }} chars=${prompt.length}")
-      val runId = sendChat(prompt, session)
-      Log.d(tag, "chat.send ok runId=$runId")
-      val ok = waitForChatFinal(runId)
+      val runId = "chat:${UUID.randomUUID()}"
+      pendingFinal?.cancel()
+      val completion = CompletableDeferred<Boolean>()
+      pendingFinal = completion
+      pendingRunId = runId
+      val queued: ai.nexus.android.chat.QueuedChat
+      val ok: Boolean
+      try {
+        queued = session.sendChat(json, mainSessionKey, prompt, "low", runId)
+        check(queued.request_id == runId) { "Unexpected chat request ID" }
+        ok = kotlinx.coroutines.withTimeoutOrNull(120_000) { completion.await() } ?: false
+      } finally {
+        if (pendingFinal === completion) {
+          pendingRunId = null
+          pendingFinal = null
+        }
+      }
       if (!ok) {
         Log.w(tag, "chat final timeout runId=$runId; attempting history fallback")
       }
-      val assistant = waitForAssistantText(session, startedAt, if (ok) 12_000 else 25_000)
+      val assistant = waitForAssistantText(session, queued.session_id, startedAt, if (ok) 12_000 else 25_000)
       if (assistant.isNullOrBlank()) {
         _statusText.value = "No reply"
         Log.w(tag, "assistant text timeout runId=$runId")
@@ -339,20 +350,6 @@ class TalkModeManager(
     }
   }
 
-  private suspend fun subscribeChatIfNeeded(session: RuntimeSession, sessionKey: String) {
-    if (!supportsChatSubscribe) return
-    val key = sessionKey.trim()
-    if (key.isEmpty()) return
-    if (chatSubscribedSessionKey == key) return
-    try {
-      session.sendNodeEvent("chat.subscribe", """{"sessionKey":"$key"}""")
-      chatSubscribedSessionKey = key
-      Log.d(tag, "chat.subscribe ok sessionKey=$key")
-    } catch (err: Throwable) {
-      Log.w(tag, "chat.subscribe failed sessionKey=$key err=${err.message ?: err::class.java.simpleName}")
-    }
-  }
-
   private fun buildPrompt(transcript: String): String {
     val lines = mutableListOf(
       "Talk Mode active. Reply in a concise, spoken tone.",
@@ -367,54 +364,15 @@ class TalkModeManager(
     return lines.joinToString("\n")
   }
 
-  private suspend fun sendChat(message: String, session: RuntimeSession): String {
-    val runId = UUID.randomUUID().toString()
-    val params =
-      buildJsonObject {
-        put("sessionKey", JsonPrimitive(mainSessionKey.ifBlank { "main" }))
-        put("message", JsonPrimitive(message))
-        put("thinking", JsonPrimitive("low"))
-        put("timeoutMs", JsonPrimitive(30_000))
-        put("idempotencyKey", JsonPrimitive(runId))
-      }
-    val res = session.request("chat.send", params.toString())
-    val parsed = parseRunId(res) ?: runId
-    if (parsed != runId) {
-      pendingRunId = parsed
-    }
-    return parsed
-  }
-
-  private suspend fun waitForChatFinal(runId: String): Boolean {
-    pendingFinal?.cancel()
-    val deferred = CompletableDeferred<Boolean>()
-    pendingRunId = runId
-    pendingFinal = deferred
-
-    val result =
-      withContext(Dispatchers.IO) {
-        try {
-          kotlinx.coroutines.withTimeout(120_000) { deferred.await() }
-        } catch (_: Throwable) {
-          false
-        }
-      }
-
-    if (!result) {
-      pendingFinal = null
-      pendingRunId = null
-    }
-    return result
-  }
-
   private suspend fun waitForAssistantText(
     session: RuntimeSession,
+    sessionId: String,
     sinceSeconds: Double,
     timeoutMs: Long,
   ): String? {
     val deadline = SystemClock.elapsedRealtime() + timeoutMs
     while (SystemClock.elapsedRealtime() < deadline) {
-      val text = fetchLatestAssistantText(session, sinceSeconds)
+      val text = fetchLatestAssistantText(session, sessionId, sinceSeconds)
       if (!text.isNullOrBlank()) return text
       delay(300)
     }
@@ -423,10 +381,10 @@ class TalkModeManager(
 
   private suspend fun fetchLatestAssistantText(
     session: RuntimeSession,
+    sessionId: String,
     sinceSeconds: Double? = null,
   ): String? {
-    val key = mainSessionKey.ifBlank { "main" }
-    val res = session.request("chat.history", "{\"sessionKey\":\"$key\"}")
+    val res = session.chatHistory(json, sessionId)
     val root = json.parseToJsonElement(res).asObjectOrNull() ?: return null
     val messages = root["messages"] as? JsonArray ?: return null
     for (item in messages.reversed()) {
@@ -850,11 +808,6 @@ class TalkModeManager(
       voiceAliases = emptyMap()
       defaultOutputFormat = defaultOutputFormatFallback
     }
-  }
-
-  private fun parseRunId(jsonString: String): String? {
-    val obj = json.parseToJsonElement(jsonString).asObjectOrNull() ?: return null
-    return obj["runId"].asStringOrNull()
   }
 
   private suspend fun streamTts(

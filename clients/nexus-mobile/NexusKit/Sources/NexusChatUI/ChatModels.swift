@@ -233,6 +233,18 @@ public struct NexusChatHistoryPayload: Codable, Sendable {
     public let sessionId: String?
     public let messages: [AnyCodable]?
     public let thinkingLevel: String?
+
+    public init(
+        sessionKey: String,
+        sessionId: String?,
+        messages: [AnyCodable]?,
+        thinkingLevel: String?)
+    {
+        self.sessionKey = sessionKey
+        self.sessionId = sessionId
+        self.messages = messages
+        self.thinkingLevel = thinkingLevel
+    }
 }
 
 public struct NexusSessionPreviewItem: Codable, Hashable, Sendable {
@@ -259,6 +271,17 @@ public struct NexusSessionsPreviewPayload: Codable, Sendable {
 public struct NexusChatSendResponse: Codable, Sendable {
     public let runId: String
     public let status: String
+    public let sessionId: String?
+
+    public init(
+        runId: String,
+        status: String,
+        sessionId: String? = nil)
+    {
+        self.runId = runId
+        self.status = status
+        self.sessionId = sessionId
+    }
 }
 
 public struct NexusChatEventPayload: Codable, Sendable {
@@ -267,6 +290,23 @@ public struct NexusChatEventPayload: Codable, Sendable {
     public let state: String?
     public let message: AnyCodable?
     public let errorMessage: String?
+    public let sessionId: String?
+
+    public init(
+        runId: String?,
+        sessionKey: String?,
+        state: String?,
+        message: AnyCodable?,
+        errorMessage: String?,
+        sessionId: String? = nil)
+    {
+        self.runId = runId
+        self.sessionKey = sessionKey
+        self.state = state
+        self.message = message
+        self.errorMessage = errorMessage
+        self.sessionId = sessionId
+    }
 }
 
 public struct NexusAgentEventPayload: Codable, Sendable, Identifiable {

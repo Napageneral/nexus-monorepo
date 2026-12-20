@@ -738,7 +738,12 @@ final class TalkModeManager: NSObject {
             self.logger.info(
                 "chat.send start sessionKey=\(sessionKey, privacy: .public) chars=\(prompt.count, privacy: .public)")
             RuntimeDiagnostics.log("talk: chat.send start sessionKey=\(sessionKey) chars=\(prompt.count)")
-            let runId = try await self.sendChat(prompt, runtime: runtime)
+            let stream = await runtime.subscribeServerEvents()
+            let queued = try await IOSRuntimeChatTransport(runtime: runtime).sendMessage(
+                sessionKey: sessionKey, message: prompt, thinking: "low",
+                idempotencyKey: UUID().uuidString, attachments: [])
+            guard let sessionId = queued.sessionId else { throw URLError(.cannotParseResponse) }
+            let runId = queued.runId
             self.logger.info("chat.send ok runId=\(runId, privacy: .public)")
             RuntimeDiagnostics.log("talk: chat.send ok runId=\(runId)")
             let shouldIncremental = self.shouldUseIncrementalTTS()
@@ -750,7 +755,8 @@ final class TalkModeManager: NSObject {
                     await self.streamAssistant(runId: runId, runtime: runtime)
                 }
             }
-            let completion = await self.waitForChatCompletion(runId: runId, runtime: runtime, timeoutSeconds: 120)
+            let completion = await self.waitForChatCompletion(
+                runId: runId, sessionId: sessionId, stream: stream, timeoutSeconds: 120)
             if completion == .timeout {
                 self.logger.warning(
                     "chat completion timeout runId=\(runId, privacy: .public); attempting history fallback")
@@ -774,7 +780,7 @@ final class TalkModeManager: NSObject {
             }
 
             var assistantText = try await self.waitForAssistantText(
-                runtime: runtime,
+                runtime: runtime, sessionId: sessionId,
                 since: startedAt,
                 timeoutSeconds: completion == .final ? 12 : 25)
             if assistantText == nil, shouldIncremental {
@@ -846,43 +852,23 @@ final class TalkModeManager: NSObject {
         }
     }
 
-    private func sendChat(_ message: String, runtime: RuntimeNodeSession) async throws -> String {
-        struct SendResponse: Decodable { let runId: String }
-        let payload: [String: Any] = [
-            "sessionKey": self.mainSessionKey,
-            "message": message,
-            "thinking": "low",
-            "timeoutMs": 30000,
-            "idempotencyKey": UUID().uuidString,
-        ]
-        let data = try JSONSerialization.data(withJSONObject: payload)
-        guard let json = String(bytes: data, encoding: .utf8) else {
-            throw NSError(
-                domain: "TalkModeManager",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to encode chat payload"])
-        }
-        let res = try await runtime.request(method: "chat.send", paramsJSON: json, timeoutSeconds: 30)
-        let decoded = try JSONDecoder().decode(SendResponse.self, from: res)
-        return decoded.runId
-    }
-
     private func waitForChatCompletion(
         runId: String,
-        runtime: RuntimeNodeSession,
-        timeoutSeconds: Int = 120) async -> ChatCompletionState
+        sessionId: String,
+        stream: AsyncStream<EventFrame>,
+        timeoutSeconds: Int) async -> ChatCompletionState
     {
-        let stream = await runtime.subscribeServerEvents(bufferingNewest: 200)
         return await withTaskGroup(of: ChatCompletionState.self) { group in
             group.addTask { [runId] in
                 for await evt in stream {
                     if Task.isCancelled { return .timeout }
                     guard evt.event == "chat", let payload = evt.payload else { continue }
-                    guard let chatEvent = try? RuntimePayloadDecoding.decode(payload, as: ChatEvent.self) else {
-                        continue
-                    }
-                    guard chatEvent.runid == runId else { continue }
-                    if let state = chatEvent.state.value as? String {
+                    guard let event = try? RuntimePayloadDecoding.decode(
+                        payload, as: IOSRuntimeChatTransport.LaneEvent.self),
+                        let chatEvent = event.completion else { continue }
+                    if chatEvent.state == "aborted", chatEvent.sessionId == sessionId { return .aborted }
+                    guard chatEvent.runId == runId else { continue }
+                    if let state = chatEvent.state {
                         switch state {
                         case "final": return .final
                         case "aborted": return .aborted
@@ -905,12 +891,13 @@ final class TalkModeManager: NSObject {
 
     private func waitForAssistantText(
         runtime: RuntimeNodeSession,
+        sessionId: String,
         since: Double,
         timeoutSeconds: Int) async throws -> String?
     {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
         while Date() < deadline {
-            if let text = try await self.fetchLatestAssistantText(runtime: runtime, since: since) {
+            if let text = try await self.fetchLatestAssistantText(runtime: runtime, sessionId: sessionId, since: since) {
                 return text
             }
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -918,11 +905,8 @@ final class TalkModeManager: NSObject {
         return nil
     }
 
-    private func fetchLatestAssistantText(runtime: RuntimeNodeSession, since: Double? = nil) async throws -> String? {
-        let res = try await runtime.request(
-            method: "chat.history",
-            paramsJSON: "{\"sessionKey\":\"\(self.mainSessionKey)\"}",
-            timeoutSeconds: 15)
+    private func fetchLatestAssistantText(runtime: RuntimeNodeSession, sessionId: String, since: Double?) async throws -> String? {
+        let res = try await IOSRuntimeChatTransport(runtime: runtime).history(sessionId: sessionId)
         guard let json = try JSONSerialization.jsonObject(with: res) as? [String: Any] else { return nil }
         guard let messages = json["messages"] as? [[String: Any]] else { return nil }
         for msg in messages.reversed() {

@@ -10,7 +10,7 @@ import (
 )
 
 func TestInfoIncludesControlAndSetupOperations(t *testing.T) {
-	adapterInfo, err := info(t.Context())
+	adapterInfo, err := info(context.Background())
 	if err != nil {
 		t.Fatalf("info() error: %v", err)
 	}
