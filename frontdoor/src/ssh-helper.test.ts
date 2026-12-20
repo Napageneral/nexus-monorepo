@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -78,6 +78,34 @@ for (const send of [
     expect(vi.getTimerCount()).toBe(0);
   });
 }
+
+it("requires remote staging before any install or upgrade POST", async () => {
+  vi.stubEnv("NEXUS_PACKAGE_STAGING_DIR", undefined);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  expect(await installPackageViaRuntimeHttp(target)).toMatchObject({
+    ok: false, error: "runtime_install_unreachable", detail: "no shared staging root",
+  });
+  expect(await upgradePackageViaRuntimeHttp(target)).toMatchObject({
+    ok: false, error: "runtime_upgrade_unreachable", detail: "no shared staging root",
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("copies into the host mount and posts the runtime path exactly once", async () => {
+  scratch = mkdtempSync(join(tmpdir(), "package-staging-"));
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetch);
+  const result = await installPackageViaRuntimeHttp({
+    ...target, stagingHostRoot: scratch, runtimeStagingRoot: "/runtime/staging",
+  });
+  expect(result.ok).toBe(true);
+  expect(fetch).toHaveBeenCalledOnce();
+  const body = JSON.parse(String(fetch.mock.calls[0][1].body));
+  const relative = `${body.operation_id}/app-fixture-1.tar.gz`;
+  expect(body.staged_artifact.server_path).toBe(`/runtime/staging/${relative}`);
+  expect(readFileSync(join(scratch, relative))).toEqual(readFileSync(target.localTarballPath));
+});
 
 it("closes a stuck SFTP transfer before dispatch", async () => {
   vi.useFakeTimers();

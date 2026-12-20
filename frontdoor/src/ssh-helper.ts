@@ -315,7 +315,10 @@ type Artifact = {
 };
 
 type SshDelivery = SshTarget & Artifact & { username?: string };
-type HttpDelivery = HttpTarget & Artifact;
+type HttpDelivery = HttpTarget & Artifact & {
+  stagingHostRoot?: string;
+  runtimeStagingRoot?: string;
+};
 
 type SshInstallOptions = SshDelivery & {
   version: string;
@@ -368,13 +371,22 @@ async function deliverViaHttp(
   version: string,
 ): Promise<PackageResult> {
   try {
+    // The POST carries a path, not the archive. Without a shared mount a
+    // remote runtime needs SCP before dispatch, while fallback is still safe.
+    const host = new URL(opts.runtimeUrl).hostname;
+    const local = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+    const shared = opts.stagingHostRoot || process.env.NEXUS_PACKAGE_STAGING_DIR?.trim();
+    if (!local && !shared) {
+      return { ok: false, error: `runtime_${operation}_unreachable`, detail: "no shared staging root" };
+    }
+    const hostRoot = shared || "/opt/nex/state/packages/staging";
+    const runtimeRoot = opts.runtimeStagingRoot || hostRoot;
     const operationId = `op-${randomUUID()}`;
-    const stagingRoot =
-      process.env.NEXUS_PACKAGE_STAGING_DIR?.trim() || "/opt/nex/state/packages/staging";
-    const stagedDir = `${stagingRoot.replace(/\/+$/g, "")}/${operationId}`;
-    const stagedPath = `${stagedDir}/${opts.kind}-${opts.packageId}-${version}.tar.gz`;
+    const filename = `${opts.kind}-${opts.packageId}-${version}.tar.gz`;
+    const stagedDir = `${hostRoot.replace(/\/+$/g, "")}/${operationId}`;
+    const stagedPath = `${runtimeRoot.replace(/\/+$/g, "")}/${operationId}/${filename}`;
     fs.mkdirSync(stagedDir, { recursive: true });
-    fs.copyFileSync(opts.localTarballPath, stagedPath);
+    fs.copyFileSync(opts.localTarballPath, `${stagedDir}/${filename}`);
 
     const sha256 = await hashFileSha256(opts.localTarballPath);
     const stats = fs.statSync(opts.localTarballPath);
