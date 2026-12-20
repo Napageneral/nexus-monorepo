@@ -16,6 +16,17 @@ import { MOONSLEEP_SUPPLY_LOOP_PROFILE } from "./moonsleep-supply-loops-contract
 import { recordId, intakeContext, gmailRecord, alibabaRecord } from "./intake.test-fixture.js";
 
 describe("MoonSleep supply intake", () => {
+  it("rejects an empty supply intake batch before invoking the runtime", async () => {
+    const { ctx, invoke } = intakeContext({ id: recordId }, "gmail");
+    ctx.input = { events: [] };
+
+    await expect(executeMoonSleepSupplyIntake(ctx)).rejects.toMatchObject({
+      message: "supply intake requires event or events",
+      retryable: false,
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("keeps relay message keys stable but rejects a non-string Reply-To as an anchor", async () => {
     const record = gmailRecord({
       from: "contact@mail.moonsleep.co",

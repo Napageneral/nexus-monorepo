@@ -198,9 +198,10 @@ async function readRecord(
 
 function eventFromInput(input: Record<string, unknown>): RuntimeEvent[] {
   if (Array.isArray(input.events)) {
-    return input.events.map((event) => asObject(event));
-  }
-  if (input.event) {
+    if (input.events.length > 0) {
+      return input.events.map((event) => asObject(event));
+    }
+  } else if (input.event) {
     return [asObject(input.event)];
   }
   throw nonRetryable("customer intake requires event or events");
