@@ -24,26 +24,9 @@ function normalizePlanId(raw: string | undefined): string {
   return planId;
 }
 
-function toBase64(input: Buffer): string {
-  return input.toString("base64");
-}
-
-function safeCompareHex(aHex: string, bHex: string): boolean {
-  const a = Buffer.from(aHex, "hex");
-  const b = Buffer.from(bHex, "hex");
-  if (a.length !== b.length) {
-    return false;
-  }
-  return timingSafeEqual(a, b);
-}
-
-function safeCompareBase64(aBase64: string, bBase64: string): boolean {
-  const a = Buffer.from(aBase64, "base64");
-  const b = Buffer.from(bBase64, "base64");
-  if (a.length !== b.length) {
-    return false;
-  }
-  return timingSafeEqual(a, b);
+function matchesSignature(expected: Buffer, signature: string, encoding: "hex" | "base64"): boolean {
+  const actual = Buffer.from(signature, encoding);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
 function hmacSha256(secret: string, payload: string): Buffer {
@@ -265,66 +248,37 @@ export function verifyWebhookAndParseEvent(params: {
 }): BillingWebhookEvent {
   const provider = params.config.billing.provider;
   const secret = params.config.billing.webhookSecret;
-  if (!secret) {
+  if (!secret || provider === "none") {
     throw new Error("billing_unconfigured");
   }
-  if (provider === "none") {
-    throw new Error("billing_unconfigured");
+
+  function header(name: string): string {
+    const value = params.headers[name];
+    const first = Array.isArray(value) ? value[0] : value;
+    return String(first || "").trim();
   }
 
   if (provider === "mock") {
-    const timestampRaw = Array.isArray(params.headers["x-frontdoor-webhook-timestamp"])
-      ? params.headers["x-frontdoor-webhook-timestamp"][0]
-      : params.headers["x-frontdoor-webhook-timestamp"];
-    const signatureRaw = Array.isArray(params.headers["x-frontdoor-webhook-signature"])
-      ? params.headers["x-frontdoor-webhook-signature"][0]
-      : params.headers["x-frontdoor-webhook-signature"];
-    const timestamp = String(timestampRaw || "").trim();
-    const signature = String(signatureRaw || "").trim();
+    const timestamp = header("x-frontdoor-webhook-timestamp");
+    const signature = header("x-frontdoor-webhook-signature");
     if (!timestamp || !signature) {
       throw new Error("invalid_webhook_signature");
     }
-    const signedPayload = `${timestamp}.${params.rawBody}`;
-    const expected = toBase64(hmacSha256(secret, signedPayload));
-    if (!safeCompareBase64(expected, signature)) {
+    const expected = hmacSha256(secret, `${timestamp}.${params.rawBody}`);
+    if (!matchesSignature(expected, signature, "base64")) {
       throw new Error("invalid_webhook_signature");
     }
-    const parsed = JSON.parse(params.rawBody) as Record<string, unknown>;
-    const eventId = typeof parsed.id === "string" ? parsed.id.trim() : "";
-    const eventType = typeof parsed.type === "string" ? parsed.type.trim() : "";
-    const serverId =
-      typeof parsed.server_id === "string" && parsed.server_id.trim()
-        ? parsed.server_id.trim()
-        : undefined;
-    if (!eventId || !eventType) {
-      throw new Error("invalid_webhook_payload");
+  } else {
+    const { timestamp, v1Signatures } = parseStripeSignatureHeader(header("stripe-signature"));
+    if (!timestamp || v1Signatures.length === 0) {
+      throw new Error("invalid_webhook_signature");
     }
-    return {
-      provider: "mock",
-      eventId,
-      eventType,
-      serverId,
-      payload: parsed,
-    };
+    const expected = hmacSha256(secret, `${timestamp}.${params.rawBody}`);
+    if (!v1Signatures.some((candidate) => matchesSignature(expected, candidate, "hex"))) {
+      throw new Error("invalid_webhook_signature");
+    }
   }
 
-  const stripeSignatureHeaderRaw = Array.isArray(params.headers["stripe-signature"])
-    ? params.headers["stripe-signature"][0]
-    : params.headers["stripe-signature"];
-  const stripeSignatureHeader = String(stripeSignatureHeaderRaw || "").trim();
-  if (!stripeSignatureHeader) {
-    throw new Error("invalid_webhook_signature");
-  }
-  const parsedHeader = parseStripeSignatureHeader(stripeSignatureHeader);
-  if (!parsedHeader.timestamp || parsedHeader.v1Signatures.length === 0) {
-    throw new Error("invalid_webhook_signature");
-  }
-  const signedPayload = `${parsedHeader.timestamp}.${params.rawBody}`;
-  const expected = hmacSha256(secret, signedPayload).toString("hex");
-  const valid = parsedHeader.v1Signatures.some((candidate) => safeCompareHex(expected, candidate));
-  if (!valid) {
-    throw new Error("invalid_webhook_signature");
-  }
   const parsed = JSON.parse(params.rawBody) as Record<string, unknown>;
   const eventId = typeof parsed.id === "string" ? parsed.id.trim() : "";
   const eventType = typeof parsed.type === "string" ? parsed.type.trim() : "";
@@ -332,10 +286,12 @@ export function verifyWebhookAndParseEvent(params: {
     throw new Error("invalid_webhook_payload");
   }
   return {
-    provider: "stripe",
+    provider: provider === "mock" ? "mock" : "stripe",
     eventId,
     eventType,
-    serverId: resolveServerIdFromStripeObject(parsed),
+    serverId: provider === "mock"
+      ? (typeof parsed.server_id === "string" && parsed.server_id.trim()) || undefined
+      : resolveServerIdFromStripeObject(parsed),
     payload: parsed,
   };
 }

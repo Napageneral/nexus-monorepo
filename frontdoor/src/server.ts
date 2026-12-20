@@ -2778,7 +2778,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     };
   }
 
-  function buildServerApiPayload(server: ServerRecord): Record<string, unknown> {
+  function serverSummary(server: ServerRecord) {
     return {
       server_id: server.serverId,
       display_name: server.displayName,
@@ -2787,6 +2787,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       status: server.status,
       server_class: server.serverClass,
       deployment_class: server.deploymentClass,
+    };
+  }
+
+  function buildServerApiPayload(server: ServerRecord): Record<string, unknown> {
+    return {
+      ...serverSummary(server),
       plan: server.plan,
       runtime_public_base_url: getServerPublicUrl(server),
       backup_enabled: server.backupEnabled,
@@ -2829,9 +2835,16 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     return null;
   }
 
-  function parsePackageHostingPolicy(manifestJson: string): PackageHostingPolicy {
+  const defaultHostingPolicy: PackageHostingPolicy = {
+    requiredServerClass: "standard",
+    deploymentClass: "customer_server",
+  };
+
+  function getPackageHostingPolicyForRelease(releaseId: string): PackageHostingPolicy {
+    const release = store.getPackageRelease(releaseId);
+    if (!release) return defaultHostingPolicy;
     try {
-      const manifest = JSON.parse(manifestJson) as {
+      const manifest = JSON.parse(release.manifestJson) as {
         hosting?: {
           required_server_class?: unknown;
           deployment_class?: unknown;
@@ -2848,33 +2861,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         deploymentClass,
       };
     } catch {
-      return {
-        requiredServerClass: "standard",
-        deploymentClass: "customer_server",
-      };
+      return defaultHostingPolicy;
     }
-  }
-
-  function getPackageHostingPolicyForRelease(releaseId: string): PackageHostingPolicy {
-    const release = store.getPackageRelease(releaseId);
-    if (!release) {
-      return {
-        requiredServerClass: "standard",
-        deploymentClass: "customer_server",
-      };
-    }
-    return parsePackageHostingPolicy(release.manifestJson);
   }
 
   function getTopLevelAppHostingPolicy(appId: string): PackageHostingPolicy {
-    const variant = store.getLatestPackageReleaseVariant("app", appId);
-    if (!variant) {
-      return {
-        requiredServerClass: "standard",
-        deploymentClass: "customer_server",
-      };
-    }
-    return getPackageHostingPolicyForRelease(variant.releaseId);
+    return getRequestedPackageHostingPolicy("app", appId, "latest");
   }
 
   function getRequestedPackageHostingPolicy(
@@ -2887,13 +2879,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       normalizedVersion === "latest"
         ? store.getLatestPackageReleaseVariant(kind, packageId)
         : store.getPackageReleaseVariant(kind, packageId, normalizedVersion);
-    if (!variant) {
-      return {
-        requiredServerClass: "standard",
-        deploymentClass: "customer_server",
-      };
-    }
-    return getPackageHostingPolicyForRelease(variant.releaseId);
+    return variant ? getPackageHostingPolicyForRelease(variant.releaseId) : defaultHostingPolicy;
   }
 
   function serverSatisfiesRequiredServerClass(
@@ -5812,6 +5798,38 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         client_ip: clientIp,
       });
     });
+    function sendRuntimeTokens(
+      session: SessionRecord,
+      body: { client_id?: string; server_id?: string },
+      rotatedToken?: string,
+    ) {
+      const context = resolveActiveServerContext(session, readOptionalString(body.server_id));
+      if (!context.ok) return sendContextError(res, context);
+      const refreshing = rotatedToken !== undefined;
+      const tokenSession = refreshing
+        ? context.session
+        : ensurePersistentSession({ session: context.session, sessions });
+      sendJson(res, 200, {
+        ok: true,
+        ...buildRuntimeTokenResponse({
+          config,
+          req,
+          session: tokenSession,
+          refreshToken: rotatedToken ?? sessions.issueRefreshToken(tokenSession.id),
+          serverId: context.server.serverId,
+          tenant: context.serverRuntime,
+          principal: context.principal,
+          clientId: readOptionalString(body.client_id),
+        }),
+      });
+      logFrontdoorEvent(refreshing ? "runtime_token_refreshed" : "runtime_token_issued", {
+        request_id: requestId,
+        user_id: context.principal.userId,
+        server_id: context.server.serverId,
+        audience: "runtime-api",
+      });
+    }
+
     function serverRouteRequest(match: RegExpMatchArray) {
       const session = readSession({ req, config, sessions, store });
       if (!session) return requestFailure(401, "unauthorized");
@@ -6590,13 +6608,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           items: servers.map((server) => {
             const appInstalls = store.getServerEffectiveAppInstalls(server.serverId);
             return {
-              server_id: server.serverId,
-              display_name: server.displayName,
-              generated_name: server.generatedName || deterministicServerNameFromId(server.serverId),
-              account_id: server.accountId,
-              status: server.status,
-              server_class: server.serverClass,
-              deployment_class: server.deploymentClass,
+              ...serverSummary(server),
               plan: server.plan,
               app_count: appInstalls.length,
               installed_app_ids: appInstalls
@@ -6705,15 +6717,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           }
           sendJson(res, 200, {
             ok: true,
-            server: {
-              server_id: server.serverId,
-              display_name: server.displayName,
-              generated_name: server.generatedName || deterministicServerNameFromId(server.serverId),
-              account_id: server.accountId,
-              status: server.status,
-              server_class: server.serverClass,
-              deployment_class: server.deploymentClass,
-            },
+            server: serverSummary(server),
           });
         } catch (error) {
           sendJsonError(res, 400, String(error));
@@ -9023,42 +9027,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       }
 
       if (method === "POST" && pathname === "/api/runtime/token") {
-        const rawSession = readSession({ req, config, sessions, store });
-        if (!rawSession) return sendJsonError(res, 401, "unauthorized");
-        if (!applyRateLimit(res, tokenEndpointLimiter, `token:endpoint:${rawSession.id}`, "token_rate_limited")) return;
+        const session = readSession({ req, config, sessions, store });
+        if (!session) return sendJsonError(res, 401, "unauthorized");
+        if (!applyRateLimit(res, tokenEndpointLimiter, `token:endpoint:${session.id}`, "token_rate_limited")) return;
         const body = (await readJsonBody<{ client_id?: string; server_id?: string }>(req)) ?? {};
-        const clientId = typeof body.client_id === "string" ? body.client_id.trim() : "";
-        const requestedServerId =
-          (typeof body.server_id === "string" ? body.server_id.trim() : "") ||
-          undefined;
-        const context = resolveActiveServerContext(rawSession, requestedServerId);
-        if (!context.ok) return sendContextError(res, context);
-        const persistentSession = ensurePersistentSession({
-          session: context.session,
-          sessions,
-        });
-        const refreshToken = sessions.issueRefreshToken(persistentSession.id);
-        const tenant = context.serverRuntime;
-        sendJson(res, 200, {
-          ok: true,
-          ...buildRuntimeTokenResponse({
-            config,
-            req,
-            session: persistentSession,
-            refreshToken,
-            serverId: context.server.serverId,
-            tenant,
-            principal: context.principal,
-            clientId: clientId || undefined,
-          }),
-        });
-        logFrontdoorEvent("runtime_token_issued", {
-          request_id: requestId,
-          user_id: context.principal.userId,
-          server_id: context.server.serverId,
-          audience: "runtime-api",
-        });
-        return;
+        return sendRuntimeTokens(session, body);
       }
 
       if (method === "POST" && pathname === "/api/runtime/token/refresh") {
@@ -9068,37 +9041,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           client_id?: string;
           server_id?: string;
         }>(req)) ?? {};
-        const refreshToken = typeof body.refresh_token === "string" ? body.refresh_token.trim() : "";
-        const clientId = typeof body.client_id === "string" ? body.client_id.trim() : "";
-        const requestedServerId =
-          (typeof body.server_id === "string" ? body.server_id.trim() : "") ||
-          undefined;
-        if (!refreshToken) return sendJsonError(res, 400, "missing_refresh_token");
-        const rotated = sessions.rotateRefreshToken(refreshToken);
+        const token = normalizeText(body.refresh_token);
+        if (!token) return sendJsonError(res, 400, "missing_refresh_token");
+        const rotated = sessions.rotateRefreshToken(token);
         if (!rotated) return sendJsonError(res, 401, "invalid_refresh_token");
-        const context = resolveActiveServerContext(rotated.session, requestedServerId);
-        if (!context.ok) return sendContextError(res, context);
-        const tenant = context.serverRuntime;
-        sendJson(res, 200, {
-          ok: true,
-          ...buildRuntimeTokenResponse({
-            config,
-            req,
-            session: context.session,
-            refreshToken: rotated.nextRefreshToken,
-            serverId: context.server.serverId,
-            tenant,
-            principal: context.principal,
-            clientId: clientId || undefined,
-          }),
-        });
-        logFrontdoorEvent("runtime_token_refreshed", {
-          request_id: requestId,
-          user_id: context.principal.userId,
-          server_id: context.server.serverId,
-          audience: "runtime-api",
-        });
-        return;
+        return sendRuntimeTokens(rotated.session, body, rotated.nextRefreshToken);
       }
 
       if (method === "POST" && pathname === "/api/runtime/token/revoke") {
@@ -9319,106 +9266,48 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         return;
       }
 
-      if (pathname.startsWith("/auth/")) {
-        if (method !== "GET") return sendJsonError(res, 405, "method_not_allowed");
+      const isAuthRoute = pathname.startsWith("/auth/");
+      const isRuntimeRoute = pathname === "/runtime" || pathname.startsWith("/runtime/");
+      const isAppRoute = pathname === "/app" || pathname.startsWith("/app/");
+      const isAssetRoute = pathname.startsWith("/_next/");
+      if (isAuthRoute || isRuntimeRoute || isAppRoute || isAssetRoute) {
+        if (isAuthRoute && method !== "GET") return sendJsonError(res, 405, "method_not_allowed");
         const session = readSession({ req, config, sessions, store });
         if (!session) return sendJsonError(res, 401, "unauthorized");
         if (!applyRateLimit(res, proxyRequestLimiter, `proxy:${session.id}`, "proxy_rate_limited")) return;
-        const requestedServerId =
-          (url.searchParams.get("server_id") ?? "").trim() || undefined;
+        const requestedServerId = readOptionalString(url.searchParams.get("server_id"));
         const context = resolveActiveServerContext(session, requestedServerId);
         if (!context.ok) return sendContextError(res, context);
-        proxyRuntimeRequest({
+
+        const proxy = {
           req,
           res,
           url,
           session: context.session,
           principal: context.principal,
           runtime: context.serverRuntime,
-          route: "app",
-        });
-        return;
-      }
-
-      if (
-        pathname === "/runtime" ||
-        pathname.startsWith("/runtime/") ||
-        pathname === "/app" ||
-        pathname.startsWith("/app/")
-      ) {
-        const isRuntimeRoute = pathname === "/runtime" || pathname.startsWith("/runtime/");
-        const isAppRoute = !isRuntimeRoute;
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        if (!applyRateLimit(res, proxyRequestLimiter, `proxy:${session.id}`, "proxy_rate_limited")) return;
-        const requestedServerId =
-          (url.searchParams.get("server_id") ?? "").trim() || undefined;
-        const context = resolveActiveServerContext(session, requestedServerId);
-        if (!context.ok) return sendContextError(res, context);
+        };
+        if (isAssetRoute) {
+          const appId = parseAppIdFromRefererPath({ req, baseUrl: config.baseUrl });
+          if (!appId) return sendJsonError(res, 404, "app_asset_context_missing");
+          proxy.url = new URL(url.toString());
+          proxy.url.pathname = `/app/${encodeURIComponent(appId)}${pathname}`;
+        }
         if (isAppRoute && isAppDocumentRequest(req, pathname)) {
+          const document = {
+            ...proxy,
+            serverId: context.server.serverId,
+            server: context.server,
+            accountId: context.accountId,
+          };
           if (isEmbeddedAppRequest(url)) {
-            await proxyRuntimeEmbeddedAppDocument({
-              req,
-              res,
-              url,
-              session: context.session,
-              principal: context.principal,
-              runtime: context.serverRuntime,
-              serverId: context.server.serverId,
-              server: context.server,
-              accountId: context.accountId,
-            });
+            await proxyRuntimeEmbeddedAppDocument(document);
           } else {
-            renderAppShellDocument({
-              req,
-              res,
-              url,
-              session: context.session,
-              principal: context.principal,
-              runtime: context.serverRuntime,
-              serverId: context.server.serverId,
-              server: context.server,
-              accountId: context.accountId,
-            });
+            renderAppShellDocument(document);
           }
           return;
         }
-        proxyRuntimeRequest({
-          req,
-          res,
-          url,
-          session: context.session,
-          principal: context.principal,
-          runtime: context.serverRuntime,
-          route: isRuntimeRoute ? "runtime" : "app",
-        });
-        return;
-      }
-
-      if (pathname.startsWith("/_next/")) {
-        const session = readSession({ req, config, sessions, store });
-        if (!session) return sendJsonError(res, 401, "unauthorized");
-        if (!applyRateLimit(res, proxyRequestLimiter, `proxy:${session.id}`, "proxy_rate_limited")) return;
-        const requestedServerId =
-          (url.searchParams.get("server_id") ?? "").trim() || undefined;
-        const context = resolveActiveServerContext(session, requestedServerId);
-        if (!context.ok) return sendContextError(res, context);
-        const appIdFromReferer = parseAppIdFromRefererPath({
-          req,
-          baseUrl: config.baseUrl,
-        });
-        if (!appIdFromReferer) return sendJsonError(res, 404, "app_asset_context_missing");
-        const appAssetUrl = new URL(url.toString());
-        appAssetUrl.pathname = `/app/${encodeURIComponent(appIdFromReferer)}${pathname}`;
-        proxyRuntimeRequest({
-          req,
-          res,
-          url: appAssetUrl,
-          session: context.session,
-          principal: context.principal,
-          runtime: context.serverRuntime,
-          route: "app",
-        });
+        proxyRuntimeRequest({ ...proxy, route: isRuntimeRoute ? "runtime" : "app" });
         return;
       }
 
