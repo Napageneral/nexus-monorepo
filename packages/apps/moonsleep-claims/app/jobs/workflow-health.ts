@@ -70,26 +70,21 @@ async function latestCompletedSource(params: {
 }
 
 async function jobRunCounts(ctx: JobScriptContext, jobDefinitionId: string) {
-  const statuses = ["queued", "running"] as const;
-  const counts = await Promise.all(
-    statuses.map(async (status) => {
-      const listed = await ctx.invoke<{ runs?: JobRun[] }>("jobs.runs.list", {
-        job_definition_id: jobDefinitionId,
-        status,
-        limit: 1_000,
-        offset: 0,
-      });
-      return [status, Array.isArray(listed.runs) ? listed.runs.length : 0] as const;
-    }),
-  );
-  const failed = await ctx.invoke<{ idempotency?: unknown[] }>("jobs.idempotency.list", {
+  const page = (status: string) => ({
     job_definition_id: jobDefinitionId,
-    status: "failed",
+    status,
     limit: 1_000,
     offset: 0,
   });
+  async function countRuns(status: string) {
+    const listed = await ctx.invoke<{ runs?: JobRun[] }>("jobs.runs.list", page(status));
+    return Array.isArray(listed.runs) ? listed.runs.length : 0;
+  }
+  const [queued, running] = await Promise.all([countRuns("queued"), countRuns("running")]);
+  const failed = await ctx.invoke<{ idempotency?: unknown[] }>("jobs.idempotency.list", page("failed"));
   return {
-    ...(Object.fromEntries(counts) as Record<(typeof statuses)[number], number>),
+    queued,
+    running,
     failed: Array.isArray(failed.idempotency) ? failed.idempotency.length : 0,
   };
 }

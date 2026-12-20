@@ -212,20 +212,17 @@ func nameNeedsUpdate(existingName string, identifier string) bool {
 		return true
 	}
 	// Looks like a phone number? (strip punctuation and check digits)
-	clean := existingName
-	replacer := strings.NewReplacer("+", "", "-", "", " ", "", "(", "", ")", "")
-	clean = replacer.Replace(clean)
-	allDigits := clean != "" && isAllDigits(clean)
-	return allDigits
-}
-
-func isAllDigits(s string) bool {
-	for _, r := range s {
+	sawDigit := false
+	for _, r := range existingName {
+		if strings.ContainsRune("+- ()", r) {
+			continue
+		}
 		if r < '0' || r > '9' {
 			return false
 		}
+		sawDigit = true
 	}
-	return true
+	return sawDigit
 }
 
 // HydrateContactNamesFromAddressBook is the public entrypoint used by ETL.

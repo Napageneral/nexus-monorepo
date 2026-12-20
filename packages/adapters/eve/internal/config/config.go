@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -63,54 +64,29 @@ func Load() *Config {
 	// You can always override these with:
 	// - EVE_GEMINI_ANALYSIS_MODEL
 	// - EVE_GEMINI_EMBED_MODEL
-	analysisModel := "gemini-3-flash-preview"
-	embedModel := "gemini-embedding-001"
-	geminiAPIKey := ""
+	const defaultAnalysisModel = "gemini-3-flash-preview"
+	const defaultEmbedModel = "gemini-embedding-001"
 	// RPM defaults:
 	// 0 = auto (recommended). When unset, Eve empirically probes the safe RPM using 429/timeout signals.
-	analysisRPM := 0
-	embedRPM := 0
+	rate := func(key string, fallback int) int {
+		if n, err := strconv.Atoi(os.Getenv(key)); err == nil && n >= 0 {
+			return n
+		}
+		return max(0, fallback)
+	}
 
 	// Load from config.json if it exists
 	fileCfg := loadFileConfig(configPath)
-	if fileCfg != nil {
-		if fileCfg.AnalysisModel != "" {
-			analysisModel = fileCfg.AnalysisModel
-		}
-		if fileCfg.EmbedModel != "" {
-			embedModel = fileCfg.EmbedModel
-		}
-		if fileCfg.GeminiAPIKey != "" {
-			geminiAPIKey = fileCfg.GeminiAPIKey
-		}
-		if fileCfg.AnalysisRPM > 0 {
-			analysisRPM = fileCfg.AnalysisRPM
-		}
-		if fileCfg.EmbedRPM > 0 {
-			embedRPM = fileCfg.EmbedRPM
-		}
+	if fileCfg == nil {
+		fileCfg = &FileConfig{}
 	}
 
 	// Env vars override everything
-	if envKey := os.Getenv("GEMINI_API_KEY"); envKey != "" {
-		geminiAPIKey = envKey
-	}
-	if envModel := os.Getenv("EVE_GEMINI_ANALYSIS_MODEL"); envModel != "" {
-		analysisModel = envModel
-	}
-	if envEmbed := os.Getenv("EVE_GEMINI_EMBED_MODEL"); envEmbed != "" {
-		embedModel = envEmbed
-	}
-	if v := os.Getenv("EVE_GEMINI_ANALYSIS_RPM"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			analysisRPM = n
-		}
-	}
-	if v := os.Getenv("EVE_GEMINI_EMBED_RPM"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			embedRPM = n
-		}
-	}
+	geminiAPIKey := cmp.Or(os.Getenv("GEMINI_API_KEY"), fileCfg.GeminiAPIKey)
+	analysisModel := cmp.Or(os.Getenv("EVE_GEMINI_ANALYSIS_MODEL"), fileCfg.AnalysisModel, defaultAnalysisModel)
+	embedModel := cmp.Or(os.Getenv("EVE_GEMINI_EMBED_MODEL"), fileCfg.EmbedModel, defaultEmbedModel)
+	analysisRPM := rate("EVE_GEMINI_ANALYSIS_RPM", fileCfg.AnalysisRPM)
+	embedRPM := rate("EVE_GEMINI_EMBED_RPM", fileCfg.EmbedRPM)
 
 	cfg := &Config{
 		AppDir:        appDir,

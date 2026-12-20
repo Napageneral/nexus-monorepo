@@ -44,43 +44,28 @@ func normalizeIdentifier(identifier string) (normalized string, typ string) {
 // This is intentionally not a full NSAttributedString decoder; it is a pragmatic
 // extraction of the embedded NSString content that ChatStats relied on.
 func decodeAttributedBody(attributedBody []byte) string {
-	if len(attributedBody) == 0 {
-		return ""
-	}
-
 	// NOTE: Python used .decode('utf-8', errors='surrogateescape') and then searched
 	// for ASCII markers. In Go, treating bytes as string preserves raw bytes for
 	// substring search of ASCII markers.
 	s := string(attributedBody)
 
-	if !strings.Contains(s, "NSNumber") {
-		return ""
-	}
-
 	// Take everything before NSNumber
-	if idx := strings.Index(s, "NSNumber"); idx >= 0 {
-		s = s[:idx]
+	s, _, found := strings.Cut(s, "NSNumber")
+	if !found {
+		return ""
 	}
 
 	// Take everything after NSString
-	if !strings.Contains(s, "NSString") {
+	_, s, found = strings.Cut(s, "NSString")
+	if !found {
 		return ""
 	}
-	parts := strings.SplitN(s, "NSString", 2)
-	if len(parts) != 2 {
-		return ""
-	}
-	s = parts[1]
 
 	// Take everything before NSDictionary
-	if !strings.Contains(s, "NSDictionary") {
+	s, _, found = strings.Cut(s, "NSDictionary")
+	if !found {
 		return ""
 	}
-	parts = strings.SplitN(s, "NSDictionary", 2)
-	if len(parts) != 2 {
-		return ""
-	}
-	s = parts[0]
 
 	// ChatStats slices [6:-12] and then .strip()
 	runes := []rune(s)
