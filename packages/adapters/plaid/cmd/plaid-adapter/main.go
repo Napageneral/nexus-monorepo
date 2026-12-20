@@ -27,6 +27,50 @@ func main() {
 func adapterConfig() nexadapter.DefineAdapterConfig[*provider.Client] {
 	readOnly := false
 	connectionOptional := false
+	methods := map[string]nexadapter.DeclaredMethod[*provider.Client]{
+		"plaid.institutions.coverage": {
+			Description:        "Probe Plaid institution product coverage by institution id or search query without an Item credential.",
+			ConnectionRequired: &connectionOptional,
+			Params:             institutionCoverageParamsSchema(),
+			Response:           objectResponseSchema("credential_bindings", "institutions"),
+			Handler:            institutionCoverage,
+		},
+		"plaid.item.get": {
+			Description: "Read the Plaid Item and transaction update status for the bound connection.",
+			Params:      emptyParamsSchema(),
+			Response:    objectResponseSchema("evidence", "credential_bindings", "item", "raw"),
+			Handler:     getItem,
+		},
+		"plaid.accounts.list": {
+			Description: "Read accounts and provider-reported balances for the bound Plaid Item.",
+			Params:      emptyParamsSchema(),
+			Response:    objectResponseSchema("evidence", "credential_bindings", "accounts", "raw"),
+			Handler:     getAccounts,
+		},
+		"plaid.accounts.balance.get": {
+			Description: "Request a real-time balance snapshot for all or selected provider accounts.",
+			Params:      accountFilterParamsSchema(),
+			Response:    objectResponseSchema("evidence", "credential_bindings", "accounts", "raw"),
+			Handler:     getBalance,
+		},
+		"plaid.liabilities.get": {
+			Description: "Read credit-card liability facts for all or selected provider accounts.",
+			Params:      accountFilterParamsSchema(),
+			Response:    objectResponseSchema("evidence", "credential_bindings", "credit", "raw"),
+			Handler:     getLiabilities,
+		},
+		"plaid.transactions.sync": {
+			Description: "Read transaction changes after a cursor, restart concurrent provider mutations, and return explicit non-committable terminal evidence on any fetched-page failure.",
+			Params:      transactionSyncParamsSchema(),
+			Response:    objectResponseSchema("credential_bindings", "completion_state", "cursor_commit_allowed", "next_cursor", "pages", "restarts", "added", "modified", "removed", "changes", "page_evidence", "raw_pages", "restart_evidence", "terminal_error"),
+			Handler:     syncTransactions,
+		},
+	}
+	for name, method := range methods {
+		method.Action = "read"
+		method.MutatesRemote = &readOnly
+		methods[name] = method
+	}
 	return nexadapter.DefineAdapterConfig[*provider.Client]{
 		Platform:          platformID,
 		Name:              adapterName,
@@ -84,57 +128,7 @@ func adapterConfig() nexadapter.DefineAdapterConfig[*provider.Client] {
 		Ingest: nexadapter.IngestHandlers[*provider.Client]{
 			Monitor: monitor,
 		},
-		Methods: map[string]nexadapter.DeclaredMethod[*provider.Client]{
-			"plaid.institutions.coverage": nexadapter.Method(nexadapter.DeclaredMethod[*provider.Client]{
-				Description:        "Probe Plaid institution product coverage by institution id or search query without an Item credential.",
-				Action:             "read",
-				ConnectionRequired: &connectionOptional,
-				MutatesRemote:      &readOnly,
-				Params:             institutionCoverageParamsSchema(),
-				Response:           objectResponseSchema("credential_bindings", "institutions"),
-				Handler:            institutionCoverage,
-			}),
-			"plaid.item.get": nexadapter.Method(nexadapter.DeclaredMethod[*provider.Client]{
-				Description:   "Read the Plaid Item and transaction update status for the bound connection.",
-				Action:        "read",
-				MutatesRemote: &readOnly,
-				Params:        emptyParamsSchema(),
-				Response:      objectResponseSchema("evidence", "credential_bindings", "item", "raw"),
-				Handler:       getItem,
-			}),
-			"plaid.accounts.list": nexadapter.Method(nexadapter.DeclaredMethod[*provider.Client]{
-				Description:   "Read accounts and provider-reported balances for the bound Plaid Item.",
-				Action:        "read",
-				MutatesRemote: &readOnly,
-				Params:        emptyParamsSchema(),
-				Response:      objectResponseSchema("evidence", "credential_bindings", "accounts", "raw"),
-				Handler:       getAccounts,
-			}),
-			"plaid.accounts.balance.get": nexadapter.Method(nexadapter.DeclaredMethod[*provider.Client]{
-				Description:   "Request a real-time balance snapshot for all or selected provider accounts.",
-				Action:        "read",
-				MutatesRemote: &readOnly,
-				Params:        accountFilterParamsSchema(),
-				Response:      objectResponseSchema("evidence", "credential_bindings", "accounts", "raw"),
-				Handler:       getBalance,
-			}),
-			"plaid.liabilities.get": nexadapter.Method(nexadapter.DeclaredMethod[*provider.Client]{
-				Description:   "Read credit-card liability facts for all or selected provider accounts.",
-				Action:        "read",
-				MutatesRemote: &readOnly,
-				Params:        accountFilterParamsSchema(),
-				Response:      objectResponseSchema("evidence", "credential_bindings", "credit", "raw"),
-				Handler:       getLiabilities,
-			}),
-			"plaid.transactions.sync": nexadapter.Method(nexadapter.DeclaredMethod[*provider.Client]{
-				Description:   "Read transaction changes after a cursor, restart concurrent provider mutations, and return explicit non-committable terminal evidence on any fetched-page failure.",
-				Action:        "read",
-				MutatesRemote: &readOnly,
-				Params:        transactionSyncParamsSchema(),
-				Response:      objectResponseSchema("credential_bindings", "completion_state", "cursor_commit_allowed", "next_cursor", "pages", "restarts", "added", "modified", "removed", "changes", "page_evidence", "raw_pages", "restart_evidence", "terminal_error"),
-				Handler:       syncTransactions,
-			}),
-		},
+		Methods: methods,
 	}
 }
 
@@ -165,28 +159,15 @@ func resolveClient(ctx nexadapter.AdapterRuntimeContext) (*provider.Client, erro
 	if err != nil {
 		return nil, err
 	}
-	secretDefault := "PLAID_SANDBOX_SECRET"
-	secretFileDefault := "PLAID_SANDBOX_SECRET_FILE"
-	if environment == "production" {
-		secretDefault = "PLAID_PRODUCTION_SECRET"
-		secretFileDefault = "PLAID_PRODUCTION_SECRET_FILE"
-	} else if environment == "development" {
-		secretDefault = "PLAID_DEVELOPMENT_SECRET"
-		secretFileDefault = "PLAID_DEVELOPMENT_SECRET_FILE"
-	}
-	secretEnv, err := configEnvironmentName(
-		ctx.Runtime,
-		"app_secret_env",
-		secretDefault,
-		secretDefault,
-	)
+	secretDefault := "PLAID_" + strings.ToUpper(environment) + "_SECRET"
+	secretEnv, err := configEnvironmentName(ctx.Runtime, "app_secret_env", secretDefault, secretDefault)
 	if err != nil {
 		return nil, err
 	}
 	secretFileEnv, err := configEnvironmentName(
 		ctx.Runtime,
 		"app_secret_file_env",
-		secretFileDefault,
+		secretDefault+"_FILE",
 		"PLAID_SANDBOX_SECRET_FILE",
 		"PLAID_DEVELOPMENT_SECRET_FILE",
 		"PLAID_PRODUCTION_SECRET_FILE",
@@ -373,13 +354,7 @@ func institutionCoverage(ctx nexadapter.AdapterContext[*provider.Client], reques
 	if err := decodePayload(request.Payload, &input); err != nil {
 		return nil, err
 	}
-	return ctx.Client.ProbeInstitutionCoverage(ctx.Context, provider.InstitutionCoverageRequest{
-		InstitutionIDs:    input.InstitutionIDs,
-		Query:             input.Query,
-		CountryCodes:      input.CountryCodes,
-		RequestedProducts: input.RequestedProducts,
-		Count:             input.Count,
-	})
+	return ctx.Client.ProbeInstitutionCoverage(ctx.Context, provider.InstitutionCoverageRequest(input))
 }
 
 func getItem(ctx nexadapter.AdapterContext[*provider.Client], request nexadapter.AdapterMethodRequest) (any, error) {

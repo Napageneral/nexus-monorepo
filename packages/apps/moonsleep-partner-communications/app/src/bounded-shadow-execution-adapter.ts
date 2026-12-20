@@ -59,14 +59,14 @@ export type PartnerShadowAdapterOptions = {
   pgClientFactory?: PgClientFactory;
 };
 
-function parseObject(value: unknown, field: string): Record<string, unknown> {
+export function parseObject(value: unknown, field: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${field} must be an object`);
   }
   return value as Record<string, unknown>;
 }
 
-function exactText(value: unknown, field: string): string {
+export function exactText(value: unknown, field: string): string {
   if (typeof value !== "string" || value.length === 0 || value !== value.trim()) {
     throw new Error(`${field} must be a non-empty exact string`);
   }
@@ -103,33 +103,29 @@ function safeOwnedParent(path: string, expectedUid: number): string {
   return join(parent, basename(path));
 }
 
+export function shadowMemoryLocation(path: string, expectedUid: number): string {
+  if (resolve(path).endsWith(ACTIVE_MEMORY_SUFFIX)) {
+    throw new Error("active production memory path is prohibited");
+  }
+  const resolved = safeOwnedParent(path, expectedUid);
+  if (resolved.endsWith(ACTIVE_MEMORY_SUFFIX)) {
+    throw new Error("active production memory path is prohibited");
+  }
+  return resolved;
+}
+
 export function resolveFreshShadowMemoryPath(
   path: string,
   expectedUid: number,
 ): string {
-  const lexicalPath = resolve(path);
-  if (
-    lexicalPath.endsWith(ACTIVE_MEMORY_SUFFIX) ||
-    lexicalPath === "/var/lib/moonsleep-nex/state/data/memory.db" ||
-    lexicalPath === "/var/lib/nex/state/data/memory.db"
-  ) {
-    throw new Error("active production memory path is prohibited");
-  }
-  const resolved = safeOwnedParent(path, expectedUid);
-  if (
-    resolved.endsWith(ACTIVE_MEMORY_SUFFIX) ||
-    resolved === "/var/lib/moonsleep-nex/state/data/memory.db" ||
-    resolved === "/var/lib/nex/state/data/memory.db"
-  ) {
-    throw new Error("active production memory path is prohibited");
-  }
+  const resolved = shadowMemoryLocation(path, expectedUid);
   if (existsSync(resolved)) {
     throw new Error("isolated shadow memory path must not already exist");
   }
   return resolved;
 }
 
-function resolveFreshReceiptPath(path: string, expectedUid: number): string {
+export function resolveFreshReceiptPath(path: string, expectedUid: number): string {
   const resolved = safeOwnedParent(path, expectedUid);
   if (existsSync(resolved) || existsSync(`${resolved}.tmp`)) {
     throw new Error("shadow receipt path must be fresh");
@@ -163,9 +159,10 @@ export function buildReadOnlyRevisionQuery(
   ].join("\n");
 }
 
-function runtimePgClientFactory(
+export function shadowPgClient(
   dsn: string,
   runtimeModuleRoot: string,
+  applicationName: string,
 ): PgReadClient {
   const root = realpathSync(resolve(runtimeModuleRoot));
   const runtimeRequire = createRequire(join(root, "package.json"));
@@ -177,9 +174,44 @@ function runtimePgClientFactory(
   }
   return new pg.Client({
     connectionString: dsn,
-    application_name: "moonsleep-partner-pd10-shadow",
+    application_name: applicationName,
     connectionTimeoutMillis: 10_000,
   });
+}
+
+export async function readShadowSnapshot<T>(
+  client: PgReadClient,
+  failureMessage: string,
+  read: (client: PgReadClient) => Promise<T>,
+): Promise<T> {
+  let connected = false;
+  let failure: Error | null = null;
+  let result: T;
+  try {
+    await client.connect();
+    connected = true;
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await client.query("SET LOCAL statement_timeout = '15s'");
+    result = await read(client);
+    await client.query("COMMIT");
+  } catch {
+    if (connected) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // Preserve the original fail-closed read error.
+      }
+    }
+    failure = new Error(failureMessage);
+  } finally {
+    try {
+      await client.end();
+    } catch {
+      failure ??= new Error("read-only PostgreSQL client close failed");
+    }
+  }
+  if (failure) throw failure;
+  return result!;
 }
 
 async function readPostgresRevisions(input: {
@@ -200,73 +232,15 @@ async function readPostgresRevisions(input: {
     safeRevisionId(id, `revision_ids[${index}]`),
   );
   const client = await input.pgClientFactory(input.dsn, input.runtimeModuleRoot);
-  let connected = false;
-  let failure: Error | null = null;
-  let result: PgQueryResult | null = null;
-  try {
-    await client.connect();
-    connected = true;
-    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    await client.query("SET LOCAL statement_timeout = '15s'");
-    result = await client.query(
-      buildReadOnlyRevisionQuery(input.postgresSchema),
-      [revisionIds],
-    );
-    await client.query("COMMIT");
-  } catch {
-    if (connected) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        // Preserve the original fail-closed read error.
-      }
-    }
-    failure = new Error("read-only PostgreSQL revision query failed");
-  } finally {
-    try {
-      await client.end();
-    } catch {
-      failure ??= new Error("read-only PostgreSQL client close failed");
-    }
-  }
-  if (failure) throw failure;
+  const result = await readShadowSnapshot(
+    client,
+    "read-only PostgreSQL revision query failed",
+    (db) => db.query(buildReadOnlyRevisionQuery(input.postgresSchema), [revisionIds]),
+  );
   if (!result) throw new Error("read-only PostgreSQL revision query returned no result");
-  const rows = result.rows.map((row, index) => {
-    const parsed = parseObject(row.revision, `postgres row ${index}.revision`);
-    const sourceTimestamp = Number(parsed.source_timestamp);
-    const observedAt = Number(parsed.observed_at);
-    if (!Number.isSafeInteger(sourceTimestamp) || !Number.isSafeInteger(observedAt)) {
-      throw new Error(`PostgreSQL revision row ${index} has invalid timestamps`);
-    }
-    return {
-      id: exactText(parsed.id, `postgres row ${index}.id`),
-      record_row_id: exactText(
-        parsed.record_row_id,
-        `postgres row ${index}.record_row_id`,
-      ),
-      payload_sha256: exactText(
-        parsed.payload_sha256,
-        `postgres row ${index}.payload_sha256`,
-      ),
-      connection_id: exactText(
-        parsed.connection_id,
-        `postgres row ${index}.connection_id`,
-      ),
-      platform: exactText(parsed.platform, `postgres row ${index}.platform`) as
-        | "gmail"
-        | "alibaba",
-      source_record_type: exactText(
-        parsed.source_record_type,
-        `postgres row ${index}.source_record_type`,
-      ),
-      source_timestamp: sourceTimestamp,
-      observed_at: observedAt,
-      authority_declaration_json: exactText(
-        parsed.authority_declaration_json,
-        `postgres row ${index}.authority_declaration_json`,
-      ),
-    };
-  });
+  const rows = result.rows.map((row, index) =>
+    decodeShadowRevision(row.revision, index),
+  );
   if (
     rows.length !== input.revisionIds.length ||
     new Set(rows.map((row) => row.id)).size !== rows.length
@@ -274,6 +248,36 @@ async function readPostgresRevisions(input: {
     throw new Error("read-only PostgreSQL result does not exactly cover the requested revisions");
   }
   return rows;
+}
+
+export function decodeShadowRevision(
+  value: unknown,
+  index: number,
+  reference?: typeof exactText,
+): PartnerShadowRevisionRow {
+  const label = reference ? `postgres revision ${index}` : `postgres row ${index}`;
+  const row = parseObject(value, reference ? label : `${label}.revision`);
+  const sourceTimestamp = Number(row.source_timestamp);
+  const observedAt = Number(row.observed_at);
+  if (!Number.isSafeInteger(sourceTimestamp) || !Number.isSafeInteger(observedAt)) {
+    const prefix = reference ? label : `PostgreSQL revision row ${index}`;
+    throw new Error(`${prefix} has invalid timestamps`);
+  }
+  const ref = reference ?? exactText;
+  return {
+    id: ref(row.id, `${label}.id`),
+    record_row_id: ref(row.record_row_id, `${label}.record_row_id`),
+    payload_sha256: exactText(row.payload_sha256, `${label}.payload_sha256`),
+    connection_id: ref(row.connection_id, `${label}.connection_id`),
+    platform: exactText(row.platform, `${label}.platform`) as "gmail" | "alibaba",
+    source_record_type: ref(row.source_record_type, `${label}.source_record_type`),
+    source_timestamp: sourceTimestamp,
+    observed_at: observedAt,
+    authority_declaration_json: exactText(
+      row.authority_declaration_json,
+      `${label}.authority_declaration_json`,
+    ),
+  };
 }
 
 function parseRequest(path: string): PartnerShadowAdapterInput {
@@ -288,9 +292,9 @@ function parseRequest(path: string): PartnerShadowAdapterInput {
   return { request: request as PartnerShadowCohortRequest };
 }
 
-function writeSealedReceipt(
+export function writeSealedReceipt(
   path: string,
-  receipt: PartnerShadowReceipt,
+  receipt: PartnerShadowReceipt | import("./bounded-historical-shadow-v2.ts").PartnerShadowV2Receipt,
 ): void {
   const temporary = `${path}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(receipt)}\n`, {
@@ -326,7 +330,8 @@ export async function executePartnerShadowAdapter(
     postgresSchema: options.postgresSchema,
     revisionIds,
     runtimeModuleRoot: options.runtimeModuleRoot,
-    pgClientFactory: options.pgClientFactory ?? runtimePgClientFactory,
+    pgClientFactory: options.pgClientFactory ?? ((url, root) =>
+      shadowPgClient(url, root, "moonsleep-partner-pd10-shadow")),
   });
   const rowsById = new Map(rows.map((row) => [row.id, row]));
   let shadowMemoryDb: DatabaseSync | null = null;

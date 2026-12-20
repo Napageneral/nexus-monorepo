@@ -1,8 +1,13 @@
-import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "../../../../../nex/src/storage/ledgers.ts";
 import {
+  digest,
+  exactSha,
+  opaque,
+  sourceManifestSha256,
   runPartnerBoundedHistoricalShadow,
+  orderedShadowMembers,
   type PartnerShadowCohortRequest,
+  validateShadowSource,
   type PartnerShadowMemberRequest,
   type PartnerShadowProjection,
   type PartnerShadowReceipt,
@@ -10,16 +15,11 @@ import {
   type VerifiedPartnerShadowIdentityBinding,
 } from "./bounded-historical-shadow.ts";
 import {
-  canonicalJson,
   DEFAULT_CANONICAL_MANIFEST_PATH,
-  sha256,
 } from "./canonical-prep.ts";
 
 const CONTRACT_ID = "moonsleep.partner.pd11.historical-shadow.v2" as const;
 const EXECUTION_MODE = "isolated_shadow_memory" as const;
-const MAX_MEMBERS = 5;
-const SHA256 = /^[0-9a-f]{64}$/;
-const OPAQUE_REF = /^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,255}$/;
 const COHORT_ID = /^PD-1[01]-[A-Z0-9][A-Z0-9-]{0,63}$/;
 
 export type PartnerShadowIdentityPartyRow = {
@@ -117,37 +117,6 @@ type DeadLetterRow = {
   attempt_count: number;
 };
 
-function digest(value: unknown): string {
-  return sha256(Buffer.from(JSON.stringify(canonicalJson(value)), "utf8"));
-}
-
-function exactText(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.length === 0 || value !== value.trim()) {
-    throw new Error(`${field} must be a non-empty exact string`);
-  }
-  return value;
-}
-
-function opaque(value: unknown, field: string): string {
-  const parsed = exactText(value, field);
-  if (!OPAQUE_REF.test(parsed) || parsed.includes("@")) {
-    throw new Error(`${field} must be an opaque reference`);
-  }
-  return parsed;
-}
-
-function exactSha(value: unknown, field: string): string {
-  const parsed = exactText(value, field).toLowerCase();
-  if (!SHA256.test(parsed)) {
-    throw new Error(`${field} must be a lowercase SHA-256`);
-  }
-  return parsed;
-}
-
-function sourceManifestSha256(path: string): string {
-  return sha256(readFileSync(path));
-}
-
 function memberRef(member: PartnerShadowV2MemberRequest): string {
   return digest({
     record_row_id: member.record_row_id,
@@ -171,17 +140,7 @@ function sortedMembers(
     request.current_projection_read_receipt_sha256,
     "current_projection_read_receipt_sha256",
   );
-  if (request.execution_mode !== EXECUTION_MODE) {
-    throw new Error("execution_mode must remain isolated_shadow_memory");
-  }
-  if (request.members.length < 1 || request.members.length > MAX_MEMBERS) {
-    throw new Error(`bounded Partner shadow requires 1-${MAX_MEMBERS} members`);
-  }
-  const members = [...request.members].sort((left, right) =>
-    `${left.record_row_id}\n${left.revision_id}`.localeCompare(
-      `${right.record_row_id}\n${right.revision_id}`,
-    ),
-  );
+  const members = orderedShadowMembers(request);
   if (
     new Set(members.map((member) => member.record_row_id)).size !==
       members.length ||
@@ -192,17 +151,7 @@ function sortedMembers(
     throw new Error("bounded Partner shadow contains duplicate exact bindings");
   }
   for (const [index, member] of members.entries()) {
-    opaque(member.record_row_id, `members[${index}].record_row_id`);
-    opaque(member.revision_id, `members[${index}].revision_id`);
-    exactSha(member.payload_sha256, `members[${index}].payload_sha256`);
-    opaque(
-      member.source_logical_record_ref,
-      `members[${index}].source_logical_record_ref`,
-    );
-    exactSha(
-      member.source_revision_sha256,
-      `members[${index}].source_revision_sha256`,
-    );
+    validateShadowSource(member, index);
     opaque(
       member.identity_receipt_id,
       `members[${index}].identity_receipt_id`,
@@ -401,25 +350,19 @@ function comparisonFor(
   };
 }
 
+const failures = [
+  ["identity receipt is absent", "identity_receipt_absent"],
+  ["identity receipt is not terminal", "identity_receipt_not_terminal"],
+  ["identity receipt exact binding mismatch", "identity_receipt_binding_mismatch"],
+  ["identity receipt party is absent", "identity_receipt_party_absent"],
+  ["source revision is absent", "source_revision_absent"],
+  ["source revision tuple mismatch", "source_revision_tuple_mismatch"],
+] as const;
+
 function failureCode(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (message.includes("identity receipt is absent")) {
-    return "identity_receipt_absent";
-  }
-  if (message.includes("identity receipt is not terminal")) {
-    return "identity_receipt_not_terminal";
-  }
-  if (message.includes("identity receipt exact binding mismatch")) {
-    return "identity_receipt_binding_mismatch";
-  }
-  if (message.includes("identity receipt party is absent")) {
-    return "identity_receipt_party_absent";
-  }
-  if (message.includes("source revision is absent")) {
-    return "source_revision_absent";
-  }
-  if (message.includes("source revision tuple mismatch")) {
-    return "source_revision_tuple_mismatch";
+  for (const [fragment, code] of failures) {
+    if (message.includes(fragment)) return code;
   }
   if (message.includes("source revision") && message.includes("authority")) {
     return "source_authority_invalid";

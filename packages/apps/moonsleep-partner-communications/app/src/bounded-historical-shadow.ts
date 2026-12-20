@@ -185,13 +185,13 @@ const MISSING_VALUES = new Set([
   "withheld_by_authority",
 ]);
 
-function sourceManifestSha256(
+export function sourceManifestSha256(
   manifestPath = DEFAULT_CANONICAL_MANIFEST_PATH,
 ): string {
   return sha256(readFileSync(manifestPath));
 }
 
-function digest(value: unknown): string {
+export function digest(value: unknown): string {
   return sha256(Buffer.from(JSON.stringify(canonicalJson(value)), "utf8"));
 }
 
@@ -202,7 +202,7 @@ function text(value: unknown, field: string): string {
   return value;
 }
 
-function opaque(value: unknown, field: string): string {
+export function opaque(value: unknown, field: string): string {
   const parsed = text(value, field);
   if (!OPAQUE_REF.test(parsed) || parsed.includes("@")) {
     throw new Error(`${field} must be an opaque reference`);
@@ -210,10 +210,22 @@ function opaque(value: unknown, field: string): string {
   return parsed;
 }
 
-function exactSha(value: unknown, field: string): string {
+export function exactSha(value: unknown, field: string): string {
   const parsed = text(value, field).toLowerCase();
   if (!SHA256.test(parsed)) throw new Error(`${field} must be a lowercase SHA-256`);
   return parsed;
+}
+
+export function validateShadowSource(member: PartnerShadowMemberRequest, index: number): string {
+  opaque(member.record_row_id, `members[${index}].record_row_id`);
+  opaque(member.revision_id, `members[${index}].revision_id`);
+  exactSha(member.payload_sha256, `members[${index}].payload_sha256`);
+  const sourceLogicalRef = opaque(
+    member.source_logical_record_ref,
+    `members[${index}].source_logical_record_ref`,
+  );
+  exactSha(member.source_revision_sha256, `members[${index}].source_revision_sha256`);
+  return sourceLogicalRef;
 }
 
 function normalizeRefs(value: unknown, field: string): string[] {
@@ -313,6 +325,22 @@ function registerProfiles(
   }
 }
 
+export function orderedShadowMembers<T extends PartnerShadowMemberRequest>(
+  request: { execution_mode: string; members: T[] },
+): T[] {
+  if (request.execution_mode !== EXECUTION_MODE) {
+    throw new Error("execution_mode must remain isolated_shadow_memory");
+  }
+  if (request.members.length < 1 || request.members.length > MAX_MEMBERS) {
+    throw new Error(`bounded Partner shadow requires 1-${MAX_MEMBERS} members`);
+  }
+  return [...request.members].sort((left, right) =>
+    `${left.record_row_id}\n${left.revision_id}`.localeCompare(
+      `${right.record_row_id}\n${right.revision_id}`,
+    ),
+  );
+}
+
 async function selectMembers(
   store: PartnerShadowRevisionStore,
   request: PartnerShadowCohortRequest,
@@ -321,17 +349,7 @@ async function selectMembers(
   if (!COHORT_ID.test(request.cohort_id)) throw new Error("cohort_id is invalid");
   opaque(request.connection_id, "connection_id");
   exactSha(request.source_read_receipt_sha256, "source_read_receipt_sha256");
-  if (request.execution_mode !== EXECUTION_MODE) {
-    throw new Error("execution_mode must remain isolated_shadow_memory");
-  }
-  if (request.members.length < 1 || request.members.length > MAX_MEMBERS) {
-    throw new Error(`bounded Partner shadow requires 1-${MAX_MEMBERS} members`);
-  }
-  const sorted = [...request.members].sort((left, right) =>
-    `${left.record_row_id}\n${left.revision_id}`.localeCompare(
-      `${right.record_row_id}\n${right.revision_id}`,
-    ),
-  );
+  const sorted = orderedShadowMembers(request);
   if (
     new Set(sorted.map((member) => member.record_row_id)).size !== sorted.length ||
     new Set(sorted.map((member) => member.revision_id)).size !== sorted.length
@@ -340,14 +358,7 @@ async function selectMembers(
   }
   const selected: SelectedPartnerShadowMember[] = [];
   for (const [index, member] of sorted.entries()) {
-    opaque(member.record_row_id, `members[${index}].record_row_id`);
-    opaque(member.revision_id, `members[${index}].revision_id`);
-    exactSha(member.payload_sha256, `members[${index}].payload_sha256`);
-    const sourceLogicalRef = opaque(
-      member.source_logical_record_ref,
-      `members[${index}].source_logical_record_ref`,
-    );
-    exactSha(member.source_revision_sha256, `members[${index}].source_revision_sha256`);
+    const sourceLogicalRef = validateShadowSource(member, index);
     const revision = await store.getRecordRevision(member.revision_id);
     if (!revision) throw new Error(`source revision is absent: ${member.revision_id}`);
     if (
