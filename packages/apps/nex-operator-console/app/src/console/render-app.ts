@@ -96,22 +96,17 @@ function flattenMemorySearchResult(result: AppViewState["memorySearchResult"]) {
       id: entity.id,
       kind: "entity",
       text: entity.name || entity.id,
-      score: entity.score,
       entity_id: entity.id,
     })),
     ...(result.facts ?? []).map((fact) => ({
       id: fact.id,
       kind: "fact",
-      text: [fact.subject, fact.predicate, fact.object].filter(Boolean).join(" -> ") || fact.id,
-      score: fact.score,
-      entity_id: undefined,
+      text: fact.text || fact.id,
     })),
     ...(result.observations ?? []).map((observation) => ({
       id: observation.id,
       kind: "observation",
-      text: observation.text,
-      score: observation.score,
-      entity_id: observation.entity_id,
+      text: observation.output_text ?? observation.id,
     })),
   ];
 }

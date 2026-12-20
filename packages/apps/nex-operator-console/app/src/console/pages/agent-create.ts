@@ -133,7 +133,7 @@ function renderStep2(props: AgentCreateProps) {
               <div class="console-row-between">
                 <div class="console-row">
                   <div class="console-table-platform-icon">${icons.plug}</div>
-                  <span class="console-strong">${adapter.label || adapter.adapter}</span>
+                  <span class="console-strong">${adapter.name || adapter.adapter}</span>
                 </div>
                 <div class="console-toggle ${props.form.selectedApps.has(adapter.adapter) ? "console-toggle--on" : ""}"></div>
               </div>
