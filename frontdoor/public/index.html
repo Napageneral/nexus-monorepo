@@ -1114,10 +1114,6 @@
         members: [],
         invites: [],
         invoices: [],
-        billingSubscription: null,
-        currentView: 'servers',
-        appsSubtab: 'library',
-        adminSubtab: 'team',
         createServerClass: 'standard',
       };
 
@@ -1125,30 +1121,18 @@
       function statusBadgeClass(status) {
         const s = asText(status).toLowerCase();
         if (s === 'ready' || s === 'active' || s === 'running') return 'badge-ready';
-        if (s === 'provisioning') return 'badge-provisioning';
-        if (s === 'recovering') return 'badge-provisioning';
-        if (s === 'archived' || s === 'suspended') return 'badge-degraded';
-        if (s === 'destroy_pending') return 'badge-provisioning';
-        if (s === 'destroyed') return 'badge-failed';
-        if (s === 'installing') return 'badge-installing';
-        if (s === 'installed') return 'badge-installed';
-        if (s === 'degraded') return 'badge-degraded';
-        if (s === 'failed') return 'badge-failed';
-        if (s === 'not_installed') return '';
+        if (['provisioning', 'recovering', 'destroy_pending'].includes(s)) return 'badge-provisioning';
+        if (['archived', 'suspended', 'degraded'].includes(s)) return 'badge-degraded';
+        if (s === 'destroyed' || s === 'failed') return 'badge-failed';
+        if (s === 'installing' || s === 'installed') return 'badge-' + s;
         return '';
       }
 
       function statusLabel(status) {
         const s = asText(status).toLowerCase();
-        if (s === 'running') return 'Running';
         if (s === 'active') return 'Running';
         if (s === 'provisioning') return 'Provisioning...';
         if (s === 'recovering') return 'Recovering...';
-        if (s === 'archived') return 'Archived';
-        if (s === 'suspended') return 'Suspended';
-        if (s === 'destroy_pending') return 'Destroy Pending';
-        if (s === 'destroyed') return 'Destroyed';
-        if (s === 'failed') return 'Failed';
         if (s === 'blocked_no_entitlement') return 'No Entitlement';
         return s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
       }
@@ -1185,26 +1169,17 @@
       /* ═════════════════════════════════════════════════════════════
          NAVIGATION
          ═════════════════════════════════════════════════════════════ */
-      const mainViews = ['servers', 'apps', 'admin'];
+      const views = ['servers', 'serverDetail', 'apps', 'admin'];
+      function selectPanel(prefix, names, selected) {
+        for (const name of names) {
+          const id = prefix + name[0].toUpperCase() + name.slice(1);
+          el(id).classList.add('hidden');
+          if (name === selected) el(id).classList.remove('hidden');
+        }
+      }
 
       function showView(name) {
-        state.currentView = name;
-        // Hide all views
-        el('viewServers').classList.add('hidden');
-        el('viewServerDetail').classList.add('hidden');
-        el('viewApps').classList.add('hidden');
-        el('viewAdmin').classList.add('hidden');
-
-        // Show the selected one
-        if (name === 'servers') {
-          el('viewServers').classList.remove('hidden');
-        } else if (name === 'serverDetail') {
-          el('viewServerDetail').classList.remove('hidden');
-        } else if (name === 'apps') {
-          el('viewApps').classList.remove('hidden');
-        } else if (name === 'admin') {
-          el('viewAdmin').classList.remove('hidden');
-        }
+        selectPanel('view', views, name);
 
         // Update sidebar active state
         document.querySelectorAll('.nav-item[data-section]').forEach(btn => {
@@ -1237,39 +1212,14 @@
           container.querySelectorAll('.subtab').forEach(t => t.classList.remove('active'));
           tab.classList.add('active');
 
-          // Hide all subtab content in this section
           if (parentSection.id === 'viewApps') {
-            el('subtabLibrary').classList.add('hidden');
-            el('subtabStore').classList.add('hidden');
+            selectPanel('subtab', ['library', 'store'], tabName);
             el('subtabProductDetail').classList.add('hidden');
-            if (tabName === 'library') {
-              el('subtabLibrary').classList.remove('hidden');
-              state.appsSubtab = 'library';
-            } else if (tabName === 'store') {
-              el('subtabStore').classList.remove('hidden');
-              state.appsSubtab = 'store';
-            }
           } else if (parentSection.id === 'viewAdmin') {
-            el('subtabTeam').classList.add('hidden');
-            el('subtabBilling').classList.add('hidden');
-            el('subtabTokens').classList.add('hidden');
-            el('subtabAccount').classList.add('hidden');
-            if (tabName === 'team') {
-              el('subtabTeam').classList.remove('hidden');
-              state.adminSubtab = 'team';
-            } else if (tabName === 'billing') {
-              el('subtabBilling').classList.remove('hidden');
-              state.adminSubtab = 'billing';
-              loadBillingData();
-            } else if (tabName === 'tokens') {
-              el('subtabTokens').classList.remove('hidden');
-              state.adminSubtab = 'tokens';
-              loadTokens();
-            } else if (tabName === 'account') {
-              el('subtabAccount').classList.remove('hidden');
-              state.adminSubtab = 'account';
-              renderAccountSettings();
-            }
+            selectPanel('subtab', ['team', 'billing', 'tokens', 'account'], tabName);
+            if (tabName === 'billing') loadBillingData();
+            if (tabName === 'tokens') loadTokens();
+            if (tabName === 'account') renderAccountSettings();
           }
         });
       });
@@ -1344,43 +1294,39 @@
         return true;
       }
 
-      async function loadServers() {
-        if (!state.session) { state.servers = []; return; }
-        const r = await api('/api/servers');
-        state.servers = r.ok && Array.isArray(r.body?.items) ? r.body.items : [];
+      async function loadItems(key, path, render) {
+        const r = path && await api(path);
+        state[key] = r?.ok && Array.isArray(r.body?.items) ? r.body.items : [];
+        if (render) render();
       }
 
-      async function loadServerApps(serverId) {
-        if (!serverId) { state.serverApps = []; return; }
-        const r = await api(`/api/servers/${encodeURIComponent(serverId)}/apps`);
-        state.serverApps = r.ok && Array.isArray(r.body?.items) ? r.body.items : [];
+      function loadServers() {
+        return loadItems('servers', state.session && '/api/servers');
       }
 
-      async function loadOwnedApps() {
-        if (!state.session) { state.ownedApps = []; renderOwnedApps(); return; }
-        const r = await api('/api/apps/owned');
-        state.ownedApps = r.ok && Array.isArray(r.body?.items) ? r.body.items : [];
-        renderOwnedApps();
+      function loadServerApps(serverId) {
+        return loadItems('serverApps', serverId && `/api/servers/${encodeURIComponent(serverId)}/apps`);
       }
 
-      async function loadAppCatalog() {
-        const r = await api('/api/apps/catalog');
-        state.appCatalog = r.ok && Array.isArray(r.body?.items) ? r.body.items : [];
-        renderStoreCatalog();
+      function loadOwnedApps() {
+        return loadItems('ownedApps', state.session && '/api/apps/owned', renderOwnedApps);
       }
 
-      async function loadMembers() {
-        if (!state.session || !state.selectedServerId) { state.members = []; renderMembers(); return; }
-        const r = await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/members`);
-        state.members = r.ok && Array.isArray(r.body?.items) ? r.body.items : [];
-        renderMembers();
+      function loadAppCatalog() {
+        return loadItems('appCatalog', '/api/apps/catalog', renderStoreCatalog);
       }
 
-      async function loadInvites() {
-        if (!state.session || !state.selectedServerId) { state.invites = []; renderInvites(); return; }
-        const r = await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/invites`);
-        state.invites = r.ok && Array.isArray(r.body?.items) ? r.body.items : [];
-        renderInvites();
+      function loadTeamList(key, render) {
+        const id = state.session && state.selectedServerId;
+        return loadItems(key, id && `/api/servers/${encodeURIComponent(id)}/${key}`, render);
+      }
+
+      function loadMembers() {
+        return loadTeamList('members', renderMembers);
+      }
+
+      function loadInvites() {
+        return loadTeamList('invites', renderInvites);
       }
 
       async function loadBillingData() {
@@ -1390,7 +1336,6 @@
         // Server subscription
         const br = await api(`/api/billing/${encodeURIComponent(wid)}/subscription`);
         if (br.ok) {
-          state.billingSubscription = br.body;
           el('billingPlan').textContent = asText(br.body.tier || '-');
           el('billingStatus').textContent = asText(br.body.status || '-');
           el('billingProvider').textContent = asText(br.body.provider || '-');
@@ -1410,9 +1355,7 @@
         }
 
         // Invoices
-        const ir = await api(`/api/billing/${encodeURIComponent(wid)}/invoices`);
-        state.invoices = ir.ok && Array.isArray(ir.body?.items) ? ir.body.items : [];
-        renderInvoices();
+        await loadItems('invoices', `/api/billing/${encodeURIComponent(wid)}/invoices`, renderInvoices);
       }
 
       async function setActiveServer(serverId) {
@@ -1525,15 +1468,7 @@
         // Always show Operator Console even if no other apps
         if (apps.length === 0) {
           // Inject a synthetic Operator Console card
-          apps.push({
-            app_id: 'console',
-            display_name: 'Operator Console',
-            install_status: 'installed',
-            entitlement_status: 'active',
-            launchable: true,
-            entry_path: '/app/console/chat',
-            accent_color: '#6366f1',
-          });
+          apps.push({ app_id: 'console' });
         }
 
         for (const app of apps) {
@@ -1584,21 +1519,7 @@
         }
 
         // Wire up uninstall buttons
-        grid.querySelectorAll('[data-uninstall-app]').forEach(btn => {
-          btn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            const appId = btn.dataset.uninstallApp;
-            if (!appId || !state.selectedServerId) return;
-            if (!confirm(`Uninstall ${appId} from this server?`)) return;
-            btn.disabled = true;
-            btn.textContent = 'Uninstalling...';
-            await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/apps/${encodeURIComponent(appId)}/install`, { method: 'DELETE' });
-            await loadServerApps(state.selectedServerId);
-            await loadServers();
-            renderServerApps();
-            renderInstallableApps();
-          });
-        });
+        bindInstall(grid, 'uninstall-app', 'uninstallApp', true);
 
         // Wire up launch and install buttons
         grid.querySelectorAll('[data-launch-app]').forEach(btn => {
@@ -1613,20 +1534,7 @@
           });
         });
 
-        grid.querySelectorAll('[data-install-app]').forEach(btn => {
-          btn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            const appId = btn.dataset.installApp;
-            if (!appId) return;
-            btn.disabled = true;
-            btn.textContent = 'Installing...';
-            const r = await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/apps/${encodeURIComponent(appId)}/install`, { method: 'POST', body: '{}' });
-            await loadServerApps(state.selectedServerId);
-            await loadServers();
-            renderServerApps();
-            renderInstallableApps();
-          });
-        });
+        bindInstall(grid, 'install-app', 'installApp');
       }
 
       function renderInstallableApps() {
@@ -1671,14 +1579,20 @@
           grid.appendChild(card);
         }
 
-        grid.querySelectorAll('[data-install-entitled]').forEach(btn => {
+        bindInstall(grid, 'install-entitled', 'installEntitled');
+      }
+
+      function bindInstall(grid, attribute, key, remove = false) {
+        grid.querySelectorAll(`[data-${attribute}]`).forEach(btn => {
           btn.addEventListener('click', async (e) => {
             e.stopPropagation();
-            const appId = btn.dataset.installEntitled;
+            const appId = btn.dataset[key];
             if (!appId) return;
+            if (remove && (!state.selectedServerId || !confirm(`Uninstall ${appId} from this server?`))) return;
             btn.disabled = true;
-            btn.textContent = 'Installing...';
-            await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/apps/${encodeURIComponent(appId)}/install`, { method: 'POST', body: '{}' });
+            btn.textContent = remove ? 'Uninstalling...' : 'Installing...';
+            const path = `/api/servers/${encodeURIComponent(state.selectedServerId)}/apps/${encodeURIComponent(appId)}/install`;
+            await api(path, remove ? { method: 'DELETE' } : { method: 'POST', body: '{}' });
             await loadServerApps(state.selectedServerId);
             await loadServers();
             renderServerApps();
@@ -1811,25 +1725,7 @@
             const appId = btn.dataset.purchaseApp;
             if (!appId) return;
             const app = state.appCatalog.find((item) => asText(item.app_id) === appId);
-            btn.disabled = true;
-            btn.textContent = 'Subscribing...';
-            const serverId = await ensureServerForAppInstall(app || { app_id: appId });
-            if (!serverId) {
-              btn.disabled = false;
-              btn.textContent = 'Get Started';
-              return;
-            }
-            const r = await api(`/api/apps/${encodeURIComponent(appId)}/purchase`, {
-              method: 'POST',
-              body: JSON.stringify({ server_id: serverId, install: true })
-            });
-            await Promise.all([loadOwnedApps(), loadAppCatalog(), loadServers()]);
-            if (r.ok && r.body?.installed_server_id) {
-              await openServerDetail(r.body.installed_server_id);
-            } else {
-              btn.disabled = false;
-              btn.textContent = 'Get Started';
-            }
+            await purchase(btn, appId, app || { app_id: appId }, false);
           });
         });
 
@@ -1841,6 +1737,23 @@
             if (appId) await showProductDetail(appId);
           });
         });
+      }
+
+      async function purchase(btn, appId, app, detail) {
+        btn.disabled = true;
+        btn.textContent = 'Subscribing...';
+        const serverId = await ensureServerForAppInstall(app);
+        if (serverId) {
+          const r = await api(`/api/apps/${encodeURIComponent(appId)}/purchase`, {
+            method: 'POST',
+            body: JSON.stringify({ server_id: serverId, install: true })
+          });
+          await Promise.all([loadOwnedApps(), loadAppCatalog(), loadServers()]);
+          if (detail) return showProductDetail(appId);
+          if (r.ok && r.body?.installed_server_id) return openServerDetail(r.body.installed_server_id);
+        }
+        btn.disabled = false;
+        btn.textContent = detail ? 'Subscribe' : 'Get Started';
       }
 
       async function showProductDetail(appId) {
@@ -1902,20 +1815,7 @@
           btn.addEventListener('click', async () => {
             const planAppId = btn.dataset.subscribeApp;
             if (!planAppId) return;
-            btn.disabled = true;
-            btn.textContent = 'Subscribing...';
-            const serverId = await ensureServerForAppInstall(product);
-            if (!serverId) {
-              btn.disabled = false;
-              btn.textContent = 'Subscribe';
-              return;
-            }
-            await api(`/api/apps/${encodeURIComponent(planAppId)}/purchase`, {
-              method: 'POST',
-              body: JSON.stringify({ server_id: serverId, install: true })
-            });
-            await Promise.all([loadOwnedApps(), loadAppCatalog(), loadServers()]);
-            await showProductDetail(planAppId);
+            await purchase(btn, planAppId, product, true);
           });
         });
       }
@@ -1928,42 +1828,37 @@
       /* ═════════════════════════════════════════════════════════════
          RENDER: ADMIN — TEAM
          ═════════════════════════════════════════════════════════════ */
-      function renderMembers() {
-        const list = el('memberList');
-        list.innerHTML = '';
-        if (state.members.length === 0) {
-          list.innerHTML = '<li>No members found.</li>';
-          return;
-        }
-        for (const m of state.members) {
+      function renderRows(id, rows, empty, markup) {
+        const list = el(id);
+        list.innerHTML = rows.length ? '' : `<li>${empty}</li>`;
+        for (const row of rows) {
           const li = document.createElement('li');
+          li.innerHTML = markup(row);
+          list.appendChild(li);
+        }
+        return list;
+      }
+
+      function renderMembers() {
+        renderRows('memberList', state.members, 'No members found.', (m) => {
           const name = asText(m.display_name || m.email || m.username || m.user_id);
           const email = asText(m.email || '');
           const role = asText(m.role || 'member');
-          li.innerHTML = `
+          return `
             <span class="title">${escHtml(name)}</span>
             <span class="meta">${email ? escHtml(email) + ' | ' : ''}Role: ${escHtml(role)}${m.joined_at_ms ? ' | Joined: ' + formatDate(m.joined_at_ms) : ''}</span>`;
-          list.appendChild(li);
-        }
+        });
       }
 
       function renderInvites() {
-        const list = el('inviteList');
-        list.innerHTML = '';
-        if (state.invites.length === 0) {
-          list.innerHTML = '<li>No pending invites.</li>';
-          return;
-        }
-        for (const inv of state.invites) {
-          const li = document.createElement('li');
+        const list = renderRows('inviteList', state.invites, 'No pending invites.', (inv) => {
           const isActive = !inv.revoked_at_ms && !inv.redeemed_at_ms;
           const statusText = inv.revoked_at_ms ? 'Revoked' : inv.redeemed_at_ms ? 'Redeemed' : 'Active';
-          li.innerHTML = `
+          return `
             <span class="title">${escHtml(inv.invite_id)} | ${escHtml(inv.role || 'member')}</span>
             <span class="meta">${statusText} | Expires: ${formatDate(inv.expires_at_ms)}</span>
             ${isActive ? `<div class="btn-row"><button class="danger small" data-revoke-invite="${escHtml(inv.invite_id)}">Revoke</button></div>` : ''}`;
-          list.appendChild(li);
-        }
+        });
 
         list.querySelectorAll('[data-revoke-invite]').forEach(btn => {
           btn.addEventListener('click', async () => {
@@ -1979,23 +1874,15 @@
          RENDER: ADMIN — BILLING
          ═════════════════════════════════════════════════════════════ */
       function renderBillingAppSubs() {
-        const list = el('billingAppSubsList');
-        list.innerHTML = '';
-        if (state.ownedApps.length === 0) {
-          list.innerHTML = '<li>No app subscriptions.</li>';
-          return;
-        }
-        for (const app of state.ownedApps) {
-          const li = document.createElement('li');
+        renderRows('billingAppSubsList', state.ownedApps, 'No app subscriptions.', (app) => {
           const accentColor = asText(app.accent_color || '') || getDefaultAccentColor(asText(app.app_id));
-          li.innerHTML = `
+          return `
             <span class="title" style="display: flex; align-items: center; gap: 6px;">
               <span style="background: ${accentColor}; width: 8px; height: 8px; border-radius: 50%;"></span>
               ${escHtml(asText(app.display_name || app.app_id))}
             </span>
             <span class="meta">Status: ${escHtml(asText(app.status || 'active'))} | Installed on ${app.install_count || 0} server(s)</span>`;
-          list.appendChild(li);
-        }
+        });
       }
 
       function renderCheckoutPlans(plans, currentPlanId) {
@@ -2019,20 +1906,12 @@
       }
 
       function renderInvoices() {
-        const list = el('invoiceList');
-        list.innerHTML = '';
-        if (state.invoices.length === 0) {
-          list.innerHTML = '<li>No invoices yet.</li>';
-          return;
-        }
-        for (const inv of state.invoices) {
-          const li = document.createElement('li');
-          li.innerHTML = `
+        renderRows('invoiceList', state.invoices, 'No invoices yet.', (inv) => {
+          return `
             <span class="title">${escHtml(inv.invoice_id)} | ${String(inv.currency || 'usd').toUpperCase()} ${formatNumber(inv.amount_due || 0)}</span>
             <span class="meta">${escHtml(inv.status || 'unknown')} | Created: ${formatDate(inv.created_at_ms)}</span>
             ${inv.hosted_invoice_url ? `<div class="btn-row"><button class="subtle small" onclick="window.open('${escHtml(inv.hosted_invoice_url)}', '_blank', 'noopener,noreferrer')">Open Invoice</button></div>` : ''}`;
-          list.appendChild(li);
-        }
+        });
       }
 
       /* ═════════════════════════════════════════════════════════════
@@ -2441,37 +2320,25 @@
         el('deleteServerModal').classList.add('hidden');
       });
 
-      el('confirmDeleteServerBtn').addEventListener('click', async () => {
-        if (!state.selectedServerId) return;
-        const btn = el('confirmDeleteServerBtn');
-        btn.disabled = true;
-        btn.textContent = 'Archiving...';
-        const r = await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/archive`, { method: 'POST', body: '{}' });
-        el('deleteServerModal').classList.add('hidden');
-        btn.disabled = false;
-        btn.textContent = 'Archive Server';
-        if (r.ok) {
-          await loadServers();
-          await openServerDetail(state.selectedServerId);
-        }
-      });
-
-      el('restoreServerBtn').addEventListener('click', async () => {
-        if (!state.selectedServerId) return;
-        const btn = el('restoreServerBtn');
-        btn.disabled = true;
-        btn.textContent = 'Restoring...';
-        const r = await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/restore`, {
-          method: 'POST',
-          body: '{}'
+      function bindServerAction(id, action, pending, label) {
+        const btn = el(id);
+        btn.addEventListener('click', async () => {
+          if (!state.selectedServerId) return;
+          btn.disabled = true;
+          btn.textContent = pending;
+          const server = encodeURIComponent(state.selectedServerId);
+          const r = await api(`/api/servers/${server}/${action}`, { method: 'POST', body: '{}' });
+          if (action === 'archive') el('deleteServerModal').classList.add('hidden');
+          btn.disabled = false;
+          btn.textContent = label;
+          if (r.ok) {
+            await loadServers();
+            await openServerDetail(state.selectedServerId);
+          }
         });
-        btn.disabled = false;
-        btn.textContent = 'Restore Server';
-        if (r.ok) {
-          await loadServers();
-          await openServerDetail(state.selectedServerId);
-        }
-      });
+      }
+      bindServerAction('confirmDeleteServerBtn', 'archive', 'Archiving...', 'Archive Server');
+      bindServerAction('restoreServerBtn', 'restore', 'Restoring...', 'Restore Server');
 
       el('destroyServerBtn').addEventListener('click', async () => {
         if (!state.selectedServerId) return;

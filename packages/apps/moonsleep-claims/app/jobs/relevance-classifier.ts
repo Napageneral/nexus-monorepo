@@ -1,3 +1,4 @@
+import { claimAttachments } from "./mail-evidence.js";
 import type { JobScriptContext } from "./context.js";
 import { isIdempotencyPayloadMismatch } from "./admission.js";
 import {
@@ -181,20 +182,9 @@ function classifierSystemPrompt(): string {
 export function classifierPrompt(record: GmailRecord): string {
   const metadata = asObject(record.metadata);
   const reviewText = asString(metadata.body_text) || asString(record.content);
-  const attachments = Array.isArray(record.attachments)
-    ? record.attachments.slice(0, 32).map((value) => {
-        const attachment = asObject(value);
-        return {
-          filename: asString(attachment.filename),
-          mime_type: asString(attachment.mime_type),
-          media_type: asString(attachment.media_type),
-          size_bytes:
-            typeof attachment.size === "number" && Number.isFinite(attachment.size)
-              ? attachment.size
-              : null,
-        };
-      })
-    : [];
+  const attachments = claimAttachments(record.attachments, 32).map(
+    ({ attachment_id: _, ...evidence }) => evidence,
+  );
   const evidence = {
     from: asString(metadata.from),
     reply_to: asString(metadata.reply_to),
@@ -293,6 +283,20 @@ export async function executeMoonSleepClaimsRelevanceClassifier(
     producer_version: MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION,
     assertion_id: moonSleepClaimsRelevanceAssertionIdentity(logicalEmail.logical_email_id),
   };
+  const finish = async (id: string, relevance: MoonSleepClaimsRelevance, reused: boolean): Promise<RelevanceCompletedResult> => {
+    const deepReviewEligible = relevance !== "not_relevant";
+    const investigatorRunId = await enqueueDeepReview(ctx, id, deepReviewEligible);
+    return {
+      ok: true,
+      source_record_id: sourceRecordId,
+      logical_email_id: logicalEmail.logical_email_id,
+      derived_record_id: id,
+      reused_existing: reused,
+      relevance,
+      deep_review_eligible: deepReviewEligible,
+      investigator_run_id: investigatorRunId,
+    };
+  };
   const existing = await ctx.derivedRecords.lookup(identity);
   if (existing) {
     const decision = asObject(existing.assertion.decision);
@@ -300,18 +304,7 @@ export async function executeMoonSleepClaimsRelevanceClassifier(
     if (!MOONSLEEP_CLAIMS_RELEVANCE_VALUES.includes(relevance)) {
       throw nonRetryable("Existing Claims relevance assertion is malformed");
     }
-    const deepReviewEligible = relevance !== "not_relevant";
-    const investigatorRunId = await enqueueDeepReview(ctx, existing.record_id, deepReviewEligible);
-    return {
-      ok: true,
-      source_record_id: sourceRecordId,
-      logical_email_id: logicalEmail.logical_email_id,
-      derived_record_id: existing.record_id,
-      reused_existing: true,
-      relevance,
-      deep_review_eligible: deepReviewEligible,
-      investigator_run_id: investigatorRunId,
-    };
+    return finish(existing.record_id, relevance, true);
   }
 
   const modelResult = await ctx.models.generateStructured({
@@ -345,18 +338,7 @@ export async function executeMoonSleepClaimsRelevanceClassifier(
   ctx.log.info(
     `MoonSleep Claims relevance committed source=${sourceRecordId} relevance=${decision.relevance}`,
   );
-  const deepReviewEligible = decision.relevance !== "not_relevant";
-  const investigatorRunId = await enqueueDeepReview(ctx, committed.record_id, deepReviewEligible);
-  return {
-    ok: true,
-    source_record_id: sourceRecordId,
-    logical_email_id: logicalEmail.logical_email_id,
-    derived_record_id: committed.record_id,
-    reused_existing: false,
-    relevance: decision.relevance,
-    deep_review_eligible: deepReviewEligible,
-    investigator_run_id: investigatorRunId,
-  };
+  return finish(committed.record_id, decision.relevance, false);
 }
 
 export default executeMoonSleepClaimsRelevanceClassifier;

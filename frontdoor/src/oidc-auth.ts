@@ -98,40 +98,17 @@ function resolveVerifyAlgorithm(alg: string):
       };
     }
   | null {
-  switch (alg) {
-    case "RS256":
-      return { algorithm: "RSA-SHA256" };
-    case "RS384":
-      return { algorithm: "RSA-SHA384" };
-    case "RS512":
-      return { algorithm: "RSA-SHA512" };
-    case "PS256":
-      return {
-        algorithm: "RSA-SHA256",
-        options: {
-          padding: constants.RSA_PKCS1_PSS_PADDING,
-          saltLength: 32,
-        },
-      };
-    case "PS384":
-      return {
-        algorithm: "RSA-SHA384",
-        options: {
-          padding: constants.RSA_PKCS1_PSS_PADDING,
-          saltLength: 48,
-        },
-      };
-    case "PS512":
-      return {
-        algorithm: "RSA-SHA512",
-        options: {
-          padding: constants.RSA_PKCS1_PSS_PADDING,
-          saltLength: 64,
-        },
-      };
-    default:
-      return null;
-  }
+  const match = /^(RS|PS)(256|384|512)$/.exec(alg);
+  if (!match) return null;
+  const algorithm = `RSA-SHA${match[2]}`;
+  if (match[1] === "RS") return { algorithm };
+  return {
+    algorithm,
+    options: {
+      padding: constants.RSA_PKCS1_PSS_PADDING,
+      saltLength: Number(match[2]) / 8,
+    },
+  };
 }
 
 function validateStandardClaims(params: {

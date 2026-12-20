@@ -2,7 +2,7 @@ import { html, nothing } from "lit";
 import type { ConfigUiHints } from "../types.ts";
 import { hintForPath, humanize, schemaType, type JsonSchema } from "./config-form.shared.ts";
 import { analyzeConfigSchema, renderConfigForm, SECTION_META } from "./config-form.ts";
-import { createSectionIcons } from "./config-form.render.ts";
+import { createSectionIcons } from "./config-form.render.js";
 
 export type ConfigProps = {
   raw: string;

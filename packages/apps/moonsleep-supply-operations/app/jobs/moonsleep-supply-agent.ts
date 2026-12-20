@@ -27,7 +27,7 @@ import {
   normalizeMoonSleepSupplyEnvelope,
 } from "./moonsleep-supply-turn.js";
 import { updateLoopState } from "./operations-loops.js";
-import { asObject, asString, asArray, nonRetryable } from "./operations-values.js";
+import { asObject, asString, asArray, errorMessage, nonRetryable } from "./operations-values.js";
 
 /**
  * The dedicated Supply Chain agent (Tyler 2026-09-23: "rebuild this around the same way the other agent
@@ -249,7 +249,7 @@ export function parseMoonSleepSupplyAgentOutbox(text: string): {
   } catch (error) {
     return {
       entries: [],
-      errors: [`outbox is not JSON: ${error instanceof Error ? error.message : String(error)}`],
+      errors: [`outbox is not JSON: ${errorMessage(error)}`],
     };
   }
   const list = Array.isArray(raw)
@@ -428,13 +428,11 @@ async function invokeOrFindHolder(
     if (!isIdempotencyPayloadMismatch(error)) {
       throw error;
     }
-    const holder = runsOf(
-      await ctx.invoke("jobs.runs.list", {
-        job_definition_id: params.job_id,
-        idempotency_key: params.idempotency_key,
-        limit: 1,
-      }),
-    )[0];
+    const holder = (await listRuns(ctx, {
+      job_definition_id: params.job_id,
+      idempotency_key: params.idempotency_key,
+      limit: 1,
+    }))[0];
     if (!holder) {
       throw error;
     }
@@ -462,7 +460,7 @@ async function eventsFromIntakeRuns(
         errors.push(`${runId}: not an admitted supply message or our own send`);
       }
     } catch (error) {
-      errors.push(`${runId}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`${runId}: ${errorMessage(error)}`);
     }
   }
   return { lines: found.toSorted((a, b) => a.at - b.at).map((entry) => entry.line), errors };
@@ -531,7 +529,7 @@ export async function executeMoonSleepSupplyAgentTurn(
         ).text;
     if (typeof outboxText !== "string") throw new Error("Missing outbox");
   } catch (error) {
-    outboxError = `no outbox at ${outboxRelative}: ${error instanceof Error ? error.message : String(error)}`;
+    outboxError = `no outbox at ${outboxRelative}: ${errorMessage(error)}`;
   }
   const outbox = outboxText
     ? parseMoonSleepSupplyAgentOutbox(outboxText)
@@ -572,7 +570,7 @@ export async function executeMoonSleepSupplyAgentTurn(
       });
     } catch (error) {
       unrecorded.push(
-        `${entry.record_id}: ${error instanceof Error ? error.message : String(error)}`,
+        `${entry.record_id}: ${errorMessage(error)}`,
       );
     }
   }
@@ -643,7 +641,7 @@ async function recordReadingOnLoop(
       state_revision: state?.attachment_revision ?? null,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     ctx.log.warn(
       `supply agent loop bookkeeping failed for ${params.loopId} (run ${ctx.run.id}): ${message}`,
     );
@@ -670,14 +668,12 @@ export async function intakeIdsOfRecord(
     return null;
   }
   try {
-    const runs = runsOf(
-      await ctx.invoke("jobs.runs.list", {
-        job_definition_id: intakeJobId,
-        record_id: recordId,
-        status: "completed",
-        limit: 5,
-      }),
-    ).filter((run) => {
+    const runs = (await listRuns(ctx, {
+      job_definition_id: intakeJobId,
+      record_id: recordId,
+      status: "completed",
+      limit: 5,
+    })).filter((run) => {
       const output = runJson(run, "output_json");
       return output.admitted === true || asString(output.skip_reason) === "outbound_history_only";
     });
@@ -702,7 +698,7 @@ export async function intakeIdsOfRecord(
     };
   } catch (error) {
     ctx.log.warn(
-      `supply agent decision could not read the intake run of ${recordId}: ${error instanceof Error ? error.message : String(error)}`,
+      `supply agent decision could not read the intake run of ${recordId}: ${errorMessage(error)}`,
     );
     return null;
   }
@@ -898,8 +894,9 @@ function runJson(
   }
 }
 
-function runsOf(payload: unknown): Record<string, unknown>[] {
-  return asArray(asObject(payload).runs).map((run) => asObject(run));
+async function listRuns(ctx: JobScriptContext, query: Record<string, unknown>) {
+  const payload = await ctx.invoke("jobs.runs.list", query);
+  return asArray(asObject(payload).runs).map(asObject);
 }
 
 function isoFromMs(value: unknown): string {
@@ -1056,13 +1053,11 @@ export async function executeMoonSleepSupplyAgentEvents(
   let previousRoundup = 0;
   // The intake runs still open at the newest pass: read by id, whenever they were created.
   let tracked: string[] | null = null;
-  for (const run of runsOf(
-    await ctx.invoke("jobs.runs.list", {
-      job_definition_id: ctx.job.id,
-      status: "completed",
-      limit: 10,
-    }),
-  )) {
+  for (const run of (await listRuns(ctx, {
+    job_definition_id: ctx.job.id,
+    status: "completed",
+    limit: 10,
+  }))) {
     if (asString(run.id) === ctx.run.id) {
       continue;
     }
@@ -1072,13 +1067,11 @@ export async function executeMoonSleepSupplyAgentEvents(
     tracked ??= stringList(output.pending_intake_ids, EVENTS_TRACKED_LIMIT);
   }
   // The turns this line admitted are the durable checkpoint: their inputs name what they were given.
-  for (const run of runsOf(
-    await ctx.invoke("jobs.runs.list", {
-      job_definition_id: turnJobId,
-      trigger_source: EVENTS_TRIGGER,
-      limit: 10,
-    }),
-  )) {
+  for (const run of (await listRuns(ctx, {
+    job_definition_id: turnJobId,
+    trigger_source: EVENTS_TRIGGER,
+    limit: 10,
+  }))) {
     const input = runJson(run, "input_json");
     cursor = laterCursor(cursor, cursorOf(input, "event_cursor_ms", "event_cursor_ids"));
     previousRoundup = Math.max(previousRoundup, Number(input.roundup_ms) || 0);
@@ -1090,33 +1083,30 @@ export async function executeMoonSleepSupplyAgentEvents(
   // The first pass only records where the schedule stands; a deferred pass leaves a due one for the next.
   const roundupMs = previousRoundup || dueRoundup;
   const roundupDue = previousRoundup > 0 && dueRoundup > previousRoundup;
+  const deferred = (reason: string, ids: string[]) => ({
+    ok: true,
+    no_effect: true,
+    deferred: reason,
+    events: 0,
+    cursor_ms: cursor.ms,
+    cursor_ids: cursor.ids,
+    roundup_ms: roundupMs,
+    pending_intake_ids: ids,
+  });
   for (const status of TURN_BUSY_STATUSES) {
-    const busy = runsOf(
-      await ctx.invoke("jobs.runs.list", { job_definition_id: turnJobId, status, limit: 1 }),
-    );
+    const busy = await listRuns(ctx, { job_definition_id: turnJobId, status, limit: 1 });
     if (busy.length > 0) {
-      return {
-        ok: true,
-        no_effect: true,
-        deferred: `a turn is ${status}`,
-        events: 0,
-        cursor_ms: cursor.ms,
-        cursor_ids: cursor.ids,
-        roundup_ms: roundupMs,
-        pending_intake_ids: trackedIds,
-      };
+      return deferred(`a turn is ${status}`, trackedIds);
     }
   }
   // Open first, then completed: a run that completes between the two reads is in the scan or read by id.
   const open = new Set<string>();
   for (const status of RUN_OPEN_STATUSES) {
-    const runs = runsOf(
-      await ctx.invoke("jobs.runs.list", {
-        job_definition_id: intakeJobId,
-        status,
-        limit: EVENTS_OPEN_LIMIT,
-      }),
-    );
+    const runs = (await listRuns(ctx, {
+      job_definition_id: intakeJobId,
+      status,
+      limit: EVENTS_OPEN_LIMIT,
+    }));
     for (const run of runs) {
       if (asString(run.id)) {
         open.add(asString(run.id));
@@ -1125,16 +1115,10 @@ export async function executeMoonSleepSupplyAgentEvents(
     if (runs.length >= EVENTS_OPEN_LIMIT) {
       // More open runs than it can name: a backfill or a stalled worker. Nothing moves until it drains, and
       // every run seen open is carried, so one that completes late is still read by id (Codex on #939).
-      return {
-        ok: true,
-        no_effect: true,
-        deferred: `${EVENTS_OPEN_LIMIT}+ intake runs ${status}`,
-        events: 0,
-        cursor_ms: cursor.ms,
-        cursor_ids: cursor.ids,
-        roundup_ms: roundupMs,
-        pending_intake_ids: [...new Set([...trackedIds, ...open])].slice(0, EVENTS_TRACKED_LIMIT),
-      };
+      return deferred(
+        `${EVENTS_OPEN_LIMIT}+ intake runs ${status}`,
+        [...new Set([...trackedIds, ...open])].slice(0, EVENTS_TRACKED_LIMIT),
+      );
     }
   }
   const pending: Record<string, unknown>[] = [];
@@ -1149,14 +1133,12 @@ export async function executeMoonSleepSupplyAgentEvents(
   };
   let reachedCursor = false;
   for (let page = 0; page < EVENTS_INTAKE_MAX_PAGES; page += 1) {
-    const runs = runsOf(
-      await ctx.invoke("jobs.runs.list", {
-        job_definition_id: intakeJobId,
-        status: "completed",
-        limit: EVENTS_INTAKE_PAGE,
-        offset: page * EVENTS_INTAKE_PAGE,
-      }),
-    );
+    const runs = (await listRuns(ctx, {
+      job_definition_id: intakeJobId,
+      status: "completed",
+      limit: EVENTS_INTAKE_PAGE,
+      offset: page * EVENTS_INTAKE_PAGE,
+    }));
     for (const run of runs) {
       consider(run);
     }
@@ -1190,10 +1172,8 @@ export async function executeMoonSleepSupplyAgentEvents(
   let taken = 0;
   for (const run of pending) {
     const line = moonSleepSupplyAgentEventFromIntake(run);
-    if (line && !lines.includes(line) && lines.length >= capacity) {
-      break;
-    }
     if (line && !lines.includes(line)) {
+      if (lines.length >= capacity) break;
       lines.push(line);
     }
     taken += 1;

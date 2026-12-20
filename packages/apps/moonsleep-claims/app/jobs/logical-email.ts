@@ -1,3 +1,4 @@
+import { claimAttachments } from "./mail-evidence.js";
 import { asObject, asString, canonicalJson, sha256 } from "./mail-evidence.js";
 
 export type MoonSleepClaimsLogicalEmail = {
@@ -32,20 +33,11 @@ function normalizeMailbox(value: unknown): string {
 
 function evidenceSha256(record: GmailRecord): string {
   const metadata = asObject(record.metadata);
-  const attachments = Array.isArray(record.attachments)
-    ? record.attachments.map((value) => {
-        const attachment = asObject(value);
-        return {
-          filename: asString(attachment.filename),
-          media_type: asString(attachment.media_type),
-          mime_type: asString(attachment.mime_type),
-          size:
-            typeof attachment.size === "number" && Number.isFinite(attachment.size)
-              ? attachment.size
-              : null,
-        };
-      })
-    : [];
+  const attachments = claimAttachments(record.attachments).map(
+    ({ filename, media_type, mime_type, size_bytes }) => ({
+      filename, media_type, mime_type, size: size_bytes,
+    }),
+  );
   return sha256(
     canonicalJson({
       attachments,

@@ -213,21 +213,7 @@ export class SessionStore {
     if (!verified) {
       return null;
     }
-    verified.record.revokedAtMs = nowMs;
-    if (!this.db) {
-      const nextRefreshToken = this.issueRefreshToken(verified.session.id, nowMs);
-      return {
-        session: verified.session,
-        nextRefreshToken,
-      };
-    }
-    this.db
-      .prepare(
-        `UPDATE frontdoor_refresh_tokens
-         SET revoked_at_ms = ?
-         WHERE refresh_id = ?`,
-      )
-      .run(nowMs, verified.record.id);
+    this.revokeRecord(verified.record, nowMs);
     const nextRefreshToken = this.issueRefreshToken(verified.session.id, nowMs);
     return {
       session: verified.session,
@@ -240,18 +226,19 @@ export class SessionStore {
     if (!verified) {
       return false;
     }
-    verified.record.revokedAtMs = nowMs;
-    if (!this.db) {
-      return true;
-    }
+    this.revokeRecord(verified.record, nowMs);
+    return true;
+  }
+
+  private revokeRecord(record: RefreshTokenRecord, nowMs: number): void {
+    record.revokedAtMs = nowMs;
     this.db
-      .prepare(
+      ?.prepare(
         `UPDATE frontdoor_refresh_tokens
          SET revoked_at_ms = ?
          WHERE refresh_id = ?`,
       )
-      .run(nowMs, verified.record.id);
-    return true;
+      .run(nowMs, record.id);
   }
 
   private verifyRefreshToken(

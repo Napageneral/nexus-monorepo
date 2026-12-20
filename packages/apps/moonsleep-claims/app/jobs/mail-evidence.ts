@@ -1,5 +1,20 @@
 import { createHash } from "node:crypto";
 
+export function claimAttachments(value: unknown, limit?: number) {
+  if (!Array.isArray(value)) return [];
+  const entries = limit === undefined ? value : value.slice(0, limit);
+  return entries.map((item) => {
+    const row = asObject(item);
+    return {
+      attachment_id: asString(row.id),
+      filename: asString(row.filename),
+      media_type: asString(row.media_type),
+      mime_type: asString(row.mime_type),
+      size_bytes: typeof row.size === "number" && Number.isFinite(row.size) ? row.size : null,
+    };
+  });
+}
+
 export function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)

@@ -1,3 +1,4 @@
+import { claimAttachments } from "./mail-evidence.js";
 import type { JobScriptContext } from "./context.js";
 import {
   asInteger,
@@ -37,20 +38,9 @@ type RuntimeRecord = {
 
 export function evidenceRecord(record: RuntimeRecord): Record<string, unknown> {
   const metadata = asObject(record.metadata);
-  const attachments = Array.isArray(record.attachments)
-    ? record.attachments.slice(0, 32).map((value) => {
-        const attachment = asObject(value);
-        return {
-          attachment_id: asString(attachment.id),
-          filename: asString(attachment.filename),
-          mime_type: asString(attachment.mime_type),
-          size_bytes:
-            typeof attachment.size === "number" && Number.isFinite(attachment.size)
-              ? attachment.size
-              : null,
-        };
-      })
-    : [];
+  const attachments = claimAttachments(record.attachments, 32).map(
+    ({ media_type: _, ...evidence }) => evidence,
+  );
   const fullMessageText = asString(metadata.body_text) || asString(record.content);
   const messageText = truncateUtf8(
     fullMessageText,

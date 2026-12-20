@@ -84,17 +84,6 @@ function shopifyEventFromSummary(
     key: asString(event.key),
   };
 }
-function pendingToSummary(
-  entry: MoonSleepPendingShopifyEvent,
-): Record<string, unknown> {
-  return {
-    event: entry.event,
-    attempts: entry.attempts,
-    last_error: entry.last_error,
-    first_failed_at: entry.first_failed_at,
-  };
-}
-
 /** The Shopify row of a scanned order Record (the runtime view folds payload_metadata into metadata). */
 export function shopifyOrderRow(
   record: Record<string, unknown>,
@@ -228,22 +217,16 @@ export async function executeMoonSleepCustomerShopifyPoll(
   // Events whose loop write failed: retried first on every run, never dropped and never able
   // to block the scan behind them; after MAX_PENDING_ATTEMPTS they are parked as abandoned,
   // named in the output, for a human.
-  const pending: MoonSleepPendingShopifyEvent[] = asList(summary.pending).map(
-    (entry) => ({
+  function restore(entry: Record<string, unknown>): MoonSleepPendingShopifyEvent {
+    return {
       event: shopifyEventFromSummary(entry),
       attempts: asNumber(entry.attempts) ?? 0,
       last_error: asString(entry.last_error),
       first_failed_at: asNumber(entry.first_failed_at) ?? now,
-    }),
-  );
-  const abandoned: MoonSleepPendingShopifyEvent[] = asList(
-    summary.abandoned,
-  ).map((entry) => ({
-    event: shopifyEventFromSummary(entry),
-    attempts: asNumber(entry.attempts) ?? 0,
-    last_error: asString(entry.last_error),
-    first_failed_at: asNumber(entry.first_failed_at) ?? now,
-  }));
+    };
+  }
+  const pending = asList(summary.pending).map(restore);
+  const abandoned = asList(summary.abandoned).map(restore);
   const events: MoonSleepInputEvent[] = [];
   const errors: string[] = [];
   let scanned = 0;
@@ -320,6 +303,33 @@ export async function executeMoonSleepCustomerShopifyPoll(
     }
   };
 
+  async function handle(event: MoonSleepShopifyOrderEvent, retry?: MoonSleepPendingShopifyEvent) {
+    if (event.event_at < eventsAfterMs) {
+      skippedBeforeFloor += 1;
+      return;
+    }
+    if (seen.has(event.key)) return;
+    if (!retry && pending.some((entry) => entry.event.key === event.key)) return;
+    if (!retry && !event.customer_email) {
+      seen.set(event.key, { at: event.occurred_at, seen_at: now });
+      events.push({
+        source: "shopify",
+        change: `${event.event}:no_customer_email`,
+        at: event.occurred_at,
+        loop_id: null,
+        order_reference: event.order_reference,
+        summary: `${event.order_reference}: ${event.event} on an order without a customer e-mail`,
+        wake: false,
+      });
+      return;
+    }
+    try {
+      await process(event);
+    } catch (error) {
+      park(event, error, retry);
+    }
+  }
+
   // 1. Retries first.
   const retries = pending.splice(0, pending.length);
   for (const [index, entry] of retries.entries()) {
@@ -329,18 +339,7 @@ export async function executeMoonSleepCustomerShopifyPoll(
       pending.push(...retries.slice(index));
       break;
     }
-    if (entry.event.event_at < eventsAfterMs) {
-      skippedBeforeFloor += 1;
-      continue;
-    }
-    if (seen.has(entry.event.key)) {
-      continue;
-    }
-    try {
-      await process(entry.event);
-    } catch (error) {
-      park(entry.event, error, entry);
-    }
+    await handle(entry.event, entry);
   }
 
   // 2. The scan: the cursor advances over everything read; failures are parked, never rewound.
@@ -369,37 +368,7 @@ export async function executeMoonSleepCustomerShopifyPoll(
         break;
       }
       for (const event of shopifyOrderEvents(record)) {
-        if (event.event_at < eventsAfterMs) {
-          skippedBeforeFloor += 1;
-          continue;
-        }
-        if (
-          seen.has(event.key) ||
-          pending.some((entry) => entry.event.key === event.key)
-        ) {
-          continue;
-        }
-        if (!event.customer_email) {
-          seen.set(event.key, { at: event.occurred_at, seen_at: now });
-          events.push({
-            source: "shopify",
-            change:
-              event.event === "cancellation"
-                ? "cancellation:no_customer_email"
-                : "invoice_paid:no_customer_email",
-            at: event.occurred_at,
-            loop_id: null,
-            order_reference: event.order_reference,
-            summary: `${event.order_reference}: ${event.event} on an order without a customer e-mail`,
-            wake: false,
-          });
-          continue;
-        }
-        try {
-          await process(event);
-        } catch (error) {
-          park(event, error);
-        }
+        await handle(event);
       }
     }
     if (!pageCompleted) {
@@ -430,9 +399,9 @@ export async function executeMoonSleepCustomerShopifyPoll(
     digest: null,
     summary: {
       seen_events: seenEvents,
-      pending: pending.map(pendingToSummary),
+      pending,
       // Every unresolved failure stays in the cursor until a human clears it: nothing is dropped.
-      abandoned: abandoned.map(pendingToSummary),
+      abandoned,
       last_run_at: now,
       last_events: events.length,
     },
