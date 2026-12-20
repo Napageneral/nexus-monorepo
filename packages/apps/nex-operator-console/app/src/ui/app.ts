@@ -20,7 +20,7 @@ import type {
   RecordsEntry,
   RecordsSearchEntry,
 } from "./controllers/records.ts";
-import type { AutomationMeeseeksEntry, JobQueueEntry } from "./controllers/schedules.ts";
+import type { AutomationMeeseeksEntry } from "./controllers/schedules.ts";
 import type { SkillMessage } from "./controllers/skills.ts";
 import type { Tab } from "./navigation.ts";
 import type { RuntimeBrowserClient, RuntimeHelloOk } from "./runtime.ts";
@@ -32,6 +32,7 @@ import type {
   ConfigUiHints,
   ConversationsListResult,
   JobDefinition,
+  JobQueueEntry,
   ScheduleJob,
   ScheduleRunLogEntry,
   ScheduleStatus,

@@ -425,6 +425,15 @@ export type JobDefinition = {
   updated_at: string;
 };
 
+export type JobQueueEntry = {
+  id: string;
+  job_definition_id: string;
+  queue_status: string;
+  attempt_count: number;
+  created_at: string;
+  lease_expires_at: string | null;
+};
+
 export type ScheduleJob = {
   id: string;
   name: string | null;

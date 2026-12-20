@@ -1,4 +1,4 @@
-import type { IconName } from "../ui/icons.js";
+import { icons, type IconName } from "../ui/icons.js";
 import { html } from "lit";
 // ─── Console tab definitions ─────────────────────────────────────────
 
@@ -22,12 +22,17 @@ export const CONSOLE_TABS: ConsoleTab[] = ["connectors", "agents", "monitor", "j
 export const CONSOLE_PRIMARY_TABS: ConsoleTab[] = ["connectors", "agents", "monitor", "jobs", "records"];
 export const CONSOLE_SECONDARY_TABS: ConsoleTab[] = ["identity", "memory"];
 
+function hasIcon(name: string): name is IconName {
+  return Object.hasOwn(icons, name);
+}
+
+const recordsIcon = "database";
 const TAB_DISPLAY: Record<ConsoleTab, { icon: IconName; title: string }> = {
   connectors: { icon: "plug", title: "Connectors" },
   agents: { icon: "bot", title: "Agents" },
   monitor: { icon: "scrollText", title: "Monitor" },
   jobs: { icon: "fileText", title: "Jobs" },
-  records: { icon: "database", title: "Records" },
+  records: { icon: hasIcon(recordsIcon) ? recordsIcon : "folder", title: "Records" },
   identity: { icon: "users", title: "Identity" },
   memory: { icon: "brain", title: "Memory" },
 };
