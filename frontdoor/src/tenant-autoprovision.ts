@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import type { FrontdoorConfig, Principal, TenantConfig } from "./types.js";
 import type { OidcClaims } from "./oidc-auth.js";
 import {
@@ -124,36 +125,57 @@ async function runProvisionCommand(params: {
     throw new Error("autoprovision_command_missing");
   }
   const payloadText = `${JSON.stringify(params.payload)}\n`;
-  const child = spawn("bash", ["-lc", command], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: process.env,
-  });
+  const timeoutMs = Number.isFinite(params.timeoutMs)
+    ? Math.min(2_147_483_647, Math.max(1_000, Math.floor(params.timeoutMs)))
+    : 120_000;
+  const group = process.platform !== "win32";
+  const child = spawn("bash", ["-lc", command], { detached: group });
   let stdout = "";
-  let stderr = "";
-  child.stdout.on("data", (chunk) => {
-    stdout += chunk.toString();
+  let hasStderr = false;
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    stdout += chunk;
   });
-  child.stderr.on("data", (chunk) => {
-    stderr += chunk.toString();
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    hasStderr ||= Boolean(normalizeText(chunk));
   });
-  const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    child.once("exit", (code, signal) => resolve({ code, signal }));
+
+  let inputFailed = false;
+  child.stdin.on("error", () => {
+    inputFailed = true;
   });
-  child.stdin.write(payloadText);
-  child.stdin.end();
-  const timeoutMs = Math.max(1_000, Math.floor(params.timeoutMs));
+
+  // A shell can exit before its children release the pipes. Keep one deadline
+  // through close so it covers the whole isolated process group.
+  let timedOut = false;
   const timeout = setTimeout(() => {
-    child.kill("SIGTERM");
+    timedOut = true;
+    try {
+      if (group && child.pid) process.kill(-child.pid, "SIGKILL");
+      else child.kill("SIGKILL");
+    } catch {
+      // The process group may have exited while its pipes were draining.
+      child.kill("SIGKILL");
+    }
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
   }, timeoutMs);
-  const exited = await exitPromise;
-  clearTimeout(timeout);
-  if (exited.code !== 0) {
-    const exitMarker = exited.signal
-      ? `signal_${exited.signal}`
-      : `exit_code_${String(exited.code ?? "unknown")}`;
+  const closed = once(child, "close");
+  child.stdin.end(payloadText);
+  const [code, signal] = await closed.finally(() => clearTimeout(timeout));
+  if (timedOut) {
+    throw new Error("autoprovision_command_timeout");
+  }
+  if (code !== 0) {
+    const exitMarker = signal
+      ? `signal_${signal}`
+      : `exit_code_${String(code ?? "unknown")}`;
     const stdoutState = normalizeText(stdout) ? "stdout_present" : "stdout_empty";
-    const stderrState = normalizeText(stderr) ? "stderr_present" : "stderr_empty";
+    const stderrState = hasStderr ? "stderr_present" : "stderr_empty";
     throw new Error(`autoprovision_command_failed:${exitMarker}:${stdoutState}:${stderrState}`);
+  }
+  if (inputFailed) {
+    throw new Error("autoprovision_command_input_failed");
   }
   let parsed: unknown;
   try {

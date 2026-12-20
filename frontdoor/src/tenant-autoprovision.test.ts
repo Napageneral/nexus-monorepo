@@ -102,6 +102,35 @@ afterEach(() => {
 });
 
 describe("TenantAutoProvisioner", () => {
+  it.each(["ignores SIGTERM", "leaves pipes open"])("times out when the shell %s", async (scenario) => {
+    const dir = mkTempDir();
+    const pidFile = path.join(dir, "pid");
+    const config = baseConfig(path.join(dir, "autoprovision.db"));
+    config.autoProvision.commandTimeoutMs = 1_000;
+    config.autoProvision.command = scenario === "ignores SIGTERM"
+      ? `trap '' TERM; echo $$ > ${quoteShell(pidFile)}; sleep 4; echo '{}'`
+      : `sleep 4 & echo $! > ${quoteShell(pidFile)}; echo '{}'`;
+    const provisioner = new TenantAutoProvisioner(config);
+    try {
+      await expect(provisioner.resolveOrProvision({
+        provider: "google",
+        claims: { sub: "slow", email: "slow@example.com" },
+        fallbackPrincipal: null,
+      })).rejects.toThrow("autoprovision_command_timeout");
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      await expect.poll(() => {
+        try {
+          return process.kill(pid, 0);
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code;
+        }
+      }, { timeout: 1_000 }).toBe("ESRCH");
+      expect(provisioner.getOidcAccount({ provider: "google", subject: "slow" })).toBeNull();
+    } finally {
+      provisioner.close();
+    }
+  });
+
   it("provisions on first OIDC login and reuses mapping on subsequent logins", async () => {
     const tempDir = mkTempDir();
     const storePath = path.join(tempDir, "autoprovision.db");
