@@ -52,9 +52,9 @@ function joinSchedulesWithJobs(
     const job = jobById.get(schedule.job_definition_id);
     return {
       ...schedule,
+      enabled: Boolean(schedule.enabled),
       job_name: job?.name ?? null,
       job_description: job?.description ?? null,
-      enabled: Boolean(schedule.enabled),
     };
   });
 }
@@ -87,18 +87,10 @@ export async function loadScheduleJobs(state: ScheduleState) {
   state.scheduleError = null;
   try {
     const [schedulesResponse] = await Promise.all([
-      state.client.request<{
-        schedules?: Array<Omit<ScheduleJob, "enabled"> & { enabled: number | boolean }>;
-      }>("schedules.list", { limit: 500 }),
+      state.client.request<{ schedules?: ScheduleJob[] }>("schedules.list", { limit: 500 }),
       loadJobDefinitions(state),
     ]);
-    const schedulesRaw = Array.isArray(schedulesResponse.schedules)
-      ? schedulesResponse.schedules
-      : [];
-    const schedules = schedulesRaw.map((schedule) => ({
-      ...schedule,
-      enabled: Boolean(schedule.enabled),
-    })) as ScheduleJob[];
+    const schedules = Array.isArray(schedulesResponse.schedules) ? schedulesResponse.schedules : [];
     state.scheduleJobs = joinSchedulesWithJobs(schedules, state.scheduleJobDefinitions);
     state.scheduleStatus = computeScheduleStatus(state.scheduleJobs);
   } catch (err) {
@@ -106,22 +98,6 @@ export async function loadScheduleJobs(state: ScheduleState) {
   } finally {
     state.scheduleLoading = false;
   }
-}
-
-function parseMeeseeksSessionKey(
-  sessionKey: string | null | undefined,
-): { agentId: string; automationId: string; platform: string | null } | null {
-  if (typeof sessionKey !== "string" || !sessionKey.startsWith("meeseeks:")) {
-    return null;
-  }
-  const parts = sessionKey.split(":");
-  const agentId = parts[1]?.trim() ?? "";
-  const automationId = parts[2]?.trim() ?? "";
-  if (!agentId || !automationId) {
-    return null;
-  }
-  const platform = parts[4]?.trim() || null;
-  return { agentId, automationId, platform };
 }
 
 export async function loadAutomationMeeseeks(state: ScheduleState) {
@@ -139,53 +115,57 @@ export async function loadAutomationMeeseeks(state: ScheduleState) {
       limit: 500,
     });
     const sessions = Array.isArray(response.sessions) ? response.sessions : [];
-    const grouped = new Map<string, AutomationMeeseeksEntry & { platformSet: Set<string> }>();
+    type Group = Omit<AutomationMeeseeksEntry, "platforms"> & { platforms: Set<string> };
+    const grouped = new Map<string, Group>();
 
     for (const session of sessions) {
-      const parsed = parseMeeseeksSessionKey(session.key);
-      if (!parsed) {
+      if (typeof session.key !== "string" || !session.key.startsWith("meeseeks:")) {
         continue;
       }
-      const id = `${parsed.agentId}:${parsed.automationId}`;
-      const existing = grouped.get(id);
-      const updatedAt =
-        typeof session.updatedAt === "number" && Number.isFinite(session.updatedAt)
-          ? session.updatedAt
-          : null;
-      if (existing) {
-        existing.sessionCount += 1;
-        if (
-          updatedAt !== null &&
-          (existing.lastSeenAt === null || updatedAt > existing.lastSeenAt)
-        ) {
-          existing.lastSeenAt = updatedAt;
-        }
-        if (parsed.platform) {
-          existing.platformSet.add(parsed.platform);
-        }
+      const [, agent, automation, , source] = session.key.split(":");
+      const agentId = agent?.trim();
+      const automationId = automation?.trim();
+      if (!agentId || !automationId) {
         continue;
       }
-      grouped.set(id, {
-        id,
-        agentId: parsed.agentId,
-        automationId: parsed.automationId,
-        sessionCount: 1,
-        lastSeenAt: updatedAt,
-        platforms: [],
-        platformSet: new Set(parsed.platform ? [parsed.platform] : []),
-        sampleSessionKey: session.key,
-      });
+      const id = `${agentId}:${automationId}`;
+      let group = grouped.get(id);
+      if (!group) {
+        group = {
+          id,
+          agentId,
+          automationId,
+          sessionCount: 0,
+          lastSeenAt: null,
+          platforms: new Set(),
+          sampleSessionKey: session.key,
+        };
+        grouped.set(id, group);
+      }
+      group.sessionCount += 1;
+      const updatedAt = session.updatedAt;
+      if (
+        typeof updatedAt === "number" &&
+        Number.isFinite(updatedAt) &&
+        (group.lastSeenAt === null || updatedAt > group.lastSeenAt)
+      ) {
+        group.lastSeenAt = updatedAt;
+      }
+      const platform = source?.trim();
+      if (platform) {
+        group.platforms.add(platform);
+      }
     }
 
     state.automationMeeseeks = [...grouped.values()]
-      .map((entry) => ({
-        id: entry.id,
-        agentId: entry.agentId,
-        automationId: entry.automationId,
-        sessionCount: entry.sessionCount,
-        lastSeenAt: entry.lastSeenAt,
-        platforms: [...entry.platformSet].toSorted((a, b) => a.localeCompare(b)),
-        sampleSessionKey: entry.sampleSessionKey,
+      .map((group) => ({
+        id: group.id,
+        agentId: group.agentId,
+        automationId: group.automationId,
+        sessionCount: group.sessionCount,
+        lastSeenAt: group.lastSeenAt,
+        platforms: [...group.platforms].toSorted((a, b) => a.localeCompare(b)),
+        sampleSessionKey: group.sampleSessionKey,
       }))
       .toSorted((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
   } catch (err) {
