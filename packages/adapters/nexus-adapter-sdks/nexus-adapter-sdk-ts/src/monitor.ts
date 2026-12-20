@@ -7,30 +7,21 @@ export type EmitFunc = (record: AdapterInboundRecord) => void;
 
 type MaybePromise<T> = T | Promise<T>;
 
-type PageArgs<TClient, TCursor, TPage> = {
-  ctx: DefinedAdapterContext<TClient>;
-  connectionId: string;
-  cursor: TCursor | undefined;
-  page: TPage;
+type PollContext<TClient> = { ctx: DefinedAdapterContext<TClient>; connectionId: string };
+type PageState<TClient, TCursor> = PollContext<TClient> & { cursor: TCursor | undefined };
+type PageArgs<TClient, TCursor, TPage> = PageState<TClient, TCursor> & { page: TPage };
+type CursorCallback<Args, TCursor> = (args: Args) => MaybePromise<TCursor | undefined>;
+
+type PageConfig<TClient, TCursor, TPage, TItem, Window, Page = PageArgs<TClient, TCursor, TPage>> = {
+  initialCursor?: CursorCallback<PollContext<TClient> & Window, TCursor>;
+  poll: (args: PageState<TClient, TCursor> & Window & { signal: AbortSignal }) => MaybePromise<TPage>;
+  items: (page: TPage) => Iterable<TItem>;
+  toRecord: (args: Page & { item: TItem }) => MaybePromise<AdapterInboundRecord | AdapterInboundRecord[] | null | undefined>;
+  nextCursor?: CursorCallback<Page & { item: TItem }, TCursor>;
+  pageCursor?: CursorCallback<Page, TCursor>;
 };
 
-type ItemArgs<TClient, TCursor, TPage, TItem> = PageArgs<TClient, TCursor, TPage> & { item: TItem };
-
-export type PollConfig<TClient, TCursor, TPage, TItem> = {
-  initialCursor?: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-  }) => MaybePromise<TCursor | undefined>;
-  poll: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    signal: AbortSignal;
-  }) => MaybePromise<TPage>;
-  items: (page: TPage) => Iterable<TItem>;
-  toRecord: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<AdapterInboundRecord | AdapterInboundRecord[] | null | undefined>;
-  nextCursor?: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<TCursor | undefined>;
-  pageCursor?: (args: PageArgs<TClient, TCursor, TPage>) => MaybePromise<TCursor | undefined>;
+export type PollConfig<TClient, TCursor, TPage, TItem> = PageConfig<TClient, TCursor, TPage, TItem, unknown> & {
   idleMs?: number;
   errorDelayMs?: number;
 };
@@ -39,35 +30,14 @@ export type MonitorHandler = NonNullable<AdapterDefinition["operations"]["adapte
 
 export type BackfillHandler = NonNullable<AdapterDefinition["operations"]["records.backfill"]>;
 
-export type PollBackfillConfig<TClient, TCursor, TPage, TItem> = {
-  initialCursor?: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    since: Date;
-  }) => MaybePromise<TCursor | undefined>;
-  poll: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    since: Date;
-    signal: AbortSignal;
-  }) => MaybePromise<TPage>;
-  items: (page: TPage) => Iterable<TItem>;
-  toRecord: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<AdapterInboundRecord | AdapterInboundRecord[] | null | undefined>;
-  nextCursor?: (args: ItemArgs<TClient, TCursor, TPage, TItem>) => MaybePromise<TCursor | undefined>;
-  pageCursor?: (args: PageArgs<TClient, TCursor, TPage>) => MaybePromise<TCursor | undefined>;
-  hasMore?: (args: {
-    ctx: DefinedAdapterContext<TClient>;
-    connectionId: string;
-    cursor: TCursor | undefined;
-    page: TPage;
-    itemCount: number;
-  }) => MaybePromise<boolean>;
-};
+export type PollBackfillConfig<TClient, TCursor, TPage, TItem> =
+  PageConfig<TClient, TCursor, TPage, TItem, { since: Date }> & {
+    hasMore?: (args: PageArgs<TClient, TCursor, TPage> & { itemCount: number }) => MaybePromise<boolean>;
+  };
 
 async function emitPage<TClient, TCursor, TPage, TItem>(
   config: PollConfig<TClient, TCursor, TPage, TItem> | PollBackfillConfig<TClient, TCursor, TPage, TItem>,
-  state: Omit<PageArgs<TClient, TCursor, TPage>, "page">,
+  state: PageState<TClient, TCursor>,
   page: TPage,
   emit: EmitFunc,
 ) {
@@ -95,12 +65,11 @@ export function pollMonitor<TClient, TCursor, TPage, TItem>(
   config: PollConfig<TClient, TCursor, TPage, TItem>,
 ): (ctx: DefinedAdapterContext<TClient>, emit: EmitFunc) => Promise<void> {
   return async (ctx, emit) => {
-    const connectionId = requireConnectionId(ctx);
-    const cursor = config.initialCursor
-      ? await config.initialCursor({ ctx, connectionId })
-      : undefined;
     // Retry from the last completed item even when a later item fails.
-    const state = { ctx, connectionId, cursor };
+    const state = initialState<TClient, TCursor>(ctx);
+    if (config.initialCursor) {
+      state.cursor = await config.initialCursor({ ctx, connectionId: state.connectionId });
+    }
     const idleMs = Math.max(0, Math.trunc(config.idleMs ?? 0));
     const errorDelayMs = Math.max(0, Math.trunc(config.errorDelayMs ?? 1_000));
 
@@ -131,11 +100,10 @@ export function pollBackfill<TClient, TCursor, TPage, TItem>(
   config: PollBackfillConfig<TClient, TCursor, TPage, TItem>,
 ): (ctx: DefinedAdapterContext<TClient>, args: { since: Date }, emit: EmitFunc) => Promise<void> {
   return async (ctx, args, emit) => {
-    const connectionId = requireConnectionId(ctx);
-    const cursor = config.initialCursor
-      ? await config.initialCursor({ ctx, connectionId, since: args.since })
-      : undefined;
-    const state = { ctx, connectionId, cursor };
+    const state = initialState<TClient, TCursor>(ctx);
+    if (config.initialCursor) {
+      state.cursor = await config.initialCursor({ ctx, connectionId: state.connectionId, since: args.since });
+    }
 
     while (!ctx.signal.aborted) {
       const page = await config.poll({ ...state, since: args.since, signal: ctx.signal });
@@ -150,10 +118,10 @@ export function pollBackfill<TClient, TCursor, TPage, TItem>(
   };
 }
 
-function requireConnectionId<TClient>(ctx: DefinedAdapterContext<TClient>): string {
+function initialState<TClient, TCursor>(ctx: DefinedAdapterContext<TClient>): PageState<TClient, TCursor> {
   const connectionId = ctx.connectionId?.trim();
   if (!connectionId) {
     throw new Error("connection id is required");
   }
-  return connectionId;
+  return { ctx, connectionId, cursor: undefined };
 }

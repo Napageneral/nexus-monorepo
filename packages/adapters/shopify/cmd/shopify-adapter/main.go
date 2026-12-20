@@ -645,18 +645,7 @@ func fetchShopifyRecords(ctx context.Context, state *shopifyState, since time.Ti
 	}
 
 	records := make([]nexadapter.AdapterInboundRecord, 0, len(orders)*2+len(customers)+len(products)+len(collections)+len(fulfillmentOrders)+len(discounts)+len(marketingActivities))
-	for _, order := range orders {
-		orderRecord := buildOrderRecord(state, order, sourceRequest)
-		if orderRecord.Operation != "" {
-			records = append(records, orderRecord)
-		}
-		for _, lineItem := range order.LineItems {
-			lineItemRecord := buildLineItemRecord(state, order, lineItem, sourceRequest)
-			if lineItemRecord.Operation != "" {
-				records = append(records, lineItemRecord)
-			}
-		}
-	}
+	records = appendOrderRecords(records, state, orders, sourceRequest)
 	records = appendProjectionRecords(records, state, customers, customerSourceRequest, buildCustomerRecord)
 	records = appendProjectionRecords(records, state, products, productSourceRequest, buildProductRecord)
 	records = appendProjectionRecords(records, state, collections, collectionSourceRequest, buildCollectionRecord)
@@ -680,6 +669,20 @@ func fetchShopifyRecords(ctx context.Context, state *shopifyState, since time.Ti
 		newCursor = asOf
 	}
 	return records, newCursor, nil
+}
+
+func appendOrderRecords(records []nexadapter.AdapterInboundRecord, state *shopifyState, orders []shopifyOrder, source shopifySourceRequest) []nexadapter.AdapterInboundRecord {
+	for _, order := range orders {
+		if record := buildOrderRecord(state, order, source); record.Operation != "" {
+			records = append(records, record)
+		}
+		for _, item := range order.LineItems {
+			if record := buildLineItemRecord(state, order, item, source); record.Operation != "" {
+				records = append(records, record)
+			}
+		}
+	}
+	return records
 }
 
 func appendProjectionRecords[T any](
@@ -1078,11 +1081,19 @@ func fetchFreshShopifyAccessToken(ctx context.Context, state *shopifyState) (sho
 	return shopifyAccessToken{Value: tokenCache.AccessToken, ExpiresAt: expiresAt}, nil
 }
 
+func orderConnection(state *shopifyState, label string) string {
+	id, err := nexadapter.RequireConnection(state.ConnectionID)
+	if err != nil {
+		nexadapter.LogError("shopify %s build: %v", label, err)
+		return ""
+	}
+	return id
+}
+
 func buildOrderRecord(state *shopifyState, order shopifyOrder, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
 	defer func() { record = bindShopifyImmutableRecord(state, record) }()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify order build: %v", err)
+	connectionID := orderConnection(state, "order")
+	if connectionID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}
 
@@ -1093,14 +1104,11 @@ func buildOrderRecord(state *shopifyState, order shopifyOrder, sourceRequest sho
 
 	row := normalizedOrderRow(state.ShopDomain, order)
 	bridgeAttributes := extractBridgeAttributes(order)
-	logicalRowID := fmt.Sprintf("%s:%s", state.ShopDomain, orderID)
 	typedSnapshotInput := map[string]any{
 		"row":               row,
 		"bridge_attributes": bridgeAttributes,
 	}
 	fingerprint := snapshotFingerprint(providerSnapshotInput(order.rawProviderPayload, typedSnapshotInput))
-	threadID := fmt.Sprintf("%s:order:%s", state.ShopDomain, orderID)
-	threadName := firstNonBlank(order.Name, orderID)
 	providerIDs := map[string]any{
 		"shop_domain":    state.ShopDomain,
 		"order_id":       orderID,
@@ -1109,55 +1117,18 @@ func buildOrderRecord(state *shopifyState, order shopifyOrder, sourceRequest sho
 		"checkout_token": emptyToNil(order.CheckoutToken),
 	}
 
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   "order",
-			ContainerName: "Orders",
-			ThreadID:      threadID,
-			ThreadName:    threadName,
-			Metadata: map[string]any{
-				"family":      "order",
-				"grain":       "order",
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:order:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), orderID, fingerprint),
-			Timestamp:        orderTimestamp(order).UnixMilli(),
-			Content:          fmt.Sprintf("order %s total=%s financial_status=%s fulfillment_status=%s", threadName, firstNonBlank(order.TotalPrice, "0"), firstNonBlank(order.FinancialStatus, "unknown"), firstNonBlank(order.FulfillmentStatus, "unknown")),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(order.rawProviderJSON, order.rawProviderPayload, order),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      "order",
-				"logical_row_id":              logicalRowID,
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids":                providerIDs,
-				"row":                         row,
-				"bridge_attributes":           bridgeAttributes,
-				"source_request":              sourceRequest.metadata(),
-			},
-		},
-	}
+	record = orderEnvelope(state, connectionID, order, orderID, "", sourceRequest,
+		fingerprint, providerIDs, row, bridgeAttributes)
+	record.Payload.Timestamp = orderTimestamp(order).UnixMilli()
+	record.Payload.Content = fmt.Sprintf("order %s total=%s financial_status=%s fulfillment_status=%s", record.Routing.ThreadName, firstNonBlank(order.TotalPrice, "0"), firstNonBlank(order.FinancialStatus, "unknown"), firstNonBlank(order.FulfillmentStatus, "unknown"))
+	record.Payload.Payload = providerPayloadEnvelope(order.rawProviderJSON, order.rawProviderPayload, order)
+	return record
 }
 
 func buildLineItemRecord(state *shopifyState, order shopifyOrder, lineItem shopifyLineItem, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
 	defer func() { record = bindShopifyImmutableRecord(state, record) }()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify line item build: %v", err)
+	connectionID := orderConnection(state, "line item")
+	if connectionID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}
 
@@ -1169,8 +1140,6 @@ func buildLineItemRecord(state *shopifyState, order shopifyOrder, lineItem shopi
 
 	row := normalizedLineItemRow(state.ShopDomain, order, lineItem)
 	fingerprint := snapshotFingerprint(providerSnapshotInput(lineItem.rawProviderPayload, row))
-	logicalRowID := fmt.Sprintf("%s:%s:%s", state.ShopDomain, orderID, lineItemID)
-	threadID := fmt.Sprintf("%s:order:%s", state.ShopDomain, orderID)
 	providerIDs := map[string]any{
 		"shop_domain":  state.ShopDomain,
 		"order_id":     orderID,
@@ -1179,6 +1148,24 @@ func buildLineItemRecord(state *shopifyState, order shopifyOrder, lineItem shopi
 		"variant_id":   int64String(lineItem.VariantID),
 	}
 
+	record = orderEnvelope(state, connectionID, order, orderID, lineItemID, sourceRequest,
+		fingerprint, providerIDs, row, map[string]any{})
+	record.Payload.Timestamp = lineItemTimestamp(order).UnixMilli()
+	record.Payload.Content = fmt.Sprintf("line_item order=%s line_item=%s quantity=%d price=%s", record.Routing.ThreadName, lineItemID, lineItem.Quantity, firstNonBlank(lineItem.Price, "0"))
+	record.Payload.Payload = providerPayloadEnvelope(lineItem.rawProviderJSON, lineItem.rawProviderPayload, lineItem)
+	return record
+}
+
+func orderEnvelope(
+	state *shopifyState, connectionID string, order shopifyOrder, orderID, lineItemID string, sourceRequest shopifySourceRequest,
+	fingerprint string, providerIDs, row, bridgeAttributes map[string]any,
+) nexadapter.AdapterInboundRecord {
+	family, containerName, grain := "order", "Orders", "order"
+	logicalRowID := state.ShopDomain + ":" + orderID
+	if lineItemID != "" {
+		family, containerName, grain = "line_item", "Line Items", "order+line_item"
+		logicalRowID += ":" + lineItemID
+	}
 	return nexadapter.AdapterInboundRecord{
 		Operation: "record.ingest",
 		Routing: nexadapter.AdapterInboundRouting{
@@ -1191,32 +1178,28 @@ func buildLineItemRecord(state *shopifyState, order shopifyOrder, lineItem shopi
 			SpaceID:       state.ShopDomain,
 			SpaceName:     state.ShopDomain,
 			ContainerKind: "group",
-			ContainerID:   "line_item",
-			ContainerName: "Line Items",
-			ThreadID:      threadID,
+			ContainerID:   family,
+			ContainerName: containerName,
+			ThreadID:      fmt.Sprintf("%s:order:%s", state.ShopDomain, orderID),
 			ThreadName:    firstNonBlank(order.Name, orderID),
 			Metadata: map[string]any{
-				"family":      "line_item",
-				"grain":       "order+line_item",
+				"family":      family,
+				"grain":       grain,
 				"shop_domain": state.ShopDomain,
 				"api_path":    sourceRequest.Path,
 			},
 		},
 		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:line_item:%s:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), orderID, lineItemID, fingerprint),
-			Timestamp:        lineItemTimestamp(order).UnixMilli(),
-			Content:          fmt.Sprintf("line_item order=%s line_item=%s quantity=%d price=%s", firstNonBlank(order.Name, orderID), lineItemID, lineItem.Quantity, firstNonBlank(lineItem.Price, "0")),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(lineItem.rawProviderJSON, lineItem.rawProviderPayload, lineItem),
+			ContentType: "text",
 			Metadata: map[string]any{
 				"connection_id":               connectionID,
 				"adapter_id":                  platformID,
-				"family":                      "line_item",
+				"family":                      family,
 				"logical_row_id":              logicalRowID,
 				"snapshot_fingerprint_sha256": fingerprint,
 				"provider_ids":                providerIDs,
 				"row":                         row,
-				"bridge_attributes":           map[string]any{},
+				"bridge_attributes":           bridgeAttributes,
 				"source_request":              sourceRequest.metadata(),
 			},
 		},
