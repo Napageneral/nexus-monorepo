@@ -194,7 +194,7 @@ func firstNonBlank(values ...string) string {
 func validatedMercuryBaseURL(raw string, testMode bool) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return "", fmt.Errorf("parse Mercury base URL: %w", err)
+		return "", errors.New("invalid Mercury base URL")
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", errors.New("Mercury base URL must not contain credentials, query or fragment")
