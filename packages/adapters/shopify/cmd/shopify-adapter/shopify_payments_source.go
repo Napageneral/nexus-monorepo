@@ -170,12 +170,7 @@ func buildShopifyPaymentsRecord(
 	spec shopifyPaymentsPageRequest,
 	raw json.RawMessage,
 	sourceRequest shopifySourceRequest,
-) (record nexadapter.AdapterInboundRecord, err error) {
-	defer func() {
-		if err == nil {
-			record = bindShopifyImmutableRecord(state, record)
-		}
-	}()
+) (nexadapter.AdapterInboundRecord, error) {
 	row, err := decodeProviderJSONObject(raw)
 	if err != nil {
 		return nexadapter.AdapterInboundRecord{}, err
@@ -191,47 +186,17 @@ func buildShopifyPaymentsRecord(
 	digest := sha256.Sum256(raw)
 	fingerprint := hex.EncodeToString(digest[:])
 	threadID := fmt.Sprintf("%s:%s:%s", state.ShopDomain, spec.ContainerID, nexadapter.SafeIDToken(providerID))
-	return nexadapter.AdapterInboundRecord{
-		Operation: "record.ingest",
-		Routing: nexadapter.AdapterInboundRouting{
-			Adapter:       platformID,
-			Platform:      platformID,
-			ConnectionID:  connectionID,
-			SenderID:      state.ShopDomain,
-			SenderName:    "Shopify",
-			ReceiverID:    connectionID,
-			SpaceID:       state.ShopDomain,
-			SpaceName:     state.ShopDomain,
-			ContainerKind: "group",
-			ContainerID:   spec.ContainerID,
-			ContainerName: spec.ContainerID,
-			ThreadID:      threadID,
-			ThreadName:    providerID,
-			Metadata: map[string]any{
-				"family":      spec.Family,
-				"grain":       spec.ContainerID,
-				"shop_domain": state.ShopDomain,
-				"api_path":    sourceRequest.Path,
-			},
-		},
-		Payload: nexadapter.AdapterInboundPayload{
-			ExternalRecordID: fmt.Sprintf("%s:%s:%s:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), spec.ContainerID, nexadapter.SafeIDToken(providerID), fingerprint),
-			Timestamp:        providerTimestamp(row, spec.TimestampKeys).UnixMilli(),
-			Content:          fmt.Sprintf("%s %s", spec.ContainerID, providerID),
-			ContentType:      "text",
-			Payload:          providerPayloadEnvelope(raw, row, row),
-			Metadata: map[string]any{
-				"connection_id":               connectionID,
-				"adapter_id":                  platformID,
-				"family":                      spec.Family,
-				"logical_row_id":              fmt.Sprintf("%s:%s", state.ShopDomain, providerID),
-				"snapshot_fingerprint_sha256": fingerprint,
-				"provider_ids": map[string]any{
-					"shop_domain": state.ShopDomain,
-					"provider_id": providerID,
-				},
-				"source_request": sourceRequest.metadata(),
-			},
-		},
-	}, nil
+	providerIDs := map[string]any{"shop_domain": state.ShopDomain, "provider_id": providerID}
+	record := projectionRecord(
+		state, sourceRequest, connectionID, threadID, providerID,
+		spec.Family, spec.ContainerID, spec.ContainerID,
+		fmt.Sprintf("%s:%s", state.ShopDomain, providerID), fingerprint, providerIDs, nil,
+		"", providerTimestamp(row, spec.TimestampKeys).UnixMilli(),
+		fmt.Sprintf("%s %s", spec.ContainerID, providerID), providerPayloadEnvelope(raw, row, row),
+	)
+	// Payments route by container and carry the raw row only in the provider envelope.
+	record.Routing.ContainerID = spec.ContainerID
+	delete(record.Payload.Metadata, "row")
+	delete(record.Payload.Metadata, "bridge_attributes")
+	return bindShopifyImmutableRecord(state, record), nil
 }

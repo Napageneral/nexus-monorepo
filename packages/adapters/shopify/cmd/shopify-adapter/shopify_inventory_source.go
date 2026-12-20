@@ -65,21 +65,13 @@ func captureShopifyInventoryPage(
 	if err != nil {
 		return nil, "", false, err
 	}
-	sourceRequest := shopifySourceRequest{
-		APIBaseURL: fmt.Sprintf(defaultShopifyBaseURL, state.ShopDomain, state.APIVersion),
-		Path:       shopifyGraphQLProjectionPath,
-		Request: map[string]any{
-			"operation":           "SourceInventory",
-			"query":               nil,
-			"page_size":           shopifyGraphQLPageSize,
-			"api_version":         state.APIVersion,
-			"request_since":       since.UTC().Format(time.RFC3339Nano),
-			"window_through":      through.UTC().Format(time.RFC3339Nano),
-			"request_cursor":      emptyToNil(after),
-			"local_snapshot_scan": true,
-		},
-	}
+	sourceRequest := sourceGraphQLRequest(state, "SourceInventory", since, through, after, true)
+	sourceRequest.Request["query"] = nil
 	records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
+	inWindow := func(value string) bool {
+		updated := parseShopifyUpdatedAt(value)
+		return updated.After(since) && !updated.After(through)
+	}
 	for _, edge := range connection.Edges {
 		item := edge.Node
 		if strings.TrimSpace(item.ID) == "" {
@@ -88,13 +80,11 @@ func captureShopifyInventoryPage(
 		if item.Variants.PageInfo.HasNextPage {
 			return nil, "", false, fmt.Errorf("Shopify inventory item %s has more than 10 variant bindings", item.ID)
 		}
-		include := includeAll
-		if updated := parseShopifyUpdatedAt(item.UpdatedAt); updated.After(since) && !updated.After(through) {
-			include = true
-		}
+		include := includeAll || inWindow(item.UpdatedAt)
 		for _, level := range item.InventoryLevels.Edges {
-			if updated := parseShopifyUpdatedAt(level.Node.UpdatedAt); updated.After(since) && !updated.After(through) {
+			if inWindow(level.Node.UpdatedAt) {
 				include = true
+				break
 			}
 		}
 		if include {
@@ -104,10 +94,5 @@ func captureShopifyInventoryPage(
 	if len(records) > shopifySourceMaxRecords {
 		return nil, "", false, fmt.Errorf("Shopify inventory page expanded beyond %d source records", shopifySourceMaxRecords)
 	}
-	next := strings.TrimSpace(connection.PageInfo.EndCursor)
-	complete := !connection.PageInfo.HasNextPage || next == ""
-	if complete {
-		next = ""
-	}
-	return records, next, complete, nil
+	return sourcePageResult(records, connection.PageInfo)
 }

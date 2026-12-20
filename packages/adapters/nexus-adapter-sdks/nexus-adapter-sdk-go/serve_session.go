@@ -2,6 +2,7 @@ package nexadapter
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,13 +21,7 @@ type ServeSession struct {
 
 // NewServeSession creates a serve session over JSONL streams.
 func NewServeSession(in io.Reader, out io.Writer) *ServeSession {
-	if in == nil {
-		in = os.Stdin
-	}
-	if out == nil {
-		out = os.Stdout
-	}
-	return &ServeSession{in: in, out: out}
+	return &ServeSession{in: cmp.Or[io.Reader](in, os.Stdin), out: cmp.Or[io.Writer](out, os.Stdout)}
 }
 
 // ServeHandlers defines callbacks for incoming runtime frames.
@@ -106,11 +101,10 @@ func (s *ServeSession) UpsertEndpoint(endpoint AdapterServeEndpoint) error {
 	if endpoint.Commands == nil {
 		endpoint.Commands = []string{}
 	}
-	frame := AdapterServeEndpointUpsertFrame{
+	return s.writeFrame(AdapterServeEndpointUpsertFrame{
 		Type:                 "endpoint.upsert",
 		AdapterServeEndpoint: endpoint,
-	}
-	return s.writeFrame(frame)
+	})
 }
 
 // RemoveEndpoint emits endpoint.remove.
@@ -119,11 +113,7 @@ func (s *ServeSession) RemoveEndpoint(endpointID string) error {
 	if id == "" {
 		return fmt.Errorf("endpoint_id is required")
 	}
-	frame := AdapterServeEndpointRemoveFrame{
-		Type:       "endpoint.remove",
-		EndpointID: id,
-	}
-	return s.writeFrame(frame)
+	return s.writeFrame(AdapterServeEndpointRemoveFrame{Type: "endpoint.remove", EndpointID: id})
 }
 
 // EmitInvokeResult emits invoke.result.
@@ -142,11 +132,7 @@ func (s *ServeSession) EmitRecordIngest(record any) error {
 	if record == nil {
 		return fmt.Errorf("record is required")
 	}
-	frame := AdapterServeRecordIngestFrame{
-		Type:   "record.ingest",
-		Record: record,
-	}
-	return s.writeFrame(frame)
+	return s.writeFrame(AdapterServeRecordIngestFrame{Type: "record.ingest", Record: record})
 }
 
 // Serve consumes incoming invoke.* frames and dispatches handlers.
@@ -154,10 +140,8 @@ func (s *ServeSession) Serve(ctx context.Context, handlers ServeHandlers) error 
 	scanner := bufio.NewScanner(s.in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return nil
-		default:
 		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -172,25 +156,24 @@ func (s *ServeSession) Serve(ctx context.Context, handlers ServeHandlers) error 
 			continue
 		}
 
+		decode := func(frame any) bool {
+			if err := json.Unmarshal([]byte(line), frame); err != nil {
+				LogError("serve session: invalid %s frame: %v", envelope.Type, err)
+				return false
+			}
+			return true
+		}
 		switch envelope.Type {
 		case "invoke.request":
 			var req AdapterServeInvokeRequestFrame
-			if err := json.Unmarshal([]byte(line), &req); err != nil {
-				LogError("serve session: invalid invoke.request frame: %v", err)
-				continue
-			}
-			if handlers.OnInvoke == nil {
+			if !decode(&req) || handlers.OnInvoke == nil {
 				continue
 			}
 			reply, err := handlers.OnInvoke(ctx, req)
 			if err != nil {
 				_ = s.EmitInvokeResult(AdapterServeInvokeResultFrame{
-					Type:      "invoke.result",
 					RequestID: req.RequestID,
-					OK:        false,
-					Error: &AdapterServeInvokeError{
-						Message: err.Error(),
-					},
+					Error:     &AdapterServeInvokeError{Message: err.Error()},
 				})
 				continue
 			}
@@ -207,12 +190,8 @@ func (s *ServeSession) Serve(ctx context.Context, handlers ServeHandlers) error 
 				return err
 			}
 		case "invoke.cancel":
-			if handlers.OnCancel == nil {
-				continue
-			}
 			var cancel AdapterServeInvokeCancelFrame
-			if err := json.Unmarshal([]byte(line), &cancel); err != nil {
-				LogError("serve session: invalid invoke.cancel frame: %v", err)
+			if handlers.OnCancel == nil || !decode(&cancel) {
 				continue
 			}
 			if err := handlers.OnCancel(ctx, cancel); err != nil {
