@@ -1,11 +1,17 @@
 package nexadapter
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func parseJSONLLines(t *testing.T, raw string) []map[string]any {
@@ -93,5 +99,57 @@ func TestServeEndpointRegistry_UpsertRemove(t *testing.T) {
 
 	if _, ok := registry.Get("device-host-1"); ok {
 		t.Fatalf("expected endpoint to be removed from registry")
+	}
+}
+
+func TestServeSessionSignalWithOpenStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX signals")
+	}
+	if os.Getenv("TEST_SERVE_CHILD") == "1" {
+		ctx := signalContext()
+		session := NewServeSession(os.Stdin, os.Stdout)
+		if err := session.Serve(ctx, ServeHandlers{
+			OnInvoke: func(context.Context, AdapterServeInvokeRequestFrame) (*AdapterServeInvokeResultFrame, error) {
+				return &AdapterServeInvokeResultFrame{OK: true}, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for _, sig := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
+		t.Run(sig.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeSessionSignalWithOpenStdin$")
+			cmd.Env = append(os.Environ(), "TEST_SERVE_CHILD=1")
+			cmd.Stderr = os.Stderr
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer cmd.Process.Kill()
+			if _, err := in.Write([]byte("{\"type\":\"invoke.request\",\"request_id\":\"ready\"}\n")); err != nil {
+				t.Fatal(err)
+			}
+			if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || !strings.Contains(line, "ready") {
+				t.Fatalf("expected reply before shutdown, got %q (%v)", line, err)
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("shutdown with stdin open: %v", err)
+			}
+		})
 	}
 }

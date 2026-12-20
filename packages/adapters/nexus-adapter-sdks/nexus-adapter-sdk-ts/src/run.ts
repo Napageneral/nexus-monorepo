@@ -134,12 +134,6 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
   const filteredArgs = args.filter((a) => a !== "--verbose" && a !== "-v");
 
   const controller = new AbortController();
-  if (installSignalHandlers) {
-    const onSignal = () => controller.abort();
-    process.on("SIGINT", onSignal);
-    process.on("SIGTERM", onSignal);
-  }
-
   let runtime: AdapterRuntimeContext | null = null;
   const commandNeedsRuntimeContext =
     command !== "adapter.info" &&
@@ -176,6 +170,11 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
     writeJSONLine(stdout, payload);
   };
 
+  const onSignal = () => controller.abort();
+  if (installSignalHandlers) {
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+  }
   try {
     switch (command) {
       case "adapter.info": {
@@ -273,6 +272,11 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
   } catch (err) {
     log.error("%s", errorToString(err));
     return 1;
+  } finally {
+    if (installSignalHandlers) {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
   }
 }
 

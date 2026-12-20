@@ -3,6 +3,7 @@
 // activity, message search, activity export) so ingestion can be proven end to end
 // without credentials. Used by the unit tests and, as a standalone process, by lab
 // rehearsals; it is not part of the shipped bundle.
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -227,7 +228,8 @@ export async function startProviderStub(fixture: StubFixture, port = 0): Promise
       return json(response, 500, { message: error instanceof Error ? error.message : String(error) });
     }
   });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  server.listen(port, "127.0.0.1");
+  await once(server, "listening");
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     marketingBaseUrl: `${origin}/3.0`,

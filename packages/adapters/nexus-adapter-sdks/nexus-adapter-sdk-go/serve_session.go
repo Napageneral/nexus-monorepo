@@ -137,9 +137,24 @@ func (s *ServeSession) EmitRecordIngest(record any) error {
 
 // Serve consumes incoming invoke.* frames and dispatches handlers.
 func (s *ServeSession) Serve(ctx context.Context, handlers ServeHandlers) error {
-	scanner := bufio.NewScanner(s.in)
+	in := s.in
+	if in == os.Stdin && ctx.Done() != nil && ctx.Err() == nil {
+		// An inherited stdin pipe can block in Read even on Close. Let the
+		// CLI's process-lifetime stdin reader block there, and interrupt the
+		// scanner without closing stdin or any caller-owned reader.
+		r, w := io.Pipe()
+		defer r.Close()
+		stop := context.AfterFunc(ctx, func() { r.Close() })
+		defer stop()
+		go func() {
+			_, err := io.Copy(w, s.in)
+			w.CloseWithError(err)
+		}()
+		in = r
+	}
+	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
+	for ctx.Err() == nil && scanner.Scan() {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -200,6 +215,9 @@ func (s *ServeSession) Serve(ctx context.Context, handlers ServeHandlers) error 
 		default:
 			LogDebug("serve session: ignored frame type %q", envelope.Type)
 		}
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("serve session read error: %w", err)

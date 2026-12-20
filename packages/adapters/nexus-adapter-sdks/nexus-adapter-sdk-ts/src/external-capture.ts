@@ -1,3 +1,4 @@
+import { MessageChannel } from "node:worker_threads";
 import { defineAdapter } from "./define.js";
 import type { AdapterHealth } from "./protocol.js";
 import type { AdapterContext } from "./run.js";
@@ -132,9 +133,18 @@ export function defineExternalCaptureAdapter(options: ExternalCaptureOptions) {
 
   async function waitForAbort(signal: AbortSignal): Promise<void> {
     if (signal.aborted) return;
-    await new Promise<void>((resolvePromise) => {
-      signal.addEventListener("abort", () => resolvePromise(), { once: true });
-    });
+    // This passive monitor has no socket or poll loop. A pending promise alone
+    // lets Node exit before the runtime signals shutdown.
+    const { port1, port2 } = new MessageChannel();
+    port1.ref();
+    try {
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    } finally {
+      port1.close();
+      port2.close();
+    }
   }
 
   const adapter = defineAdapter({
