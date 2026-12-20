@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadAssistantIdentity, type AssistantIdentityState } from "./controllers/assistant-identity.ts";
-import { storeDeviceAuthToken } from "./device-auth.ts";
-import { loadOrCreateDeviceIdentity } from "./device-identity.ts";
+import { loadAssistantIdentity, type AssistantIdentityState } from "./controllers/assistant-identity";
+import { storeDeviceAuthToken } from "./device-auth";
+import { loadOrCreateDeviceIdentity } from "./device-identity";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -22,11 +22,11 @@ it("keeps the last assistant identity when the request fails", async () => {
 
 it("reports a failed device token write without exposing the token or breaking login", () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  vi.stubGlobal("window", { localStorage: {
-    getItem: () => null,
-    setItem: () => { throw new Error("private"); },
-  } });
+  if (typeof window === "undefined") vi.stubGlobal("window", globalThis);
+  const setItem = vi.fn(() => { throw new Error("private"); });
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem });
   expect(storeDeviceAuthToken({ deviceId: "d", role: "user", token: "private" }).token).toBe("private");
+  expect(setItem).toHaveBeenCalledOnce();
   expect(warn).toHaveBeenCalledOnce();
   expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
 });
