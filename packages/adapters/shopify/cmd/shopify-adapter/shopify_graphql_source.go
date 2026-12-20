@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,12 +12,14 @@ import (
 	nexadapter "github.com/nexus-project/adapter-sdk-go"
 )
 
-const shopifyProductsSourceDocument = `query SourceProducts($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: ProductSortKeys!, $savedSearchId: ID) {
-  products(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey, savedSearchId: $savedSearchId) {
-    edges { cursor node { id title handle updatedAt tags status vendor productType } }
+const sourcePageEnd = `
     pageInfo { hasNextPage endCursor }
   }
 }`
+
+const shopifyProductsSourceDocument = `query SourceProducts($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: ProductSortKeys!, $savedSearchId: ID) {
+  products(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey, savedSearchId: $savedSearchId) {
+    edges { cursor node { id title handle updatedAt tags status vendor productType } }` + sourcePageEnd
 
 const shopifyCollectionsSourceDocument = `query SourceCollections($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: CollectionSortKeys!) {
   collections(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey) {
@@ -27,17 +30,11 @@ const shopifyCollectionsSourceDocument = `query SourceCollections($first: Int!, 
         productsCount { count }
         ruleSet { appliedDisjunctively rules { column relation condition } }
       }
-    }
-    pageInfo { hasNextPage endCursor }
-  }
-}`
+    }` + sourcePageEnd
 
 const shopifyFulfillmentsSourceDocument = `query SourceFulfillments($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: FulfillmentOrderSortKeys!) {
   fulfillmentOrders(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey) {
-    edges { cursor node { id updatedAt status requestStatus fulfillAt orderName orderId } }
-    pageInfo { hasNextPage endCursor }
-  }
-}`
+    edges { cursor node { id updatedAt status requestStatus fulfillAt orderName orderId } }` + sourcePageEnd
 
 const shopifyCodeDiscountsSourceDocument = `query SourceCodeDiscounts($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: CodeDiscountSortKeys!) {
   codeDiscountNodes(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey) {
@@ -54,10 +51,7 @@ const shopifyCodeDiscountsSourceDocument = `query SourceCodeDiscounts($first: In
           ... on DiscountCodeApp { title status startsAt endsAt updatedAt }
         }
       }
-    }
-    pageInfo { hasNextPage endCursor }
-  }
-}`
+    }` + sourcePageEnd
 
 const shopifyAutomaticDiscountsSourceDocument = `query SourceAutomaticDiscounts($first: Int!, $after: String, $query: String!, $reverse: Boolean!) {
   automaticDiscountNodes(first: $first, after: $after, query: $query, reverse: $reverse) {
@@ -74,17 +68,11 @@ const shopifyAutomaticDiscountsSourceDocument = `query SourceAutomaticDiscounts(
           ... on DiscountAutomaticApp { title status startsAt endsAt updatedAt }
         }
       }
-    }
-    pageInfo { hasNextPage endCursor }
-  }
-}`
+    }` + sourcePageEnd
 
 const shopifyMarketingSourceDocument = `query SourceMarketing($first: Int!, $after: String, $query: String!, $reverse: Boolean!, $sortKey: MarketingActivitySortKeys!) {
   marketingActivities(first: $first, after: $after, query: $query, reverse: $reverse, sortKey: $sortKey) {
-    edges { cursor node { id title status updatedAt marketingChannel tactic } }
-    pageInfo { hasNextPage endCursor }
-  }
-}`
+    edges { cursor node { id title status updatedAt marketingChannel tactic } }` + sourcePageEnd
 
 func sourceGraphQLRequest(state *shopifyState, operation string, since, through time.Time, after string, snapshot bool) shopifySourceRequest {
 	return shopifySourceRequest{
@@ -107,11 +95,10 @@ func sourcePageResult(records []nexadapter.AdapterInboundRecord, pageInfo shopif
 		return nil, "", false, fmt.Errorf("Shopify source page expanded beyond %d records", shopifySourceMaxRecords)
 	}
 	next := strings.TrimSpace(pageInfo.EndCursor)
-	complete := !pageInfo.HasNextPage || next == ""
-	if complete {
-		next = ""
+	if !pageInfo.HasNextPage || next == "" {
+		return records, "", true, nil
 	}
-	return records, next, complete, nil
+	return records, next, false, nil
 }
 
 func inSourceWindow(value string, since, through time.Time) bool {
@@ -119,57 +106,63 @@ func inSourceWindow(value string, since, through time.Time) bool {
 	return !updated.IsZero() && updated.After(since) && !updated.After(through)
 }
 
+func sourceRecords[Edge, Node any](
+	state *shopifyState, request shopifySourceRequest, since, through time.Time,
+	edges []Edge, unpack func(Edge) (Node, string, string),
+	build func(*shopifyState, Node, shopifySourceRequest) nexadapter.AdapterInboundRecord,
+) []nexadapter.AdapterInboundRecord {
+	records := make([]nexadapter.AdapterInboundRecord, 0, len(edges))
+	for _, edge := range edges {
+		node, id, updatedAt := unpack(edge)
+		if strings.TrimSpace(id) != "" && inSourceWindow(updatedAt, since, through) {
+			records = append(records, build(state, node, request))
+		}
+	}
+	return records
+}
+
 func captureShopifyProductsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
-	connection, err := projectionPage[shopifyProductConnection](ctx, state, shopifyProductsSourceDocument, map[string]any{
-		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": "", "reverse": false,
-		"sortKey": "UPDATED_AT", "savedSearchId": nil,
-	}, "SourceProducts", "products")
+	variables := projectionVariables("", after, "UPDATED_AT")
+	variables["savedSearchId"] = nil
+	connection, err := projectionPage[shopifyProductConnection](ctx, state, shopifyProductsSourceDocument, variables, "SourceProducts", "products")
 	if err != nil {
 		return nil, "", false, err
 	}
-	sourceRequest := sourceGraphQLRequest(state, "SourceProducts", since, through, after, true)
-	records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
-	for _, edge := range connection.Edges {
-		if strings.TrimSpace(edge.Node.ID) != "" && inSourceWindow(edge.Node.UpdatedAt, since, through) {
-			records = append(records, buildProductRecord(state, edge.Node, sourceRequest))
-		}
-	}
+	request := sourceGraphQLRequest(state, "SourceProducts", since, through, after, true)
+	records := sourceRecords(state, request, since, through, connection.Edges,
+		func(edge shopifyProductEdge) (shopifyGraphQLProduct, string, string) {
+			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
+		}, buildProductRecord)
 	return sourcePageResult(records, connection.PageInfo)
 }
 
 func captureShopifyCollectionsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
-	connection, err := projectionPage[shopifyCollectionConnection](ctx, state, shopifyCollectionsSourceDocument, map[string]any{
-		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": "", "reverse": false, "sortKey": "UPDATED_AT",
-	}, "SourceCollections", "collections")
+	variables := projectionVariables("", after, "UPDATED_AT")
+	connection, err := projectionPage[shopifyCollectionConnection](ctx, state, shopifyCollectionsSourceDocument, variables, "SourceCollections", "collections")
 	if err != nil {
 		return nil, "", false, err
 	}
-	sourceRequest := sourceGraphQLRequest(state, "SourceCollections", since, through, after, true)
-	records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
-	for _, edge := range connection.Edges {
-		if strings.TrimSpace(edge.Node.ID) != "" && inSourceWindow(edge.Node.UpdatedAt, since, through) {
-			records = append(records, buildCollectionRecord(state, edge.Node, sourceRequest))
-		}
-	}
+	request := sourceGraphQLRequest(state, "SourceCollections", since, through, after, true)
+	records := sourceRecords(state, request, since, through, connection.Edges,
+		func(edge shopifyCollectionEdge) (shopifyGraphQLCollection, string, string) {
+			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
+		}, buildCollectionRecord)
 	return sourcePageResult(records, connection.PageInfo)
 }
 
 func captureShopifyFulfillmentsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
 	query := shopifyUpdatedWindowFilter(since, through)
-	connection, err := projectionPage[shopifyFulfillmentOrderConnection](ctx, state, shopifyFulfillmentsSourceDocument, map[string]any{
-		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": query, "reverse": false, "sortKey": "UPDATED_AT",
-	}, "SourceFulfillments", "fulfillmentOrders")
+	variables := projectionVariables(query, after, "UPDATED_AT")
+	connection, err := projectionPage[shopifyFulfillmentOrderConnection](ctx, state, shopifyFulfillmentsSourceDocument, variables, "SourceFulfillments", "fulfillmentOrders")
 	if err != nil {
 		return nil, "", false, err
 	}
-	sourceRequest := sourceGraphQLRequest(state, "SourceFulfillments", since, through, after, false)
-	sourceRequest.Request["query"] = query
-	records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
-	for _, edge := range connection.Edges {
-		if strings.TrimSpace(edge.Node.ID) != "" && inSourceWindow(edge.Node.UpdatedAt, since, through) {
-			records = append(records, buildFulfillmentRecord(state, edge.Node, sourceRequest))
-		}
-	}
+	request := sourceGraphQLRequest(state, "SourceFulfillments", since, through, after, false)
+	request.Request["query"] = query
+	records := sourceRecords(state, request, since, through, connection.Edges,
+		func(edge shopifyFulfillmentOrderEdge) (shopifyGraphQLFulfillmentOrder, string, string) {
+			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
+		}, buildFulfillmentRecord)
 	return sourcePageResult(records, connection.PageInfo)
 }
 
@@ -204,81 +197,72 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 		return nil, "", false, err
 	}
 	query := shopifyUpdatedWindowFilter(since, through)
+	variables := projectionVariables(query, cursor.After, "")
+	operation := "SourceAutomaticDiscounts"
 	if cursor.Stream == "code" {
-		connection, err := projectionPage[shopifyCodeDiscountNodeConnection](ctx, state, shopifyCodeDiscountsSourceDocument, map[string]any{
-			"first": shopifyGraphQLPageSize, "after": emptyToNil(cursor.After), "query": query, "reverse": false, "sortKey": "UPDATED_AT",
-		}, "SourceCodeDiscounts", "codeDiscountNodes")
+		operation = "SourceCodeDiscounts"
+		variables["sortKey"] = "UPDATED_AT"
+	}
+	request := sourceGraphQLRequest(state, operation, since, through, cursorValue, false)
+	request.Request["query"] = query
+	var records []nexadapter.AdapterInboundRecord
+	add := func(id string, details shopifyGraphQLDiscountDetails, events shopifyDiscountEventConnection, raw json.RawMessage, payload map[string]any) {
+		updatedAt := discountUpdatedAt(details.UpdatedAt, events, details.StartsAt, details.EndsAt)
+		if strings.TrimSpace(id) == "" || !inSourceWindow(updatedAt, since, through) {
+			return
+		}
+		records = append(records, buildDiscountRecord(state, shopifyGraphQLDiscountRecord{
+			NodeGID: id, DiscountType: details.TypeName, Title: details.Title,
+			Status: details.Status, StartsAt: details.StartsAt, EndsAt: details.EndsAt,
+			UpdatedAt: updatedAt, rawProviderJSON: raw, rawProviderPayload: payload,
+		}, request))
+	}
+
+	var info shopifyGraphQLPageInfo
+	if cursor.Stream == "code" {
+		page, err := projectionPage[shopifyCodeDiscountNodeConnection](ctx, state, shopifyCodeDiscountsSourceDocument, variables, operation, "codeDiscountNodes")
 		if err != nil {
 			return nil, "", false, err
 		}
-		sourceRequest := sourceGraphQLRequest(state, "SourceCodeDiscounts", since, through, cursorValue, false)
-		sourceRequest.Request["query"] = query
-		records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
-		for _, edge := range connection.Edges {
+		info = page.PageInfo
+		records = make([]nexadapter.AdapterInboundRecord, 0, len(page.Edges))
+		for _, edge := range page.Edges {
 			node := edge.Node
-			updatedAt := discountUpdatedAt(node.CodeDiscount.UpdatedAt, node.Events, node.CodeDiscount.StartsAt, node.CodeDiscount.EndsAt)
-			if strings.TrimSpace(node.ID) == "" || !inSourceWindow(updatedAt, since, through) {
-				continue
-			}
-			records = append(records, buildDiscountRecord(state, shopifyGraphQLDiscountRecord{
-				NodeGID: node.ID, DiscountType: node.CodeDiscount.TypeName, Title: node.CodeDiscount.Title,
-				Status: node.CodeDiscount.Status, StartsAt: node.CodeDiscount.StartsAt, EndsAt: node.CodeDiscount.EndsAt,
-				UpdatedAt: updatedAt, rawProviderJSON: node.rawProviderJSON, rawProviderPayload: node.rawProviderPayload,
-			}, sourceRequest))
+			add(node.ID, node.CodeDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
 		}
-		next := strings.TrimSpace(connection.PageInfo.EndCursor)
-		if connection.PageInfo.HasNextPage && next != "" {
-			return records, formatDiscountSourceCursor("code", next), false, nil
+	} else {
+		page, err := projectionPage[shopifyAutomaticDiscountNodeConnection](ctx, state, shopifyAutomaticDiscountsSourceDocument, variables, operation, "automaticDiscountNodes")
+		if err != nil {
+			return nil, "", false, err
 		}
+		info = page.PageInfo
+		records = make([]nexadapter.AdapterInboundRecord, 0, len(page.Edges))
+		for _, edge := range page.Edges {
+			node := edge.Node
+			add(node.ID, node.AutomaticDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
+		}
+	}
+	if next := strings.TrimSpace(info.EndCursor); info.HasNextPage && next != "" {
+		return records, formatDiscountSourceCursor(cursor.Stream, next), false, nil
+	}
+	if cursor.Stream == "code" {
 		return records, formatDiscountSourceCursor("automatic", ""), false, nil
 	}
-
-	connection, err := projectionPage[shopifyAutomaticDiscountNodeConnection](ctx, state, shopifyAutomaticDiscountsSourceDocument, map[string]any{
-		"first": shopifyGraphQLPageSize, "after": emptyToNil(cursor.After), "query": query, "reverse": false,
-	}, "SourceAutomaticDiscounts", "automaticDiscountNodes")
-	if err != nil {
-		return nil, "", false, err
-	}
-	sourceRequest := sourceGraphQLRequest(state, "SourceAutomaticDiscounts", since, through, cursorValue, false)
-	sourceRequest.Request["query"] = query
-	records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
-	for _, edge := range connection.Edges {
-		node := edge.Node
-		updatedAt := discountUpdatedAt(node.AutomaticDiscount.UpdatedAt, node.Events, node.AutomaticDiscount.StartsAt, node.AutomaticDiscount.EndsAt)
-		if strings.TrimSpace(node.ID) == "" || !inSourceWindow(updatedAt, since, through) {
-			continue
-		}
-		records = append(records, buildDiscountRecord(state, shopifyGraphQLDiscountRecord{
-			NodeGID: node.ID, DiscountType: node.AutomaticDiscount.TypeName, Title: node.AutomaticDiscount.Title,
-			Status: node.AutomaticDiscount.Status, StartsAt: node.AutomaticDiscount.StartsAt, EndsAt: node.AutomaticDiscount.EndsAt,
-			UpdatedAt: updatedAt, rawProviderJSON: node.rawProviderJSON, rawProviderPayload: node.rawProviderPayload,
-		}, sourceRequest))
-	}
-	next := strings.TrimSpace(connection.PageInfo.EndCursor)
-	complete := !connection.PageInfo.HasNextPage || next == ""
-	if complete {
-		next = ""
-	} else {
-		next = formatDiscountSourceCursor("automatic", next)
-	}
-	return records, next, complete, nil
+	return records, "", true, nil
 }
 
 func captureShopifyMarketingPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
 	query := shopifyUpdatedWindowFilter(since, through)
-	connection, err := projectionPage[shopifyMarketingActivityConnection](ctx, state, shopifyMarketingSourceDocument, map[string]any{
-		"first": shopifyGraphQLPageSize, "after": emptyToNil(after), "query": query, "reverse": false, "sortKey": "ID",
-	}, "SourceMarketing", "marketingActivities")
+	variables := projectionVariables(query, after, "ID")
+	connection, err := projectionPage[shopifyMarketingActivityConnection](ctx, state, shopifyMarketingSourceDocument, variables, "SourceMarketing", "marketingActivities")
 	if err != nil {
 		return nil, "", false, err
 	}
-	sourceRequest := sourceGraphQLRequest(state, "SourceMarketing", since, through, after, false)
-	sourceRequest.Request["query"] = query
-	records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
-	for _, edge := range connection.Edges {
-		if strings.TrimSpace(edge.Node.ID) != "" && inSourceWindow(edge.Node.UpdatedAt, since, through) {
-			records = append(records, buildMarketingRecord(state, edge.Node, sourceRequest))
-		}
-	}
+	request := sourceGraphQLRequest(state, "SourceMarketing", since, through, after, false)
+	request.Request["query"] = query
+	records := sourceRecords(state, request, since, through, connection.Edges,
+		func(edge shopifyMarketingActivityEdge) (shopifyGraphQLMarketingActivity, string, string) {
+			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
+		}, buildMarketingRecord)
 	return sourcePageResult(records, connection.PageInfo)
 }

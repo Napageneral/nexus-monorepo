@@ -1,35 +1,22 @@
-const JPEG = "image/jpeg";
-const PNG = "image/png";
-const WEBP = "image/webp";
-const HEIC = "image/heic";
-const GIF = "image/gif";
-const PDF = "application/pdf";
-const MP4 = "video/mp4";
-const QUICKTIME = "video/quicktime";
-const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-const DOC = "application/msword";
-const XLS = "application/vnd.ms-excel";
-const PPT = "application/vnd.ms-powerpoint";
-const OLE_STORAGE = "application/x-ole-storage";
-const OCTET_STREAM = "application/octet-stream";
+const MIME = {
+  JPEG: "image/jpeg",
+  PNG: "image/png",
+  WEBP: "image/webp",
+  HEIC: "image/heic",
+  GIF: "image/gif",
+  PDF: "application/pdf",
+  MP4: "video/mp4",
+  QUICKTIME: "video/quicktime",
+  DOCX: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  XLSX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  DOC: "application/msword",
+  XLS: "application/vnd.ms-excel",
+  PPT: "application/vnd.ms-powerpoint",
+  OLE_STORAGE: "application/x-ole-storage",
+  OCTET_STREAM: "application/octet-stream",
+} as const;
 
-export type AlibabaAttachmentMime =
-  | typeof JPEG
-  | typeof PNG
-  | typeof WEBP
-  | typeof HEIC
-  | typeof PDF
-  | typeof MP4
-  | typeof QUICKTIME
-  | typeof DOCX
-  | typeof XLSX
-  | typeof GIF
-  | typeof DOC
-  | typeof XLS
-  | typeof PPT
-  | typeof OLE_STORAGE
-  | typeof OCTET_STREAM;
+export type AlibabaAttachmentMime = (typeof MIME)[keyof typeof MIME];
 
 const MP4_BRANDS = new Set([
   "avc1",
@@ -67,20 +54,20 @@ export function normalizeAlibabaAttachmentMime(
   // sealed evidence, so the adapter emits the byte-derived MIME without
   // letting transport metadata veto or rename immutable evidence.
   try {
-    return detectAlibabaAttachmentMime(bytes) ?? OCTET_STREAM;
+    return detectAlibabaAttachmentMime(bytes) ?? MIME.OCTET_STREAM;
   } catch {
-    return OCTET_STREAM;
+    return MIME.OCTET_STREAM;
   }
 }
 
 export function detectAlibabaAttachmentMime(bytes: Buffer): AlibabaAttachmentMime | undefined {
-  if (hasPrefix(bytes, Buffer.from([0xff, 0xd8, 0xff]))) return JPEG;
+  if (hasPrefix(bytes, Buffer.from([0xff, 0xd8, 0xff]))) return MIME.JPEG;
   if (hasPrefix(bytes, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    return PNG;
+    return MIME.PNG;
   }
-  if (hasPrefix(bytes, Buffer.from("%PDF-", "ascii"))) return PDF;
+  if (hasPrefix(bytes, Buffer.from("%PDF-", "ascii"))) return MIME.PDF;
   if (hasPrefix(bytes, Buffer.from("GIF87a", "ascii")) || hasPrefix(bytes, Buffer.from("GIF89a", "ascii"))) {
-    return GIF;
+    return MIME.GIF;
   }
   if (hasPrefix(bytes, OLE_MAGIC)) return detectOleCompoundFileMime(bytes);
   if (
@@ -91,7 +78,7 @@ export function detectAlibabaAttachmentMime(bytes: Buffer): AlibabaAttachmentMim
     if (bytes.readUInt32LE(4) + 8 !== bytes.length) {
       throw new Error("Alibaba attachment WebP container size is malformed");
     }
-    return WEBP;
+    return MIME.WEBP;
   }
   if (bytes.length >= 8 && bytes.subarray(4, 8).toString("ascii") === "ftyp") {
     return detectIsoBaseMediaMime(bytes);
@@ -117,11 +104,10 @@ const OLE_MAX_DIRECTORY_ENTRIES = 16_384;
  */
 function detectOleCompoundFileMime(bytes: Buffer): AlibabaAttachmentMime {
   const names = readOleRootEntryNames(bytes);
-  if (!names) return OLE_STORAGE;
-  if (names.has("worddocument")) return DOC;
-  if (names.has("workbook") || names.has("book")) return XLS;
-  if (names.has("powerpoint document")) return PPT;
-  return OLE_STORAGE;
+  if (names?.has("worddocument")) return MIME.DOC;
+  if (names?.has("workbook") || names?.has("book")) return MIME.XLS;
+  if (names?.has("powerpoint document")) return MIME.PPT;
+  return MIME.OLE_STORAGE;
 }
 
 function readOleRootEntryNames(bytes: Buffer): Set<string> | undefined {
@@ -143,22 +129,21 @@ function readOleRootEntryNames(bytes: Buffer): Set<string> | undefined {
   // is bounded by the file's own size.
   const maxFatSectors = Math.ceil(sectorCount / idsPerSector);
   const fatSectors: number[] = [];
-  for (let index = 0; index < 109 && fatSectors.length < maxFatSectors; index += 1) {
-    const sector = bytes.readUInt32LE(76 + index * 4);
-    if (sector > OLE_MAX_REGULAR_SECTOR) break;
-    fatSectors.push(sector);
+  function readFatSectors(offset: number, count: number) {
+    for (let index = 0; index < count && fatSectors.length < maxFatSectors; index += 1) {
+      const sector = bytes.readUInt32LE(offset + index * 4);
+      if (sector > OLE_MAX_REGULAR_SECTOR) break;
+      fatSectors.push(sector);
+    }
   }
+  readFatSectors(76, 109);
   let difatSector = bytes.readUInt32LE(68);
   while (difatSector <= OLE_MAX_REGULAR_SECTOR && fatSectors.length < maxFatSectors) {
     const offset = sectorOffset(difatSector);
     if (offset === undefined) return undefined;
     // Every pass adds at least one FAT sector or ends the walk, so it terminates.
     const before = fatSectors.length;
-    for (let index = 0; index < idsPerSector - 1 && fatSectors.length < maxFatSectors; index += 1) {
-      const sector = bytes.readUInt32LE(offset + index * 4);
-      if (sector > OLE_MAX_REGULAR_SECTOR) break;
-      fatSectors.push(sector);
-    }
+    readFatSectors(offset, idsPerSector - 1);
     if (fatSectors.length === before) break;
     difatSector = bytes.readUInt32LE(offset + sectorSize - 4);
   }
@@ -221,22 +206,22 @@ function detectIsoBaseMediaMime(bytes: Buffer): AlibabaAttachmentMime {
   if (boxSize < 16 || boxSize > bytes.length || boxSize % 4 !== 0) {
     throw new Error("Alibaba attachment media container is malformed");
   }
-  const brands = new Set<string>();
-  brands.add(bytes.subarray(8, 12).toString("ascii").toLowerCase());
+  const brandAt = (offset: number) => bytes.subarray(offset, offset + 4).toString("ascii").toLowerCase();
+  const brands = new Set([brandAt(8)]);
   for (let offset = 16; offset + 4 <= boxSize; offset += 4) {
-    brands.add(bytes.subarray(offset, offset + 4).toString("ascii").toLowerCase());
+    brands.add(brandAt(offset));
   }
-  if ([...brands].some((brand) => HEIC_BRANDS.has(brand))) return HEIC;
-  if (brands.has("qt  ")) return QUICKTIME;
-  if ([...brands].some((brand) => MP4_BRANDS.has(brand))) return MP4;
+  if ([...brands].some((brand) => HEIC_BRANDS.has(brand))) return MIME.HEIC;
+  if (brands.has("qt  ")) return MIME.QUICKTIME;
+  if ([...brands].some((brand) => MP4_BRANDS.has(brand))) return MIME.MP4;
   throw new Error("Alibaba attachment media container brand is unsupported");
 }
 
 function detectOfficeZipMime(bytes: Buffer): AlibabaAttachmentMime | undefined {
   const entryNames = readZipCentralDirectoryEntryNames(bytes);
   if (!entryNames.has("[Content_Types].xml")) return undefined;
-  if (entryNames.has("word/document.xml")) return DOCX;
-  if (entryNames.has("xl/workbook.xml")) return XLSX;
+  if (entryNames.has("word/document.xml")) return MIME.DOCX;
+  if (entryNames.has("xl/workbook.xml")) return MIME.XLSX;
   return undefined;
 }
 

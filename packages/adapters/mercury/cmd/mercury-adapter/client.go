@@ -122,9 +122,13 @@ func loadMercuryClient(ctx nexadapter.AdapterRuntimeContext) (*mercuryClient, er
 		return nil, errors.New("missing Mercury runtime context")
 	}
 
+	credential := ctx.Runtime.Credential
+	if credential == nil {
+		credential = &nexadapter.RuntimeCredential{}
+	}
 	roleText := firstNonBlank(
 		stringValue(ctx.Runtime.Config["connection_role"]),
-		credentialField(ctx.Runtime, "connection_role"),
+		credential.Fields["connection_role"],
 		os.Getenv("NEXUS_MERCURY_CONNECTION_ROLE"),
 	)
 	role := mercuryConnectionRole(roleText)
@@ -136,11 +140,11 @@ func loadMercuryClient(ctx nexadapter.AdapterRuntimeContext) (*mercuryClient, er
 	if role == roleAPRequest {
 		envName = "MERCURY_CREATOR_PAYOUTS_API_TOKEN"
 	}
-	token := strings.TrimSpace(firstNonBlank(
-		credentialField(ctx.Runtime, "api_token"),
-		runtimeCredentialValue(ctx.Runtime),
+	token := firstNonBlank(
+		credential.Fields["api_token"],
+		credential.Value,
 		os.Getenv(envName),
-	))
+	)
 	if token == "" {
 		return nil, fmt.Errorf("missing Mercury token for %s connection", role)
 	}
@@ -157,17 +161,9 @@ func loadMercuryClient(ctx nexadapter.AdapterRuntimeContext) (*mercuryClient, er
 		return nil, err
 	}
 
-	credentialRef := ""
-	if ctx.Runtime.Credential != nil {
-		credentialRef = strings.TrimSpace(ctx.Runtime.Credential.Ref)
-	}
-	if credentialRef == "" {
-		credentialRef = "mercury/" + connectionID
-	}
-
 	return &mercuryClient{
 		connectionID:  connectionID,
-		credentialRef: credentialRef,
+		credentialRef: firstNonBlank(credential.Ref, "mercury/"+connectionID),
 		role:          role,
 		token:         token,
 		baseURL:       baseURL,
@@ -181,25 +177,8 @@ func loadMercuryClient(ctx nexadapter.AdapterRuntimeContext) (*mercuryClient, er
 	}, nil
 }
 
-func credentialField(runtime *nexadapter.RuntimeContext, name string) string {
-	if runtime == nil || runtime.Credential == nil {
-		return ""
-	}
-	return strings.TrimSpace(runtime.Credential.Fields[name])
-}
-
-func runtimeCredentialValue(runtime *nexadapter.RuntimeContext) string {
-	if runtime == nil || runtime.Credential == nil {
-		return ""
-	}
-	return strings.TrimSpace(runtime.Credential.Value)
-}
-
 func stringValue(value any) string {
-	text, ok := value.(string)
-	if !ok {
-		return ""
-	}
+	text, _ := value.(string)
 	return strings.TrimSpace(text)
 }
 
@@ -375,18 +354,16 @@ func encodeQuery(values map[string]any) (url.Values, error) {
 		if strings.Contains(lower, "token") || strings.Contains(lower, "authorization") {
 			return nil, fmt.Errorf("credential-like query parameter %q is forbidden", name)
 		}
-		switch typed := value.(type) {
-		case []any:
-			for _, item := range typed {
-				text, ok := scalarText(item)
-				if !ok {
+		items, array := value.([]any)
+		if !array {
+			items = []any{value}
+		}
+		for _, item := range items {
+			text, ok := scalarText(item)
+			if !ok {
+				if array {
 					return nil, fmt.Errorf("Mercury query parameter %q contains a non-scalar value", name)
 				}
-				query.Add(name, text)
-			}
-		default:
-			text, ok := scalarText(value)
-			if !ok {
 				return nil, fmt.Errorf("Mercury query parameter %q must be scalar or an array of scalars", name)
 			}
 			query.Add(name, text)

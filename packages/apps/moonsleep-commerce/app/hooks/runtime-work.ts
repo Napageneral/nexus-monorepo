@@ -206,6 +206,14 @@ async function listSchedules(runtime: NexClient): Promise<RuntimeRow[]> {
   );
 }
 
+function ownedId(response: unknown, key: "job" | "subscription" | "schedule", existingId?: string): string {
+  const id = asString(asRecord(unwrapPayload(response)[key]).id);
+  if (id) return id;
+  if (existingId !== undefined) return existingId;
+  const label = key === "schedule" ? "source schedule" : key;
+  throw new Error(`MoonSleep commerce ${label} creation did not return an id`);
+}
+
 async function ensureJob(
   runtime: NexClient,
   appId: string,
@@ -234,6 +242,12 @@ async function ensureJob(
       : spec.name === CUSTOMER_JOB_NAME
         ? CUSTOMER_PROJECTOR_RUNTIME_METHOD_ALLOWLIST
         : COMMERCE_PROJECTOR_RUNTIME_METHOD_ALLOWLIST;
+  const settings = {
+    ...(laneId ? { lane_id: laneId } : {}),
+    ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}),
+    execution_profile_revision_id: executionProfileRevisionId,
+    runtime_method_allowlist: runtimeMethodAllowlist,
+  };
   if (existing) {
     const id = asString(existing.id);
     // A projector stays (or comes back) active while it is live: active now, or still carrying an enabled
@@ -263,42 +277,28 @@ async function ensureJob(
     if (!needsUpdate) {
       return id;
     }
-    const updated = unwrapPayload(
-      await runtime.jobs.update({
-        id,
-        description: spec.description,
-        script_path: spec.scriptPath,
-        ...(configNeedsUpdate ? { config_json: configJson } : {}),
-        ...(laneId ? { lane_id: laneId } : {}),
-        ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}),
-        execution_profile_revision_id: executionProfileRevisionId,
-        runtime_method_allowlist: runtimeMethodAllowlist,
-        status,
-        created_by: appId,
-      }),
-    );
-    return asString(asRecord(updated.job).id) || id;
-  }
-
-  const created = unwrapPayload(
-    await runtime.jobs.create({
-      name: spec.name,
+    const updated = await runtime.jobs.update({
+      id,
       description: spec.description,
       script_path: spec.scriptPath,
-      ...(configJson ? { config_json: configJson } : {}),
-      ...(laneId ? { lane_id: laneId } : {}),
-      ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}),
-      execution_profile_revision_id: executionProfileRevisionId,
-      runtime_method_allowlist: runtimeMethodAllowlist,
-      status: spec.status,
+      ...(configNeedsUpdate ? { config_json: configJson } : {}),
+      ...settings,
+      status,
       created_by: appId,
-    }),
-  );
-  const id = asString(asRecord(created.job).id);
-  if (!id) {
-    throw new Error("MoonSleep commerce job creation did not return an id");
+    });
+    return ownedId(updated, "job", id);
   }
-  return id;
+
+  const created = await runtime.jobs.create({
+    name: spec.name,
+    description: spec.description,
+    script_path: spec.scriptPath,
+    ...(configJson ? { config_json: configJson } : {}),
+    ...settings,
+    status: spec.status,
+    created_by: appId,
+  });
+  return ownedId(created, "job");
 }
 
 async function ensureSourceSchedule(
@@ -329,32 +329,24 @@ async function ensureSourceSchedule(
       asString(existing.timezone) !== "UTC" ||
       existingEnabled !== (enabled ? 1 : 0)
     ) {
-      const updated = unwrapPayload(
-        await runtime.schedules.update({
-          id,
-          expression: scheduleSpec.expression,
-          timezone: "UTC",
-          enabled,
-        }),
-      );
-      return asString(asRecord(updated.schedule).id) || id;
+      const updated = await runtime.schedules.update({
+        id,
+        expression: scheduleSpec.expression,
+        timezone: "UTC",
+        enabled,
+      });
+      return ownedId(updated, "schedule", id);
     }
     return id;
   }
-  const created = unwrapPayload(
-    await runtime.schedules.create({
-      job_definition_id: jobDefinitionId,
-      name: scheduleSpec.name,
-      expression: scheduleSpec.expression,
-      timezone: "UTC",
-      enabled: false,
-    }),
-  );
-  const id = asString(asRecord(created.schedule).id);
-  if (!id) {
-    throw new Error("MoonSleep commerce source schedule creation did not return an id");
-  }
-  return id;
+  const created = await runtime.schedules.create({
+    job_definition_id: jobDefinitionId,
+    name: scheduleSpec.name,
+    expression: scheduleSpec.expression,
+    timezone: "UTC",
+    enabled: false,
+  });
+  return ownedId(created, "schedule");
 }
 
 async function ensureSubscriptions(
@@ -393,28 +385,20 @@ async function ensureSubscriptions(
       // A live projector keeps its subscriptions: production writes every new Shopify order and customer into Nex
       // through them (decided 2026-11-12; the channel-intake worker's own call is the fallback).
       if (asInteger(existing.enabled) !== 0 && !projectorLive) {
-        const updated = unwrapPayload(
-          await runtime.events.subscriptions.update({ id, match, enabled: false }),
-        );
-        ids.push(asString(asRecord(updated.subscription).id) || id);
+        const updated = await runtime.events.subscriptions.update({ id, match, enabled: false });
+        ids.push(ownedId(updated, "subscription", id));
       } else {
         ids.push(id);
       }
       continue;
     }
-    const created = unwrapPayload(
-      await runtime.events.subscriptions.create({
-        job_definition_id: jobDefinitionId,
-        event_type: EVENT_TYPE,
-        match,
-        enabled: projectorLive,
-      }),
-    );
-    const id = asString(asRecord(created.subscription).id);
-    if (!id) {
-      throw new Error("MoonSleep commerce subscription creation did not return an id");
-    }
-    ids.push(id);
+    const created = await runtime.events.subscriptions.create({
+      job_definition_id: jobDefinitionId,
+      event_type: EVENT_TYPE,
+      match,
+      enabled: projectorLive,
+    });
+    ids.push(ownedId(created, "subscription"));
   }
   return ids;
 }
@@ -449,27 +433,15 @@ export async function ensureMoonSleepCommerceRuntimeWork(params: {
   sourceJobDefinitionIds: string[];
   sourceScheduleIds: string[];
 }> {
-  const customerLive = await projectorIsLive(params.runtime, JOB_SPECS[0]!);
-  const jobDefinitionId = await ensureJob(params.runtime, params.appId, JOB_SPECS[0]!, customerLive);
-  const subscriptionIds = await ensureSubscriptions(
-    params.runtime,
-    jobDefinitionId,
-    JOB_SPECS[0]!.matches,
-    customerLive,
-  );
-  const commerceLive = await projectorIsLive(params.runtime, JOB_SPECS[1]!);
-  const commerceJobDefinitionId = await ensureJob(
-    params.runtime,
-    params.appId,
-    JOB_SPECS[1]!,
-    commerceLive,
-  );
-  const commerceSubscriptionIds = await ensureSubscriptions(
-    params.runtime,
-    commerceJobDefinitionId,
-    JOB_SPECS[1]!.matches,
-    commerceLive,
-  );
+  async function ensureProjector(spec: (typeof JOB_SPECS)[number]) {
+    const live = await projectorIsLive(params.runtime, spec);
+    const id = await ensureJob(params.runtime, params.appId, spec, live);
+    const subscriptions = await ensureSubscriptions(params.runtime, id, spec.matches, live);
+    return { id, subscriptions };
+  }
+
+  const customer = await ensureProjector(JOB_SPECS[0]!);
+  const commerce = await ensureProjector(JOB_SPECS[1]!);
   const paidOrderEffectsJobDefinitionId = await ensureJob(
     params.runtime,
     params.appId,
@@ -491,10 +463,10 @@ export async function ensureMoonSleepCommerceRuntimeWork(params: {
     }
   }
   return {
-    jobDefinitionId,
-    subscriptionIds,
-    commerceJobDefinitionId,
-    commerceSubscriptionIds,
+    jobDefinitionId: customer.id,
+    subscriptionIds: customer.subscriptions,
+    commerceJobDefinitionId: commerce.id,
+    commerceSubscriptionIds: commerce.subscriptions,
     paidOrderEffectsJobDefinitionId,
     sourceJobDefinitionIds,
     sourceScheduleIds,
