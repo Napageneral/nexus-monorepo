@@ -22,12 +22,6 @@
   overflow: hidden;
 }
 
-@supports (height: 100dvh) {
-  .shell {
-    height: 100dvh;
-  }
-}
-
 .shell--chat {
   min-height: 100vh;
   height: 100vh;
@@ -35,15 +29,13 @@
 }
 
 @supports (height: 100dvh) {
+  .shell,
   .shell--chat {
     height: 100dvh;
   }
 }
 
-.shell--nav-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr);
-}
-
+.shell--nav-collapsed,
 .shell--chat-focus {
   grid-template-columns: 0px minmax(0, 1fr);
 }
@@ -56,10 +48,7 @@
   display: none;
 }
 
-.shell--onboarding .content {
-  padding-top: 0;
-}
-
+.shell--onboarding .content,
 .shell--chat-focus .content {
   padding-top: 0;
 }
@@ -72,14 +61,21 @@
    Topbar
    =========================================== */
 
+.topbar,
+.topbar-left,
+.brand,
+.topbar-status,
+.topbar-status .pill .mono {
+  display: flex;
+  align-items: center;
+}
+
 .topbar {
   grid-area: topbar;
   position: sticky;
   top: 0;
   z-index: 40;
-  display: flex;
   justify-content: space-between;
-  align-items: center;
   gap: 16px;
   padding: 0 20px;
   height: var(--shell-topbar-height);
@@ -88,8 +84,6 @@
 }
 
 .topbar-left {
-  display: flex;
-  align-items: center;
   gap: 12px;
 }
 
@@ -99,11 +93,7 @@
   margin-bottom: 0;
 }
 
-.topbar .nav-collapse-toggle__icon {
-  width: 20px;
-  height: 20px;
-}
-
+.topbar .nav-collapse-toggle__icon,
 .topbar .nav-collapse-toggle__icon svg {
   width: 20px;
   height: 20px;
@@ -111,8 +101,6 @@
 
 /* Brand */
 .brand {
-  display: flex;
-  align-items: center;
   gap: 10px;
 }
 
@@ -153,8 +141,6 @@
 
 /* Topbar status */
 .topbar-status {
-  display: flex;
-  align-items: center;
   gap: 8px;
 }
 
@@ -168,8 +154,6 @@
 }
 
 .topbar-status .pill .mono {
-  display: flex;
-  align-items: center;
   line-height: 1;
   margin-top: 0px;
 }
@@ -212,23 +196,22 @@
   display: none; /* Chrome/Safari */
 }
 
-.shell--chat-focus .nav {
+.shell--chat-focus .nav,
+.nav--collapsed {
   width: 0;
   padding: 0;
-  border-width: 0;
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
 }
 
+.shell--chat-focus .nav {
+  border-width: 0;
+}
+
 .nav--collapsed {
-  width: 0;
   min-width: 0;
-  padding: 0;
-  overflow: hidden;
   border: none;
-  opacity: 0;
-  pointer-events: none;
 }
 
 /* Nav collapse toggle */
@@ -263,14 +246,18 @@
   transition: color var(--duration-fast) ease;
 }
 
-.nav-collapse-toggle__icon svg {
-  width: 18px;
-  height: 18px;
+.nav-collapse-toggle__icon svg,
+.nav-item__icon svg {
   stroke: currentColor;
   fill: none;
   stroke-width: 1.5px;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.nav-collapse-toggle__icon svg {
+  width: 18px;
+  height: 18px;
 }
 
 .nav-collapse-toggle:hover .nav-collapse-toggle__icon {
@@ -381,11 +368,6 @@
 .nav-item__icon svg {
   width: 16px;
   height: 16px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .nav-item__text {
@@ -616,10 +598,7 @@
   }
 
   .table-head,
-  .table-row {
-    grid-template-columns: 1fr;
-  }
-
+  .table-row,
   .list-item {
     grid-template-columns: 1fr;
   }
