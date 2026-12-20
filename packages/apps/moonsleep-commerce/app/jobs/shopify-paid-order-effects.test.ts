@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { asRecord } from "./nex-runtime-lists.js";
 import shopifyPaidOrderEffectsJob from "./shopify-paid-order-effects.js";
 
 const INPUT = {
@@ -15,25 +16,32 @@ const INPUT = {
   record_ids: [`record_${"3".repeat(64)}`],
 } as const;
 
+function requestOf(params: unknown) {
+  return asRecord(asRecord(params).request);
+}
+
 function fixture() {
   const callMethod = vi.fn(
-    async (method: string, { request }: { request: Record<string, unknown> }) => ({
-      ok: true,
-      payload: {
-        receipt: {
-          action: "reserve",
-          effectId: (request.effect as Record<string, unknown>).effectId,
-          receiptId: `effectreceipt_${"4".repeat(32)}`,
-          readbackSha256: "5".repeat(64),
-          resultingEffect: {
-            ...(request.effect as Record<string, unknown>),
-            revision: 1,
-            status: "reserved",
+    async (_method: string, params: unknown): Promise<unknown> => {
+      const effect = asRecord(requestOf(params).effect);
+      return {
+        ok: true,
+        payload: {
+          receipt: {
+            action: "reserve",
+            effectId: effect.effectId,
+            receiptId: `effectreceipt_${"4".repeat(32)}`,
+            readbackSha256: "5".repeat(64),
+            resultingEffect: {
+              ...effect,
+              revision: 1,
+              status: "reserved",
+            },
           },
+          provider_write_authorized: false,
         },
-        provider_write_authorized: false,
-      },
-    }),
+      };
+    },
   );
   return {
     callMethod,
@@ -81,14 +89,14 @@ describe("Shopify paid-order Effects Job", () => {
       "jobs.effects.perform",
       "jobs.effects.perform",
     ]);
-    expect(test.callMethod.mock.calls.map((call) => call[1].request.action)).toEqual([
+    expect(test.callMethod.mock.calls.map((call) => requestOf(call[1]).action)).toEqual([
       "reserve",
       "reserve",
       "reserve",
       "reserve",
     ]);
     for (const call of test.callMethod.mock.calls) {
-      expect(call[1].request).toMatchObject({
+      expect(requestOf(call[1])).toMatchObject({
         action: "reserve",
         requestedAt: "2026-08-29T17:00:00.000Z",
         maxDispatches: 1,
@@ -126,8 +134,8 @@ describe("Shopify paid-order Effects Job", () => {
       },
     });
 
-    const firstEffect = first.callMethod.mock.calls[0][1].request.effect as Record<string, unknown>;
-    const laterEffect = later.callMethod.mock.calls[0][1].request.effect as Record<string, unknown>;
+    const firstEffect = asRecord(requestOf(first.callMethod.mock.calls[0][1]).effect);
+    const laterEffect = asRecord(requestOf(later.callMethod.mock.calls[0][1]).effect);
     expect(laterEffect.requestDigestSha256).not.toBe(firstEffect.requestDigestSha256);
   });
 
@@ -145,8 +153,8 @@ describe("Shopify paid-order Effects Job", () => {
 
   it("fails closed when reservation readback lacks durable receipt evidence", async () => {
     const test = fixture();
-    test.callMethod.mockImplementationOnce(async (_method, { request }) => {
-      const effectId = (request.effect as Record<string, unknown>).effectId;
+    test.callMethod.mockImplementationOnce(async (_method, params) => {
+      const effectId = asRecord(requestOf(params).effect).effectId;
       return {
         ok: true,
         payload: {

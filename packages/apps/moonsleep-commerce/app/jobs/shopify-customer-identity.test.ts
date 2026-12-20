@@ -57,7 +57,9 @@ function customerRecord(overrides: Record<string, unknown> = {}) {
 
 function nexFixture(options: { replayed?: boolean; canonicalId?: string } = {}) {
   const canonicalId = options.canonicalId ?? "entity-shopify-customer-1";
-  const record = customerRecord();
+  const record: Omit<ReturnType<typeof customerRecord>, "metadata"> & {
+    metadata: Record<string, unknown>;
+  } = customerRecord();
   const observe = vi.fn(async (params: Record<string, unknown>) => ({
     ok: true,
     payload: {

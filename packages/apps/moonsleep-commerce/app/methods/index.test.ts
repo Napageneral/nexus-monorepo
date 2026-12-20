@@ -611,15 +611,17 @@ describe("Shopify source manual trigger", () => {
         line_items: [{ id: 1, quantity: 1 }],
       },
       business_admission_outcome: "pending",
-      accepted_order_receipt_id: null,
-      accepted_order_revision_id: null,
+      accepted_order_receipt_id: null as string | null,
+      accepted_order_revision_id: null as string | null,
     };
+    const params: {
+      family: string;
+      connection_id: string;
+      observation: typeof observation;
+      reissue_of?: string;
+    } = { family: "orders.delta", connection_id: "shopify-primary", observation };
     const ctx = {
-      params: {
-        family: "orders.delta",
-        connection_id: "shopify-primary",
-        observation,
-      },
+      params,
       nex: {
         jobs: {
           list: runtimeList("jobs", [
@@ -909,6 +911,9 @@ describe("Shopify source identity seed", () => {
       },
       provider_write_authority: false,
     });
+    if (!first || typeof first !== "object" || !("source_identity_contract_sha256" in first)) {
+      throw new Error("Missing source identity contract digest");
+    }
     const second = await seedShopifySourceIdentities(ctx as never);
     expect(second).toMatchObject({
       state: "succeeded",

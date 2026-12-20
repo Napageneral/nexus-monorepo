@@ -11,19 +11,28 @@
  * 6. Method calls are dispatched to the service and responses come back
  * 7. Graceful shutdown works
  */
-import { discoverApps } from "../src/apps/discovery.js";
-import { AppRegistry } from "../src/apps/registry.js";
-import { isServiceRouted, buildServiceDispatchHandlers } from "../src/apps/service-dispatch.js";
-import { ServiceManager } from "../src/apps/service-manager.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { discoverApps } from "../../../nex/src/runtime/domains/apps/discovery.js";
+import type { NexAppManifest } from "../../../nex/src/runtime/domains/apps/manifest.js";
+import { AppRegistry } from "../../../nex/src/runtime/domains/apps/registry.js";
+import {
+  buildServiceDispatchHandlers,
+  isServiceRouted,
+} from "../../../nex/src/runtime/domains/apps/service-dispatch.js";
+import { ServiceManager } from "../../../nex/src/runtime/domains/apps/service-manager.js";
 
-const APPS_DIR = "/Users/tyler/nexus/home/projects/nexus/apps";
+// Point this at the Rung 11 stub fixture, which exposes the legacy Spike methods.
+const appsDir = process.argv[2];
+if (!appsDir) throw new Error("Usage: test-spike-service.ts <stub-apps-directory>");
 
 async function main() {
   console.log("=== Rung 11: Spike Service Start + Dispatch ===\n");
 
   // Step 1: Discover apps
   console.log("Step 1: Discovering apps...");
-  const apps = discoverApps(APPS_DIR);
+  const apps = discoverApps(appsDir);
   const spikeApp = apps.find((a) => a.manifest.id === "spike");
   if (!spikeApp) {
     console.error("FAIL: spike app not found in discovered apps");
@@ -40,7 +49,7 @@ async function main() {
     process.exit(1);
   }
   console.log("  ✓ isServiceRouted(spike) = true");
-  console.log(`  Services: ${Object.keys(spikeApp.manifest.services || {}).join(", ")}`);
+  console.log(`  Services: ${spikeApp.manifest.services?.map((service) => service.id).join(", ")}`);
   console.log(`  Methods:  ${Object.keys(spikeApp.manifest.methods || {}).length} total`);
 
   // Step 3: Register in AppRegistry
@@ -63,21 +72,30 @@ async function main() {
     shutdownGracePeriodMs: 3_000,
   });
 
+  const dataDir = mkdtempSync(join(tmpdir(), "spike-service-"));
   try {
-    await serviceManager.startServices(spikeApp.manifest, spikeApp.packageDir);
+    await serviceManager.startServices(spikeApp.manifest, spikeApp.packageDir, dataDir);
     console.log("  ✓ Services started successfully");
-  } catch (err) {
-    console.error("FAIL: Failed to start services:", err);
-    process.exit(1);
+    await checkDispatch(serviceManager, spikeApp.manifest);
+  } finally {
+    // Step 8: Stop the stub even if dispatch fails.
+    await serviceManager.stopAll();
+    rmSync(dataDir, { recursive: true, force: true });
   }
 
+  if (serviceManager.getServices("spike").length > 0) {
+    throw new Error("Services still registered after stopAll");
+  }
+  console.log("\n✅ Rung 11 PASS — Spike service start + dispatch validated");
+}
+
+async function checkDispatch(
+  serviceManager: ServiceManager,
+  manifest: NexAppManifest,
+) {
   // Step 5: Verify health
-  console.log("\nStep 5: Checking service health...");
-  const engineHealthy = serviceManager.isServiceHealthy("spike", "engine");
-  if (!engineHealthy) {
-    console.error("FAIL: spike/engine is not healthy after startup");
-    await serviceManager.stopAll();
-    process.exit(1);
+  if (!serviceManager.isServiceHealthy("spike", "engine")) {
+    throw new Error("spike/engine is not healthy after startup");
   }
   console.log("  ✓ spike/engine is healthy");
 
@@ -88,18 +106,16 @@ async function main() {
   // Step 6: Build service dispatch handlers
   console.log("\nStep 6: Building service dispatch handlers...");
   const handlers = buildServiceDispatchHandlers(
-    spikeApp.manifest,
+    manifest,
     () => serviceManager.getServiceClient("spike", "engine"),
   );
   console.log(`  ✓ Built ${handlers.size} dispatch handlers`);
 
   // Verify all manifest methods have handlers
-  const manifestMethods = Object.keys(spikeApp.manifest.methods || {});
+  const manifestMethods = Object.keys(manifest.methods || {});
   const missingHandlers = manifestMethods.filter((m) => !handlers.has(m));
   if (missingHandlers.length > 0) {
-    console.error("FAIL: Missing handlers for:", missingHandlers.join(", "));
-    await serviceManager.stopAll();
-    process.exit(1);
+    throw new Error("Missing handlers for: " + missingHandlers.join(", "));
   }
   console.log(`  ✓ All ${manifestMethods.length} manifest methods have dispatch handlers`);
 
@@ -141,20 +157,6 @@ async function main() {
     { user: { userId: "test-user" }, requestId: "test-004" },
   );
   console.log(`  ✓ spike.sync: ${JSON.stringify(syncResult)}`);
-
-  // Step 8: Graceful shutdown
-  console.log("\nStep 8: Graceful shutdown...");
-  await serviceManager.stopAll();
-
-  // Verify service is gone
-  const afterStop = serviceManager.getServices("spike");
-  if (afterStop.length > 0) {
-    console.error("FAIL: Services still registered after stopAll");
-    process.exit(1);
-  }
-  console.log("  ✓ All services stopped and cleaned up");
-
-  console.log("\n✅ Rung 11 PASS — Spike service start + dispatch validated");
 }
 
 main().catch((err) => {

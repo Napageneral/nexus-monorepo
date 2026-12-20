@@ -6,6 +6,7 @@ import {
   projectParsedShopifyLineItem,
   projectParsedShopifyOrder,
   type ShopifyCommerceClient,
+  type ShopifyCommerceJobContext,
 } from "./shopify-order-commerce.js";
 import shopifyOrderCommerceJob from "./shopify-order-commerce.js";
 
@@ -520,18 +521,20 @@ describe("Shopify order and line-item commerce projection", () => {
       Number.MAX_SAFE_INTEGER + 1;
     const client = {
       records: {
+        get: vi.fn(),
         get_many: vi.fn(async () => ({ records: [order, invalidLine] })),
       },
       contacts: { resolve: vi.fn(), observe: vi.fn() },
       entities: { resolve: vi.fn() },
       commerce: {
         orders: {
+          observe: vi.fn(),
           observe_many: vi.fn(async () => ({ results: [receipt(String(order.id))] })),
           get: vi.fn(),
         },
-        "line-items": { observe_many: vi.fn() },
+        "line-items": { observe: vi.fn(), observe_many: vi.fn() },
       },
-    } as unknown as ShopifyCommerceClient;
+    } satisfies ShopifyCommerceJobContext["nex"];
 
     await expect(
       shopifyOrderCommerceJob({
@@ -571,20 +574,23 @@ describe("Shopify order and line-item commerce projection", () => {
     }));
     const client = {
       records: {
+        get: vi.fn(),
         get_many: vi.fn(async () => ({ records: [line] })),
       },
       contacts: { resolve: vi.fn(), observe: vi.fn() },
       entities: { resolve: vi.fn() },
       commerce: {
         orders: {
+          observe: vi.fn(),
           observe_many: ordersObserveMany,
           get: vi.fn(async () => ({ found: true, revision: { currency: "USD" } })),
         },
         "line-items": {
+          observe: vi.fn(),
           observe_many: lineItemsObserveMany,
         },
       },
-    } as unknown as ShopifyCommerceClient;
+    } satisfies ShopifyCommerceJobContext["nex"];
 
     await expect(
       shopifyOrderCommerceJob({
