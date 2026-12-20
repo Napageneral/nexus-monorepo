@@ -111,12 +111,13 @@ function parseStoredReview(record: Row): StoredReview {
   return stored;
 }
 
-async function listReviewHistory(ctx: NexAppMethodContext, workspaceKey: string): Promise<Array<{ record: Row; review: StoredReview }>> {
+async function listReviewHistory(ctx: NexAppMethodContext, scope?: { workspaceKey: string }) {
+  const filter = scope ? { thread_id: reviewThreadId(scope.workspaceKey) } : {};
   const records: Row[] = [];
   for (let offset = 0; offset < MAX_HISTORY; offset += PAGE_SIZE) {
     const response = unwrap(await ctx.nex.records.list({
       platform: REVIEW_PLATFORM,
-      thread_id: reviewThreadId(workspaceKey),
+      ...filter,
       limit: PAGE_SIZE,
       offset,
     }));
@@ -126,49 +127,24 @@ async function listReviewHistory(ctx: NexAppMethodContext, workspaceKey: string)
     if (records.length > MAX_HISTORY) throw new Error(`review history exceeds ${MAX_HISTORY} rows`);
     if (page.length < PAGE_SIZE) break;
   }
-  return records.map((record) => {
-    if (text(record.thread_id) !== reviewThreadId(workspaceKey)) {
-      throw new Error("review history contains a foreign thread");
-    }
+  const reviews = scope
+    ? records
+    : records.filter((record) => text(row(record.metadata).family) === REVIEW_FAMILY);
+  return reviews.map((record) => {
     const metadata = row(record.metadata);
-    if (text(metadata.source_connection_id) !== REVIEW_CONNECTION) {
-      throw new Error("review history contains a foreign connection");
-    }
+    const threadId = text(record.thread_id);
+    const connection = text(metadata.source_connection_id);
+    if (scope && threadId !== filter.thread_id) throw new Error("review history contains a foreign thread");
+    if (scope && connection !== REVIEW_CONNECTION) throw new Error("review history contains a foreign connection");
     const review = parseStoredReview(record);
-    if (review.workspace_key !== workspaceKey || text(metadata.revision_hash) !== review.revision_sha256) {
+    const bound = scope
+      ? review.workspace_key === scope.workspaceKey
+      : threadId === reviewThreadId(review.workspace_key) && connection === REVIEW_CONNECTION;
+    if (!bound || text(metadata.revision_hash) !== review.revision_sha256) {
       throw new Error("review history binding is invalid");
     }
     return { record, review };
   });
-}
-
-async function listAllReviewHistory(ctx: NexAppMethodContext): Promise<Array<{ record: Row; review: StoredReview }>> {
-  const records: Row[] = [];
-  for (let offset = 0; offset < MAX_HISTORY; offset += PAGE_SIZE) {
-    const response = unwrap(await ctx.nex.records.list({
-      platform: REVIEW_PLATFORM,
-      limit: PAGE_SIZE,
-      offset,
-    }));
-    if (!Array.isArray(response.records)) throw new Error("records.list did not return records");
-    const page = response.records.map(row);
-    records.push(...page);
-    if (records.length > MAX_HISTORY) throw new Error(`review history exceeds ${MAX_HISTORY} rows`);
-    if (page.length < PAGE_SIZE) break;
-  }
-  return records
-    .filter((record) => text(row(record.metadata).family) === REVIEW_FAMILY)
-    .map((record) => {
-      const review = parseStoredReview(record);
-      if (
-        text(record.thread_id) !== reviewThreadId(review.workspace_key) ||
-        text(row(record.metadata).source_connection_id) !== REVIEW_CONNECTION ||
-        text(row(record.metadata).revision_hash) !== review.revision_sha256
-      ) {
-        throw new Error("review history binding is invalid");
-      }
-      return { record, review };
-    });
 }
 
 function currentHeads(history: Array<{ record: Row; review: StoredReview }>): Array<{ record: Row; review: StoredReview }> {
@@ -193,7 +169,7 @@ function publicReview(review: StoredReview): Row {
 }
 
 export async function readCurrentReview(ctx: NexAppMethodContext, workspaceKey: string): Promise<Row> {
-  const history = await listReviewHistory(ctx, workspaceKey);
+  const history = await listReviewHistory(ctx, { workspaceKey });
   if (history.length === 0) {
     return { state: "empty", workspace_key: workspaceKey, history_count: 0, provider_write_authority: false };
   }
@@ -222,14 +198,19 @@ export async function readCurrentReview(ctx: NexAppMethodContext, workspaceKey: 
   };
 }
 
-export async function listReviewWorkspaces(ctx: NexAppMethodContext): Promise<Row> {
-  const history = await listAllReviewHistory(ctx);
+async function reviewsByWorkspace(ctx: NexAppMethodContext) {
+  const history = await listReviewHistory(ctx);
   const grouped = new Map<string, Array<{ record: Row; review: StoredReview }>>();
   for (const entry of history) {
     const existing = grouped.get(entry.review.workspace_key) ?? [];
     existing.push(entry);
     grouped.set(entry.review.workspace_key, existing);
   }
+  return grouped;
+}
+
+export async function listReviewWorkspaces(ctx: NexAppMethodContext): Promise<Row> {
+  const grouped = await reviewsByWorkspace(ctx);
   const workspaces = [...grouped.entries()].map(([workspaceKey, entries]) => {
     const heads = currentHeads(entries);
     if (heads.length !== 1) {
@@ -267,13 +248,7 @@ export async function listReviewWorkspaces(ctx: NexAppMethodContext): Promise<Ro
 export async function currentReviewedRecordIds(
   ctx: NexAppMethodContext,
 ): Promise<Set<string>> {
-  const history = await listAllReviewHistory(ctx);
-  const grouped = new Map<string, Array<{ record: Row; review: StoredReview }>>();
-  for (const entry of history) {
-    const existing = grouped.get(entry.review.workspace_key) ?? [];
-    existing.push(entry);
-    grouped.set(entry.review.workspace_key, existing);
-  }
+  const grouped = await reviewsByWorkspace(ctx);
   const reviewed = new Set<string>();
   for (const entries of grouped.values()) {
     const heads = currentHeads(entries);
@@ -298,7 +273,7 @@ export async function commitReview(params: {
   const reviewerId = requireIdentifier(ctx.user.userId, "authenticated reviewer user id", 256);
   const reviewerEmail = text(ctx.user.email).toLowerCase() || null;
   const requestBodySha256 = digest({ request, reviewer_id: reviewerId, reviewer_email: reviewerEmail });
-  const history = await listReviewHistory(ctx, request.workspace_key);
+  const history = await listReviewHistory(ctx, { workspaceKey: request.workspace_key });
   const replay = history.find(({ review }) => review.review_idempotency_key === params.reviewIdempotencyKey);
   if (replay) {
     if (replay.review.request_body_sha256 !== requestBodySha256) {
@@ -364,7 +339,7 @@ export async function commitReview(params: {
   if (ingest.status !== "completed" && text(row(ingest.result).status) !== "completed") {
     throw new Error("review record ingest did not complete");
   }
-  const after = await listReviewHistory(ctx, request.workspace_key);
+  const after = await listReviewHistory(ctx, { workspaceKey: request.workspace_key });
   const afterHeads = currentHeads(after);
   if (afterHeads.length !== 1 || afterHeads[0].review.revision_sha256 !== revisionSha256) {
     throw new Error("review commit produced a divergent head and requires explicit reconciliation");
