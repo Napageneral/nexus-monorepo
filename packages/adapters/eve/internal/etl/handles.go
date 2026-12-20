@@ -46,25 +46,15 @@ func (c *ChatDB) GetHandles() ([]Handle, error) {
 
 // isNumericOrEmpty checks if a name is empty, numeric-only, or just the identifier itself
 func isNumericOrEmpty(name string, identifier string) bool {
-	if name == "" {
-		return true
-	}
-	// Check if name is just digits (numeric)
-	allDigits := true
-	for _, r := range name {
-		if r < '0' || r > '9' {
-			allDigits = false
-			break
-		}
-	}
-	if allDigits && len(name) > 0 {
-		return true
-	}
-	// Check if name is the same as the identifier (not a real name)
 	if name == identifier {
 		return true
 	}
-	return false
+	for _, r := range name {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // insertHandle inserts a handle into contacts and contact_identifiers
@@ -89,38 +79,11 @@ func insertHandle(tx *sql.Tx, handle *Handle) error {
 	`
 	err := tx.QueryRow(lookupQuery, normalized, identifierType).Scan(&existingContactID, &existingName)
 
-	var contactID int64
-	var shouldUpdateName bool
-	var newName string
-
-	if err == sql.ErrNoRows {
-		// No existing contact found, create new one
+	// chat.db supplies no names. Only replace a placeholder with the normalized ID.
+	contactID := existingContactID.Int64
+	switch err {
+	case sql.ErrNoRows:
 		contactID = handle.ROWID
-		newName = normalized // Default to normalized identifier
-		shouldUpdateName = false
-	} else if err != nil {
-		return fmt.Errorf("failed to lookup existing contact: %w", err)
-	} else {
-		// Found existing contact, reuse it
-		contactID = existingContactID.Int64
-		existingNameStr := stringOrEmpty(existingName)
-
-		// Determine if we should update the name
-		// Update if existing name is empty/numeric and new handle has a better name
-		// For now, we'll use the normalized identifier as the name (chat.db doesn't provide names)
-		// But we'll check if existing name is numeric/empty and update it
-		if isNumericOrEmpty(existingNameStr, normalized) {
-			shouldUpdateName = true
-			newName = normalized
-		} else {
-			shouldUpdateName = false
-			newName = existingNameStr
-		}
-	}
-
-	// Insert or update contact
-	if err == sql.ErrNoRows {
-		// New contact - insert
 		contactQuery := `
 			INSERT INTO contacts (id, name, data_source, last_updated)
 			VALUES (?, ?, 'chat.db', CURRENT_TIMESTAMP)
@@ -132,19 +95,22 @@ func insertHandle(tx *sql.Tx, handle *Handle) error {
 				END,
 				last_updated = CURRENT_TIMESTAMP
 		`
-		if _, err := tx.Exec(contactQuery, contactID, newName); err != nil {
+		if _, err := tx.Exec(contactQuery, contactID, normalized); err != nil {
 			return fmt.Errorf("failed to insert contact: %w", err)
 		}
-	} else if shouldUpdateName {
-		// Existing contact - update name if needed
-		updateQuery := `
-			UPDATE contacts
-			SET name = ?, last_updated = CURRENT_TIMESTAMP
-			WHERE id = ?
-		`
-		if _, err := tx.Exec(updateQuery, newName, contactID); err != nil {
-			return fmt.Errorf("failed to update contact name: %w", err)
+	case nil:
+		if isNumericOrEmpty(stringOrEmpty(existingName), normalized) {
+			updateQuery := `
+				UPDATE contacts
+				SET name = ?, last_updated = CURRENT_TIMESTAMP
+				WHERE id = ?
+			`
+			if _, err := tx.Exec(updateQuery, normalized, contactID); err != nil {
+				return fmt.Errorf("failed to update contact name: %w", err)
+			}
 		}
+	default:
+		return fmt.Errorf("failed to lookup existing contact: %w", err)
 	}
 
 	// Insert into contact_identifiers table

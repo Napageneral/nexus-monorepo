@@ -3,7 +3,6 @@ package etl
 import (
 	"database/sql"
 	"fmt"
-	"time"
 )
 
 // GroupAction represents a group membership change from chat.db
@@ -65,6 +64,20 @@ func (c *ChatDB) GetGroupActions(sinceRowID int64) ([]GroupAction, error) {
 	}, sinceRowID)
 }
 
+// Membership events and reactions both need canonical chat IDs in the write transaction.
+func writeChatEvents(db *sql.DB, count int, insert func(*sql.Tx, map[string]int64) error) (int, error) {
+	if count == 0 {
+		return 0, nil
+	}
+	return writeBatch(db, func(tx *sql.Tx) (int, error) {
+		chatMap, err := loadWarehouseChatMap(tx)
+		if err != nil {
+			return 0, err
+		}
+		return count, insert(tx, chatMap)
+	})
+}
+
 // SyncMembershipEvents copies group membership events from chat.db to eve.db
 // Returns the number of membership events synced
 func SyncMembershipEvents(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64) (int, error) {
@@ -72,35 +85,23 @@ func SyncMembershipEvents(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read group actions: %w", err)
 	}
-
-	if len(actions) == 0 {
-		return 0, nil
-	}
-
-	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
-		chatMap, err := loadWarehouseChatMap(tx)
-		if err != nil {
-			return 0, err
-		}
-
+	return writeChatEvents(warehouseDB, len(actions), func(tx *sql.Tx, chatMap map[string]int64) error {
 		handleMap, err := loadWarehouseHandleMap(tx, chatDB)
 		if err != nil {
-			return 0, err
+			return err
 		}
 
 		meContactID, err := loadWarehouseMeContactID(tx)
 		if err != nil {
-			return 0, err
+			return err
 		}
 
-		created := 0
 		for _, action := range actions {
 			if err := insertMembershipEvent(tx, chatMap, handleMap, meContactID, &action); err != nil {
-				return 0, fmt.Errorf("failed to insert membership event %d: %w", action.ROWID, err)
+				return fmt.Errorf("failed to insert membership event %d: %w", action.ROWID, err)
 			}
-			created++
 		}
-		return created, nil
+		return nil
 	})
 }
 
@@ -110,47 +111,15 @@ func insertMembershipEvent(tx *sql.Tx, chatMap map[string]int64, handleMap map[i
 		return fmt.Errorf("failed to map chat_identifier to warehouse chat id (chat_identifier=%q)", action.ChatIdentifier)
 	}
 
-	// Convert Apple timestamp to Go time
-	appleEpoch := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
-	timestamp := appleEpoch.Add(time.Duration(action.Date) * time.Nanosecond)
-
-	resolveContactID := func(handleID sql.NullInt64) *int64 {
-		if !handleID.Valid || handleID.Int64 <= 0 {
-			return nil
-		}
-		if contactID, ok := handleMap[handleID.Int64]; ok {
-			return &contactID
-		}
-		return nil
+	actorID := resolveContactID(handleMap, action.HandleID)
+	memberID := resolveContactID(handleMap, action.OtherHandleID)
+	if (!action.HandleID.Valid || action.HandleID.Int64 == 0) && !action.IsFromMe {
+		// For incoming actions on me, other_handle identifies the actor.
+		actorID, memberID = memberID, nil
 	}
-
-	var actorID *int64
-	var memberID *int64
-	handleID := int64(0)
-	if action.HandleID.Valid {
-		handleID = action.HandleID.Int64
+	if !action.OtherHandleID.Valid || action.OtherHandleID.Int64 == 0 {
+		memberID = meContactID
 	}
-
-	if handleID == 0 {
-		if action.IsFromMe {
-			// "Me" performed the action, member is other_handle.
-			memberID = resolveContactID(action.OtherHandleID)
-		} else {
-			// "Me" is the member, actor is other_handle.
-			actorID = resolveContactID(action.OtherHandleID)
-		}
-	} else {
-		actorID = resolveContactID(action.HandleID)
-		memberID = resolveContactID(action.OtherHandleID)
-	}
-
-	if memberID == nil && meContactID != nil {
-		if !action.OtherHandleID.Valid || action.OtherHandleID.Int64 == 0 {
-			memberID = meContactID
-		}
-	}
-
-	groupTitle := stringOrEmpty(action.GroupTitle)
 
 	query := `
 		INSERT INTO membership_events (
@@ -182,16 +151,25 @@ func insertMembershipEvent(tx *sql.Tx, chatMap map[string]int64, handleMap map[i
 		actorID,
 		memberID,
 		action.GroupActionType,
-		nullInt64(action.ItemType),
-		nullInt64(action.MessageActionType),
-		groupTitle,
-		timestamp,
+		action.ItemType,
+		action.MessageActionType,
+		stringOrEmpty(action.GroupTitle),
+		appleTime(action.Date),
 		action.IsFromMe,
 		action.GUID,
 	); err != nil {
 		return fmt.Errorf("failed to insert membership event: %w", err)
 	}
 
+	return nil
+}
+
+func resolveContactID(handleMap map[int64]int64, handle sql.NullInt64) *int64 {
+	if handle.Valid && handle.Int64 > 0 {
+		if id, ok := handleMap[handle.Int64]; ok {
+			return &id
+		}
+	}
 	return nil
 }
 
@@ -237,13 +215,5 @@ func loadWarehouseMeContactID(tx *sql.Tx) (*int64, error) {
 	if !id.Valid {
 		return nil, nil
 	}
-	contactID := id.Int64
-	return &contactID, nil
-}
-
-func nullInt64(val sql.NullInt64) interface{} {
-	if val.Valid {
-		return val.Int64
-	}
-	return nil
+	return &id.Int64, nil
 }

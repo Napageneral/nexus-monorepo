@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"time"
 )
 
 // Reaction represents a reaction extracted from chat.db messages
@@ -20,6 +19,15 @@ type Reaction struct {
 	ChatID                int64
 	ChatIdentifier        string
 }
+
+// Both message queries must agree on which text patterns denote reactions.
+const reactionTextPredicate = `m.type = 0 AND m.text IS NOT NULL AND m.text != '' AND (
+	m.text LIKE 'Loved %' OR
+	m.text LIKE 'Liked %' OR
+	m.text LIKE 'Disliked %' OR
+	m.text LIKE 'Laughed at %' OR
+	m.text LIKE 'Emphasized %' OR
+	m.text LIKE 'Questioned %')`
 
 // GetReactions reads reaction messages from chat.db
 // Reactions are stored differently across macOS/iOS versions:
@@ -49,14 +57,7 @@ func (c *ChatDB) GetReactions(sinceRowID int64) ([]Reaction, error) {
 		    (m.type >= 2000 AND m.type <= 2005)
 		    OR
 		    -- Modern format: type 0 with reaction text patterns
-		    (m.type = 0 AND (
-		      m.text LIKE 'Loved %' OR
-		      m.text LIKE 'Liked %' OR
-		      m.text LIKE 'Disliked %' OR
-		      m.text LIKE 'Laughed at %' OR
-		      m.text LIKE 'Emphasized %' OR
-		      m.text LIKE 'Questioned %'
-		    ))
+		    (` + reactionTextPredicate + `)
 		  )
 		ORDER BY m.ROWID
 	`
@@ -85,44 +86,30 @@ func SyncReactions(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64) (int, 
 	if err != nil {
 		return 0, fmt.Errorf("failed to read reactions: %w", err)
 	}
-
-	if len(reactions) == 0 {
-		return 0, nil
-	}
-
-	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
-		chatMap, err := loadWarehouseChatMap(tx)
-		if err != nil {
-			return 0, err
-		}
-
-		created := 0
+	return writeChatEvents(warehouseDB, len(reactions), func(tx *sql.Tx, chatMap map[string]int64) error {
 		for _, r := range reactions {
 			if err := insertReaction(tx, chatMap, &r); err != nil {
-				return 0, fmt.Errorf("failed to insert reaction %d: %w", r.ROWID, err)
+				return fmt.Errorf("failed to insert reaction %d: %w", r.ROWID, err)
 			}
-			created++
 		}
-		return created, nil
+		return nil
 	})
 }
 
 func insertReaction(tx *sql.Tx, chatMap map[string]int64, r *Reaction) error {
 	reactionType := r.ReactionType
 	if reactionType < 2000 || reactionType > 2005 {
-		if r.Text.Valid && r.Text.String != "" {
-			reactionType = reactionTextToType(r.Text.String)
+		reactionType = reactionTextToType(stringOrEmpty(r.Text))
+		if reactionType == 0 {
+			return nil
 		}
-	}
-	if reactionType < 2000 || reactionType > 2005 {
-		return nil
 	}
 
 	originalGUID := strings.TrimSpace(r.AssociatedMessageGUID)
 	if originalGUID == "" {
 		return nil
 	}
-	if idx := len(originalGUID) - 36; idx > 0 && len(originalGUID) > 36 {
+	if idx := len(originalGUID) - 36; idx > 0 {
 		originalGUID = originalGUID[idx:]
 	}
 
@@ -130,10 +117,6 @@ func insertReaction(tx *sql.Tx, chatMap map[string]int64, r *Reaction) error {
 	if !ok {
 		return fmt.Errorf("failed to map chat_identifier to warehouse chat id (chat_identifier=%q)", r.ChatIdentifier)
 	}
-
-	// Convert Apple timestamp to Go time
-	appleEpoch := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
-	timestamp := appleEpoch.Add(time.Duration(r.Date) * time.Nanosecond)
 
 	var senderID *int64
 	if r.HandleID.Valid && r.HandleID.Int64 > 0 {
@@ -161,7 +144,7 @@ func insertReaction(tx *sql.Tx, chatMap map[string]int64, r *Reaction) error {
 
 	if _, err := tx.Exec(query,
 		originalGUID,
-		timestamp,
+		appleTime(r.Date),
 		senderID,
 		warehouseChatID,
 		reactionType,
@@ -176,22 +159,13 @@ func insertReaction(tx *sql.Tx, chatMap map[string]int64, r *Reaction) error {
 
 func reactionTextToType(text string) int {
 	text = strings.TrimSpace(text)
-	switch {
-	case strings.HasPrefix(text, "Loved"):
-		return 2000
-	case strings.HasPrefix(text, "Liked"):
-		return 2001
-	case strings.HasPrefix(text, "Disliked"):
-		return 2002
-	case strings.HasPrefix(text, "Laughed at"):
-		return 2003
-	case strings.HasPrefix(text, "Emphasized"):
-		return 2004
-	case strings.HasPrefix(text, "Questioned"):
-		return 2005
-	default:
-		return 0
+	prefixes := [...]string{"Loved", "Liked", "Disliked", "Laughed at", "Emphasized", "Questioned"}
+	for i, prefix := range prefixes {
+		if strings.HasPrefix(text, prefix) {
+			return 2000 + i
+		}
 	}
+	return 0
 }
 
 func loadWarehouseChatMap(tx *sql.Tx) (map[string]int64, error) {

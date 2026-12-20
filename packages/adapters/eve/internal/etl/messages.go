@@ -78,19 +78,9 @@ func (c *ChatDB) GetMessages(sinceRowID int64) ([]Message, error) {
 		  AND (m.type < 2000 OR m.type > 2005 OR m.type IS NULL)
 		  AND NOT (
 		    -- Exclude modern text-based reactions (Loved, Liked, etc.)
-		    m.type = 0
-		    AND m.associated_message_guid IS NOT NULL
+		    m.associated_message_guid IS NOT NULL
 		    AND m.associated_message_guid != ''
-		    AND m.text IS NOT NULL
-		    AND m.text != ''
-		    AND (
-		      m.text LIKE 'Loved %' OR
-		      m.text LIKE 'Liked %' OR
-		      m.text LIKE 'Disliked %' OR
-		      m.text LIKE 'Laughed at %' OR
-		      m.text LIKE 'Emphasized %' OR
-		      m.text LIKE 'Questioned %'
-		    )
+		    AND (` + reactionTextPredicate + `)
 		  )
 		  AND (m.group_action_type IS NULL OR m.group_action_type = 0)
 		ORDER BY m.ROWID
@@ -115,40 +105,28 @@ func (c *ChatDB) GetMessages(sinceRowID int64) ([]Message, error) {
 	}, sinceRowID)
 }
 
+func appleTime(nanoseconds int64) time.Time {
+	epoch := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	return epoch.Add(time.Duration(nanoseconds))
+}
+
+func optionalGUID(guid sql.NullString) *string {
+	if !guid.Valid || guid.String == "" {
+		return nil
+	}
+	return &guid.String
+}
+
 // insertMessage inserts a message into the messages table
 // Converts Apple timestamp to Unix timestamp
 // Maps handle_id to sender_id (contact foreign key)
 func insertMessage(tx *sql.Tx, msg *Message, handleMap map[int64]int64) error {
-	// Convert Apple timestamp to Go time
-	// Apple epoch: 2001-01-01 00:00:00 UTC
-	appleEpoch := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
-	timestamp := appleEpoch.Add(time.Duration(msg.Date) * time.Nanosecond)
-
 	// Extract nullable fields
 	content := stringOrEmpty(msg.Text)
 	if content == "" && len(msg.AttributedBody) > 0 {
 		content = decodeAttributedBody(msg.AttributedBody)
 	}
 	content = cleanMessageContent(content)
-
-	var senderID *int64
-	if msg.HandleID.Valid && msg.HandleID.Int64 > 0 {
-		if contactID, ok := handleMap[msg.HandleID.Int64]; ok {
-			senderID = &contactID
-		}
-	}
-
-	serviceName := stringOrEmpty(msg.ServiceName)
-
-	var associatedMessageGUID *string
-	if msg.AssociatedMessageGUID.Valid && msg.AssociatedMessageGUID.String != "" {
-		associatedMessageGUID = &msg.AssociatedMessageGUID.String
-	}
-
-	var replyToGUID *string
-	if msg.ReplyToGUID.Valid && msg.ReplyToGUID.String != "" {
-		replyToGUID = &msg.ReplyToGUID.String
-	}
 
 	// IMPORTANT:
 	// chat.db can contain multiple chat rows with the same chat_identifier.
@@ -191,15 +169,15 @@ func insertMessage(tx *sql.Tx, msg *Message, handleMap map[int64]int64) error {
 
 	if _, err := tx.Exec(query,
 		warehouseChatID,
-		senderID,
+		resolveContactID(handleMap, msg.HandleID),
 		content,
-		timestamp,
+		appleTime(msg.Date),
 		msg.IsFromMe,
 		msg.MessageType,
-		serviceName,
+		stringOrEmpty(msg.ServiceName),
 		msg.GUID,
-		associatedMessageGUID,
-		replyToGUID,
+		optionalGUID(msg.AssociatedMessageGUID),
+		optionalGUID(msg.ReplyToGUID),
 	); err != nil {
 		return fmt.Errorf("failed to insert message: %w", err)
 	}
