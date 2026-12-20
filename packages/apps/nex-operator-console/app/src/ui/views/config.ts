@@ -84,11 +84,7 @@ function resolveSectionMeta(
   label: string;
   description?: string;
 } {
-  const meta = SECTION_META[key];
-  if (meta) {
-    return meta;
-  }
-  return {
+  return SECTION_META[key] ?? {
     label: schema?.title ?? humanize(key),
     description: schema?.description ?? "",
   };
@@ -127,14 +123,8 @@ function computeDiff(
     if (orig === curr) {
       return;
     }
-    if (typeof orig !== typeof curr) {
+    if (typeof orig !== "object" || !orig || typeof curr !== "object" || !curr) {
       changes.push({ path, from: orig, to: curr });
-      return;
-    }
-    if (typeof orig !== "object" || orig === null || curr === null) {
-      if (orig !== curr) {
-        changes.push({ path, from: orig, to: curr });
-      }
       return;
     }
     if (Array.isArray(orig) && Array.isArray(curr)) {
@@ -184,20 +174,11 @@ export function renderConfig(props: ConfigProps) {
     .filter((k) => !knownKeys.has(k))
     .map((k) => ({ key: k, label: k.charAt(0).toUpperCase() + k.slice(1) }));
 
-  const allSections = [...availableSections, ...extraSections];
-  const sectionOrder = new Map(
-    ["agents", "auth", "runtime", "tools", "skills", "env", "update"].map((key, index) => [
-      key,
-      index,
-    ]),
-  );
-  const sortedSections = [...allSections].toSorted((a, b) => {
-    const aOrder = sectionOrder.has(a.key) ? (sectionOrder.get(a.key) as number) : 999;
-    const bOrder = sectionOrder.has(b.key) ? (sectionOrder.get(b.key) as number) : 999;
-    if (aOrder !== bOrder) {
-      return aOrder - bOrder;
-    }
-    return a.label.localeCompare(b.label);
+  const priority = ["agents", "auth", "runtime", "tools", "skills", "env", "update"];
+  const sectionOrder = new Map(priority.map((key, index) => [key, index]));
+  const sortedSections = [...availableSections, ...extraSections].toSorted((a, b) => {
+    const order = (sectionOrder.get(a.key) ?? 999) - (sectionOrder.get(b.key) ?? 999);
+    return order || a.label.localeCompare(b.label);
   });
   const legacySectionKeys = new Set(["channels", "messages", "commands", "hooks", "wizard"]);
   const primarySections = sortedSections.filter((section) => !legacySectionKeys.has(section.key));
@@ -221,11 +202,9 @@ export function renderConfig(props: ConfigProps) {
   const allowSubnav =
     props.formMode === "form" && Boolean(props.activeSection) && subsections.length > 0;
   const isAllSubsection = props.activeSubsection === ALL_SUBSECTION;
-  const effectiveSubsection = props.searchQuery
+  const effectiveSubsection = props.searchQuery || isAllSubsection
     ? null
-    : isAllSubsection
-      ? null
-      : (props.activeSubsection ?? subsections[0]?.key ?? null);
+    : (props.activeSubsection ?? subsections[0]?.key ?? null);
 
   // Compute diff for showing changes (works for both form and raw modes)
   const diff = props.formMode === "form" ? computeDiff(props.originalValue, props.formValue) : [];
@@ -235,18 +214,10 @@ export function renderConfig(props: ConfigProps) {
   // Save/apply buttons require actual changes to be enabled.
   // Note: formUnsafe warns about unsupported schema paths but shouldn't block saving.
   const canSaveForm = Boolean(props.formValue) && !props.loading && Boolean(analysis.schema);
-  const canSave =
-    props.connected &&
-    !props.saving &&
-    hasChanges &&
-    (props.formMode === "raw" ? true : canSaveForm);
-  const canApply =
-    props.connected &&
-    !props.applying &&
-    !props.updating &&
-    hasChanges &&
-    (props.formMode === "raw" ? true : canSaveForm);
+  const canSubmit = props.connected && hasChanges && (props.formMode === "raw" || canSaveForm);
+  const canSave = canSubmit && !props.saving;
   const canUpdate = props.connected && !props.applying && !props.updating;
+  const canApply = canSubmit && canUpdate;
 
   return html`
     <div class="config-layout">

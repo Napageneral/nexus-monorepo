@@ -9,46 +9,37 @@ export function serializeConfigForm(form: Record<string, unknown>): string {
   return `${JSON.stringify(form, null, 2).trimEnd()}\n`;
 }
 
+type ConfigContainer = Record<string, unknown> | unknown[];
+
+function pathParent(obj: ConfigContainer, path: Array<string | number>, create: boolean) {
+  let current: unknown = obj;
+  for (let i = 0; i < path.length; i++) {
+    const key = path[i];
+    if (typeof key === "number" && !Array.isArray(current)) {
+      return;
+    }
+    if (typeof current !== "object" || current === null) {
+      return;
+    }
+    const parent = current as Record<string, unknown>;
+    if (i === path.length - 1) {
+      return { parent, key };
+    }
+    if (create && parent[key] == null) {
+      parent[key] = typeof path[i + 1] === "number" ? [] : {};
+    }
+    current = parent[key];
+  }
+}
+
 export function setPathValue(
   obj: Record<string, unknown> | unknown[],
   path: Array<string | number>,
   value: unknown,
 ) {
-  if (path.length === 0) {
-    return;
-  }
-  let current: Record<string, unknown> | unknown[] = obj;
-  for (let i = 0; i < path.length - 1; i += 1) {
-    const key = path[i];
-    const nextKey = path[i + 1];
-    if (typeof key === "number") {
-      if (!Array.isArray(current)) {
-        return;
-      }
-      if (current[key] == null) {
-        current[key] = typeof nextKey === "number" ? [] : ({} as Record<string, unknown>);
-      }
-      current = current[key] as Record<string, unknown> | unknown[];
-    } else {
-      if (typeof current !== "object" || current == null) {
-        return;
-      }
-      const record = current as Record<string, unknown>;
-      if (record[key] == null) {
-        record[key] = typeof nextKey === "number" ? [] : ({} as Record<string, unknown>);
-      }
-      current = record[key] as Record<string, unknown> | unknown[];
-    }
-  }
-  const lastKey = path[path.length - 1];
-  if (typeof lastKey === "number") {
-    if (Array.isArray(current)) {
-      current[lastKey] = value;
-    }
-    return;
-  }
-  if (typeof current === "object" && current != null) {
-    (current as Record<string, unknown>)[lastKey] = value;
+  const target = pathParent(obj, path, true);
+  if (target) {
+    target.parent[target.key] = value;
   }
 }
 
@@ -56,35 +47,14 @@ export function removePathValue(
   obj: Record<string, unknown> | unknown[],
   path: Array<string | number>,
 ) {
-  if (path.length === 0) {
+  const target = pathParent(obj, path, false);
+  if (!target) {
     return;
   }
-  let current: Record<string, unknown> | unknown[] = obj;
-  for (let i = 0; i < path.length - 1; i += 1) {
-    const key = path[i];
-    if (typeof key === "number") {
-      if (!Array.isArray(current)) {
-        return;
-      }
-      current = current[key] as Record<string, unknown> | unknown[];
-    } else {
-      if (typeof current !== "object" || current == null) {
-        return;
-      }
-      current = (current as Record<string, unknown>)[key] as Record<string, unknown> | unknown[];
-    }
-    if (current == null) {
-      return;
-    }
-  }
-  const lastKey = path[path.length - 1];
-  if (typeof lastKey === "number") {
-    if (Array.isArray(current)) {
-      current.splice(lastKey, 1);
-    }
-    return;
-  }
-  if (typeof current === "object" && current != null) {
-    delete (current as Record<string, unknown>)[lastKey];
+  const { parent, key } = target;
+  if (typeof key === "number" && Array.isArray(parent)) {
+    parent.splice(key, 1);
+  } else {
+    delete parent[key];
   }
 }

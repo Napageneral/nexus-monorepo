@@ -7,11 +7,6 @@ const COPY_LABEL = "Copy as markdown";
 const COPIED_LABEL = "Copied";
 const ERROR_LABEL = "Copy failed";
 
-type CopyButtonOptions = {
-  text: () => string;
-  label?: string;
-};
-
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (!text) {
     return false;
@@ -30,14 +25,13 @@ function setButtonLabel(button: HTMLButtonElement, label: string) {
   button.setAttribute("aria-label", label);
 }
 
-function createCopyButton(options: CopyButtonOptions): TemplateResult {
-  const idleLabel = options.label ?? COPY_LABEL;
+export function renderCopyAsMarkdownButton(markdown: string): TemplateResult {
   return html`
     <button
       class="chat-copy-btn"
       type="button"
-      title=${idleLabel}
-      aria-label=${idleLabel}
+      title=${COPY_LABEL}
+      aria-label=${COPY_LABEL}
       @click=${async (e: Event) => {
         const btn = e.currentTarget as HTMLButtonElement | null;
 
@@ -49,7 +43,7 @@ function createCopyButton(options: CopyButtonOptions): TemplateResult {
         btn.setAttribute("aria-busy", "true");
         btn.disabled = true;
 
-        const copied = await copyTextToClipboard(options.text());
+        const copied = await copyTextToClipboard(markdown);
         if (!btn.isConnected) {
           return;
         }
@@ -58,30 +52,17 @@ function createCopyButton(options: CopyButtonOptions): TemplateResult {
         btn.removeAttribute("aria-busy");
         btn.disabled = false;
 
-        if (!copied) {
-          btn.dataset.error = "1";
-          setButtonLabel(btn, ERROR_LABEL);
-
-          window.setTimeout(() => {
-            if (!btn.isConnected) {
-              return;
-            }
-            delete btn.dataset.error;
-            setButtonLabel(btn, idleLabel);
-          }, ERROR_FOR_MS);
-          return;
-        }
-
-        btn.dataset.copied = "1";
-        setButtonLabel(btn, COPIED_LABEL);
+        const flag = copied ? "copied" : "error";
+        btn.dataset[flag] = "1";
+        setButtonLabel(btn, copied ? COPIED_LABEL : ERROR_LABEL);
 
         window.setTimeout(() => {
           if (!btn.isConnected) {
             return;
           }
-          delete btn.dataset.copied;
-          setButtonLabel(btn, idleLabel);
-        }, COPIED_FOR_MS);
+          delete btn.dataset[flag];
+          setButtonLabel(btn, COPY_LABEL);
+        }, copied ? COPIED_FOR_MS : ERROR_FOR_MS);
       }}
     >
       <span class="chat-copy-btn__icon" aria-hidden="true">
@@ -90,8 +71,4 @@ function createCopyButton(options: CopyButtonOptions): TemplateResult {
       </span>
     </button>
   `;
-}
-
-export function renderCopyAsMarkdownButton(markdown: string): TemplateResult {
-  return createCopyButton({ text: () => markdown, label: COPY_LABEL });
 }

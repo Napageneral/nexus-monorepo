@@ -117,14 +117,7 @@ function handlePaste(e: ClipboardEvent, props: ChatProps) {
     return;
   }
 
-  const imageItems: DataTransferItem[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (item.type.startsWith("image/")) {
-      imageItems.push(item);
-    }
-  }
-
+  const imageItems = Array.from(items).filter((item) => item.type.startsWith("image/"));
   if (imageItems.length === 0) {
     return;
   }
@@ -436,10 +429,7 @@ function groupMessages(items: ChatItem[]): Array<ChatItem | MessageGroup> {
 
   for (const item of items) {
     if (item.kind !== "message") {
-      if (currentGroup) {
-        result.push(currentGroup);
-        currentGroup = null;
-      }
+      currentGroup = null;
       result.push(item);
       continue;
     }
@@ -449,24 +439,17 @@ function groupMessages(items: ChatItem[]): Array<ChatItem | MessageGroup> {
     const timestamp = normalized.timestamp || Date.now();
 
     if (!currentGroup || currentGroup.role !== role) {
-      if (currentGroup) {
-        result.push(currentGroup);
-      }
       currentGroup = {
         kind: "group",
         key: `group:${role}:${item.key}`,
         role,
-        messages: [{ message: item.message, key: item.key }],
+        messages: [],
         timestamp,
         isStreaming: false,
       };
-    } else {
-      currentGroup.messages.push({ message: item.message, key: item.key });
+      result.push(currentGroup);
     }
-  }
-
-  if (currentGroup) {
-    result.push(currentGroup);
+    currentGroup.messages.push({ message: item.message, key: item.key });
   }
   return result;
 }
@@ -544,17 +527,11 @@ function buildChatItems(props: ChatProps): Array<ChatItem | MessageGroup> {
 
 function messageKey(message: unknown, index: number): string {
   const m = message as Record<string, unknown>;
-  const toolCallId = typeof m.toolCallId === "string" ? m.toolCallId : "";
-  if (toolCallId) {
-    return `tool:${toolCallId}`;
-  }
-  const id = typeof m.id === "string" ? m.id : "";
-  if (id) {
-    return `msg:${id}`;
-  }
-  const messageId = typeof m.messageId === "string" ? m.messageId : "";
-  if (messageId) {
-    return `msg:${messageId}`;
+  for (const field of ["toolCallId", "id", "messageId"]) {
+    const id = m[field];
+    if (typeof id === "string" && id) {
+      return field === "toolCallId" ? `tool:${id}` : `msg:${id}`;
+    }
   }
   const timestamp = typeof m.timestamp === "number" ? m.timestamp : null;
   const role = typeof m.role === "string" ? m.role : "unknown";

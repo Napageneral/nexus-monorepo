@@ -75,32 +75,10 @@ export function renderStreamingGroup(
   onOpenSidebar?: (content: string) => void,
   assistant?: AssistantIdentity,
 ) {
-  const timestamp = new Date(startedAt).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const name = assistant?.name ?? "Assistant";
-
-  return html`
-    <div class="chat-group assistant">
-      ${renderAvatar("assistant", assistant)}
-      <div class="chat-group-messages">
-        ${renderGroupedMessage(
-          {
-            role: "assistant",
-            content: [{ type: "text", text }],
-            timestamp: startedAt,
-          },
-          { isStreaming: true, showReasoning: false },
-          onOpenSidebar,
-        )}
-        <div class="chat-group-footer">
-          <span class="chat-sender-name">${name}</span>
-          <span class="chat-group-timestamp">${timestamp}</span>
-        </div>
-      </div>
-    </div>
-  `;
+  const message = { role: "assistant", content: [{ type: "text", text }], timestamp: startedAt };
+  return renderGroup("assistant", startedAt, assistant, () =>
+    renderGroupedMessage(message, { isStreaming: true, showReasoning: false }, onOpenSidebar),
+  );
 }
 
 export function renderMessageGroup(
@@ -112,38 +90,34 @@ export function renderMessageGroup(
     assistantAvatar?: string | null;
   },
 ) {
-  const normalizedRole = normalizeRoleForGrouping(group.role);
-  const assistantName = opts.assistantName ?? "Assistant";
-  const who =
-    normalizedRole === "user"
-      ? "You"
-      : normalizedRole === "assistant"
-        ? assistantName
-        : normalizedRole;
-  const roleClass =
-    normalizedRole === "user" ? "user" : normalizedRole === "assistant" ? "assistant" : "other";
-  const timestamp = new Date(group.timestamp).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  const assistant = { name: opts.assistantName ?? "Assistant", avatar: opts.assistantAvatar ?? null };
+  return renderGroup(group.role, group.timestamp, assistant, () =>
+    group.messages.map((item, index) =>
+      renderGroupedMessage(item.message, {
+        isStreaming: group.isStreaming && index === group.messages.length - 1,
+        showReasoning: opts.showReasoning,
+      }, opts.onOpenSidebar),
+    ),
+  );
+}
+
+function renderGroup(
+  role: string,
+  time: number,
+  assistant: AssistantIdentity | undefined,
+  renderMessages: () => unknown,
+) {
+  const normalized = normalizeRoleForGrouping(role);
+  const name = assistant?.name ?? "Assistant";
+  const who = normalized === "user" ? "You" : normalized === "assistant" ? name : normalized;
+  const roleClass = normalized === "user" || normalized === "assistant" ? normalized : "other";
+  const timestamp = new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
   return html`
     <div class="chat-group ${roleClass}">
-      ${renderAvatar(group.role, {
-        name: assistantName,
-        avatar: opts.assistantAvatar ?? null,
-      })}
+      ${renderAvatar(role, assistant)}
       <div class="chat-group-messages">
-        ${group.messages.map((item, index) =>
-          renderGroupedMessage(
-            item.message,
-            {
-              isStreaming: group.isStreaming && index === group.messages.length - 1,
-              showReasoning: opts.showReasoning,
-            },
-            opts.onOpenSidebar,
-          ),
-        )}
+        ${renderMessages()}
         <div class="chat-group-footer">
           <span class="chat-sender-name">${who}</span>
           <span class="chat-group-timestamp">${timestamp}</span>
@@ -165,14 +139,7 @@ function renderAvatar(role: string, assistant?: Pick<AssistantIdentity, "name" |
         : normalized === "tool"
           ? "⚙"
           : "?";
-  const className =
-    normalized === "user"
-      ? "user"
-      : normalized === "assistant"
-        ? "assistant"
-        : normalized === "tool"
-          ? "tool"
-          : "other";
+  const className = ["user", "assistant", "tool"].includes(normalized) ? normalized : "other";
 
   if (assistantAvatar && normalized === "assistant") {
     if (isAvatarUrl(assistantAvatar)) {
@@ -224,8 +191,6 @@ function renderGroupedMessage(
   const role = typeof m.role === "string" ? m.role : "unknown";
   const isToolResult =
     isToolResultMessage(message) ||
-    role.toLowerCase() === "toolresult" ||
-    role.toLowerCase() === "tool_result" ||
     typeof m.toolCallId === "string" ||
     typeof m.tool_call_id === "string";
 
@@ -237,10 +202,9 @@ function renderGroupedMessage(
   const extractedText = extractTextCached(message);
   const extractedThinking =
     opts.showReasoning && role === "assistant" ? extractThinkingCached(message) : null;
-  const markdownBase = extractedText?.trim() ? extractedText : null;
+  const markdown = extractedText?.trim() ? extractedText : null;
   const reasoningMarkdown = extractedThinking ? formatReasoningMarkdown(extractedThinking) : null;
-  const markdown = markdownBase;
-  const canCopyMarkdown = role === "assistant" && Boolean(markdown?.trim());
+  const canCopyMarkdown = role === "assistant" && Boolean(markdown);
 
   const bubbleClasses = [
     "chat-bubble",
