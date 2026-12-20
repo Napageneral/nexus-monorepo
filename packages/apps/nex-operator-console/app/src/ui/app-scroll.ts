@@ -15,6 +15,14 @@ type ScrollHost = {
   topbarObserver: ResizeObserver | null;
 };
 
+function nearBottom(target: Element, threshold: number) {
+  return target.scrollHeight - target.scrollTop - target.clientHeight < threshold;
+}
+
+function shouldFollowChat(host: ScrollHost, target: Element, force: boolean) {
+  return force || host.chatUserNearBottom || nearBottom(target, NEAR_BOTTOM_THRESHOLD);
+}
+
 export function scheduleChatScroll(host: ScrollHost, force = false, smooth = false) {
   if (host.chatScrollFrame) {
     cancelAnimationFrame(host.chatScrollFrame);
@@ -27,11 +35,8 @@ export function scheduleChatScroll(host: ScrollHost, force = false, smooth = fal
     const container = host.querySelector(".chat-thread") as HTMLElement | null;
     if (container) {
       const overflowY = getComputedStyle(container).overflowY;
-      const canScroll =
-        overflowY === "auto" ||
-        overflowY === "scroll" ||
-        container.scrollHeight - container.clientHeight > 1;
-      if (canScroll) {
+      const scrollable = overflowY === "auto" || overflowY === "scroll";
+      if (scrollable || container.scrollHeight - container.clientHeight > 1) {
         return container;
       }
     }
@@ -45,15 +50,10 @@ export function scheduleChatScroll(host: ScrollHost, force = false, smooth = fal
       if (!target) {
         return;
       }
-      const distanceFromBottom = target.scrollHeight - target.scrollTop - target.clientHeight;
-
       // force=true only overrides when we haven't auto-scrolled yet (initial load).
       // After initial load, respect the user's scroll position.
       const effectiveForce = force && !host.chatHasAutoScrolled;
-      const shouldStick =
-        effectiveForce || host.chatUserNearBottom || distanceFromBottom < NEAR_BOTTOM_THRESHOLD;
-
-      if (!shouldStick) {
+      if (!shouldFollowChat(host, target, effectiveForce)) {
         // User is scrolled up — flag that new content arrived below.
         host.chatNewMessagesBelow = true;
         return;
@@ -78,20 +78,10 @@ export function scheduleChatScroll(host: ScrollHost, force = false, smooth = fal
       host.chatScrollTimeout = window.setTimeout(() => {
         host.chatScrollTimeout = null;
         const latest = pickScrollTarget();
-        if (!latest) {
-          return;
+        if (latest && shouldFollowChat(host, latest, effectiveForce)) {
+          latest.scrollTop = latest.scrollHeight;
+          host.chatUserNearBottom = true;
         }
-        const latestDistanceFromBottom =
-          latest.scrollHeight - latest.scrollTop - latest.clientHeight;
-        const shouldStickRetry =
-          effectiveForce ||
-          host.chatUserNearBottom ||
-          latestDistanceFromBottom < NEAR_BOTTOM_THRESHOLD;
-        if (!shouldStickRetry) {
-          return;
-        }
-        latest.scrollTop = latest.scrollHeight;
-        host.chatUserNearBottom = true;
       }, retryDelay);
     });
   });
@@ -105,16 +95,9 @@ export function scheduleLogsScroll(host: ScrollHost, force = false) {
     host.logsScrollFrame = requestAnimationFrame(() => {
       host.logsScrollFrame = null;
       const container = host.querySelector(".log-stream") as HTMLElement | null;
-      if (!container) {
-        return;
+      if (container && (force || nearBottom(container, 80))) {
+        container.scrollTop = container.scrollHeight;
       }
-      const distanceFromBottom =
-        container.scrollHeight - container.scrollTop - container.clientHeight;
-      const shouldStick = force || distanceFromBottom < 80;
-      if (!shouldStick) {
-        return;
-      }
-      container.scrollTop = container.scrollHeight;
     });
   });
 }
@@ -124,8 +107,7 @@ export function handleChatScroll(host: ScrollHost, event: Event) {
   if (!container) {
     return;
   }
-  const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-  host.chatUserNearBottom = distanceFromBottom < NEAR_BOTTOM_THRESHOLD;
+  host.chatUserNearBottom = nearBottom(container, NEAR_BOTTOM_THRESHOLD);
   // Clear the "new messages below" indicator when user scrolls back to bottom.
   if (host.chatUserNearBottom) {
     host.chatNewMessagesBelow = false;
@@ -134,11 +116,9 @@ export function handleChatScroll(host: ScrollHost, event: Event) {
 
 export function handleLogsScroll(host: ScrollHost, event: Event) {
   const container = event.currentTarget as HTMLElement | null;
-  if (!container) {
-    return;
+  if (container) {
+    host.logsAtBottom = nearBottom(container, 80);
   }
-  const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-  host.logsAtBottom = distanceFromBottom < 80;
 }
 
 export function resetChatScroll(host: ScrollHost) {

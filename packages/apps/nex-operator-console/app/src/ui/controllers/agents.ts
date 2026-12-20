@@ -11,10 +11,7 @@ export type AgentsState = {
 };
 
 export async function loadAgents(state: AgentsState) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  if (state.agentsLoading) {
+  if (!state.client || !state.connected || state.agentsLoading) {
     return;
   }
   state.agentsLoading = true;
@@ -37,17 +34,10 @@ export async function loadAgents(state: AgentsState) {
 }
 
 export function deriveAgentWorkspaceBindingId(name: string): string {
-  const trimmed = name.trim().toLowerCase();
-  if (!trimmed) {
-    return "agent";
-  }
-  return (
-    trimmed
-      .replace(/[^a-z0-9_-]+/g, "-")
-      .replace(/^-+/, "")
-      .replace(/-+$/, "")
-      .slice(0, 64) || "agent"
-  );
+  const id = name.trim().toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return id.slice(0, 64) || "agent";
 }
 
 export async function createAgent(
@@ -77,14 +67,13 @@ export async function createAgent(
   }
 }
 
-export async function updateAgent(
+async function changeAgent(
   state: AgentsState,
-  agentId: string,
-  params: Record<string, unknown>
+  request: (client: RuntimeBrowserClient) => Promise<unknown>,
 ): Promise<boolean> {
   if (!state.client || !state.connected) return false;
   try {
-    await state.client.request("agents.update", { agentId, ...params });
+    await request(state.client);
     await loadAgents(state);
     return true;
   } catch (err) {
@@ -93,17 +82,10 @@ export async function updateAgent(
   }
 }
 
-export async function deleteAgent(
-  state: AgentsState,
-  agentId: string
-): Promise<boolean> {
-  if (!state.client || !state.connected) return false;
-  try {
-    await state.client.request("agents.delete", { agentId });
-    await loadAgents(state);
-    return true;
-  } catch (err) {
-    state.agentsError = err instanceof Error ? err.message : String(err);
-    return false;
-  }
+export function updateAgent(state: AgentsState, agentId: string, params: Record<string, unknown>): Promise<boolean> {
+  return changeAgent(state, (client) => client.request("agents.update", { agentId, ...params }));
+}
+
+export function deleteAgent(state: AgentsState, agentId: string): Promise<boolean> {
+  return changeAgent(state, (client) => client.request("agents.delete", { agentId }));
 }

@@ -17,25 +17,17 @@ export type JsonSchema = {
 };
 
 export function schemaType(schema: JsonSchema): string | undefined {
-  if (!schema) {
-    return undefined;
+  if (Array.isArray(schema?.type)) {
+    return schema.type.filter((type) => type !== "null")[0] ?? schema.type[0];
   }
-  if (Array.isArray(schema.type)) {
-    const filtered = schema.type.filter((t) => t !== "null");
-    return filtered[0] ?? schema.type[0];
-  }
-  return schema.type;
+  return schema?.type;
 }
 
 export function defaultValue(schema?: JsonSchema): unknown {
-  if (!schema) {
-    return "";
-  }
-  if (schema.default !== undefined) {
+  if (schema?.default !== undefined) {
     return schema.default;
   }
-  const type = schemaType(schema);
-  switch (type) {
+  switch (schema && schemaType(schema)) {
     case "object":
       return {};
     case "array":
@@ -45,8 +37,6 @@ export function defaultValue(schema?: JsonSchema): unknown {
     case "number":
     case "integer":
       return 0;
-    case "string":
-      return "";
     default:
       return "";
   }
@@ -67,18 +57,11 @@ export function hintForPath(path: Array<string | number>, hints: ConfigUiHints) 
     if (!hintKey.includes("*")) {
       continue;
     }
-    const hintSegments = hintKey.split(".");
-    if (hintSegments.length !== segments.length) {
-      continue;
-    }
-    let match = true;
-    for (let i = 0; i < segments.length; i += 1) {
-      if (hintSegments[i] !== "*" && hintSegments[i] !== segments[i]) {
-        match = false;
-        break;
-      }
-    }
-    if (match) {
+    const pattern = hintKey.split(".");
+    if (
+      pattern.length === segments.length &&
+      pattern.every((part, i) => part === "*" || part === segments[i])
+    ) {
       return hint;
     }
   }
@@ -93,13 +76,9 @@ export function humanize(raw: string) {
     .replace(/^./, (m) => m.toUpperCase());
 }
 
+const sensitive = ["token", "password", "secret", "apikey"];
+
 export function isSensitivePath(path: Array<string | number>): boolean {
   const key = pathKey(path).toLowerCase();
-  return (
-    key.includes("token") ||
-    key.includes("password") ||
-    key.includes("secret") ||
-    key.includes("apikey") ||
-    key.endsWith("key")
-  );
+  return sensitive.some((part) => key.includes(part)) || key.endsWith("key");
 }
