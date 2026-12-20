@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyConfigSnapshot,
   applyConfig,
+  loadConfig,
   runUpdate,
   updateConfigFormValue,
   type ConfigState,
@@ -173,4 +174,37 @@ describe("runUpdate", () => {
       sessionId: "agent:main:whatsapp:dm:+15555550123",
     });
   });
+});
+
+it("keeps edits made while applying a config", async () => {
+  const state = createState();
+  state.connected = true;
+  state.configSnapshot = { hash: "before" };
+  const request = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({
+    hash: "after", config: { port: 1 }, raw: '{"port":1}',
+  });
+  state.client = { request } as unknown as ConfigState["client"];
+  updateConfigFormValue(state, ["port"], 1);
+  const pending = applyConfig(state);
+  updateConfigFormValue(state, ["port"], 2);
+  await pending;
+  expect(state.configFormDirty).toBe(true);
+  expect(state.configForm).toEqual({ port: 2 });
+  expect(state.configSnapshot?.hash).toBe("after");
+  expect(state.configApplying).toBe(false);
+});
+
+it("does not roll back to an older config response", async () => {
+  const state = createState();
+  state.connected = true;
+  let finish!: (value: unknown) => void;
+  const request = vi.fn().mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ hash: "new" });
+  state.client = { request } as unknown as ConfigState["client"];
+  const old = loadConfig(state);
+  await loadConfig(state);
+  finish({ hash: "stale" });
+  await old;
+  expect(state.configSnapshot?.hash).toBe("new");
+  expect(state.configLoading).toBe(false);
 });

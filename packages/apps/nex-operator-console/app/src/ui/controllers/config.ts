@@ -48,27 +48,40 @@ const busyFlags = {
   "update.run": "updateRunning",
 } as const;
 
+// A refresh after a save must supersede any earlier snapshot still in flight.
+const snapshots = new WeakMap<ConfigState, object>();
+
 async function requestConfig(state: ConfigState, method: keyof typeof busyFlags) {
-  if (!state.client || !state.connected || (method === "config.schema" && state.configSchemaLoading)) {
+  const client = state.client;
+  const busy = busyFlags[method];
+  if (!client || !state.connected || (method !== "config.get" && state[busy])) {
     return;
   }
-  const busy = busyFlags[method];
+  const token = {};
+  if (method === "config.get") snapshots.set(state, token);
+  const ownsRequest = () => method !== "config.get" || snapshots.get(state) === token;
+  const current = () => ownsRequest() && state.client === client && state.connected;
   state[busy] = true;
   if (method !== "config.schema") {
     state.lastError = null;
   }
   try {
     if (method === "config.get") {
-      applyConfigSnapshot(state, await state.client.request<ConfigSnapshot>(method, {}));
+      const snapshot = await client.request<ConfigSnapshot>(method, {});
+      if (current()) applyConfigSnapshot(state, snapshot);
     } else if (method === "config.schema") {
-      applyConfigSchema(state, await state.client.request<ConfigSchemaResponse>(method, {}));
+      const schema = await client.request<ConfigSchemaResponse>(method, {});
+      if (current()) applyConfigSchema(state, schema);
     } else {
-      await state.client.request(method, { sessionId: state.applySessionKey });
+      await client.request(method, { sessionId: state.applySessionKey });
     }
   } catch (err) {
-    state.lastError = String(err);
+    if (current()) state.lastError = String(err);
   } finally {
-    state[busy] = false;
+    if (ownsRequest()) {
+      if (method === "config.get") snapshots.delete(state);
+      state[busy] = false;
+    }
   }
 }
 
@@ -86,10 +99,11 @@ export function applyConfigSnapshot(state: ConfigState, snapshot: ConfigSnapshot
       : snapshot.config && typeof snapshot.config === "object"
         ? serializeConfigForm(snapshot.config)
         : state.configRaw;
-  state.configRaw =
-    state.configFormDirty && state.configFormMode !== "raw" && state.configForm
-      ? serializeConfigForm(state.configForm)
-      : rawFromSnapshot;
+  if (!state.configFormDirty) {
+    state.configRaw = rawFromSnapshot;
+  } else if (state.configFormMode !== "raw" && state.configForm) {
+    state.configRaw = serializeConfigForm(state.configForm);
+  }
   state.configValid = typeof snapshot.valid === "boolean" ? snapshot.valid : null;
   state.configIssues = Array.isArray(snapshot.issues) ? snapshot.issues : [];
 
@@ -109,10 +123,11 @@ export function applyConfig(state: ConfigState) {
 }
 
 async function submitConfig(state: ConfigState, method: "config.set" | "config.apply") {
-  if (!state.client || !state.connected) {
-    return;
+  if (!state.client || !state.connected || state.configSaving || state.configApplying) {
+    return false;
   }
   const busy = method === "config.set" ? "configSaving" : "configApplying";
+  const client = state.client;
   state[busy] = true;
   state.lastError = null;
   try {
@@ -123,15 +138,20 @@ async function submitConfig(state: ConfigState, method: "config.set" | "config.a
     const baseHash = state.configSnapshot?.hash;
     if (!baseHash) {
       state.lastError = "Config hash missing; reload and retry.";
-      return;
+      return false;
     }
     const params =
       method === "config.apply" ? { raw, baseHash, sessionId: state.applySessionKey } : { raw, baseHash };
-    await state.client.request(method, params);
-    state.configFormDirty = false;
+    const form = state.configForm;
+    const draft = state.configRaw;
+    await client.request(method, params);
+    if (state.client !== client || !state.connected) return false;
+    state.configFormDirty = state.configForm !== form || state.configRaw !== draft;
     await loadConfig(state);
+    return state.client === client && state.connected && !state.lastError;
   } catch (err) {
-    state.lastError = String(err);
+    if (state.client === client && state.connected) state.lastError = String(err);
+    return false;
   } finally {
     state[busy] = false;
   }

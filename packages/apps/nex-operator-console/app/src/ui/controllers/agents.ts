@@ -14,10 +14,12 @@ export async function loadAgents(state: AgentsState) {
   if (!state.client || !state.connected || state.agentsLoading) {
     return;
   }
+  const client = state.client;
   state.agentsLoading = true;
   state.agentsError = null;
   try {
-    const res = await state.client.request<AgentsListResult>("agents.list", {});
+    const res = await client.request<AgentsListResult>("agents.list", {});
+    if (state.client !== client || !state.connected) return;
     if (res) {
       state.agentsList = res;
       const selected = state.agentsSelectedId;
@@ -27,7 +29,7 @@ export async function loadAgents(state: AgentsState) {
       }
     }
   } catch (err) {
-    state.agentsError = String(err);
+    if (state.client === client && state.connected) state.agentsError = String(err);
   } finally {
     state.agentsLoading = false;
   }
@@ -41,7 +43,7 @@ export function deriveAgentWorkspaceBindingId(name: string): string {
 }
 
 export async function createAgent(
-  state: AgentsState & { agentsLoading: boolean },
+  state: AgentsState,
   params: {
     name: string;
     model?: string;
@@ -52,19 +54,24 @@ export async function createAgent(
     avatar?: string;
   },
 ): Promise<string | null> {
-  if (!state.client || !state.connected) return null;
+  if (!state.client || !state.connected || state.agentsLoading) return null;
+  const client = state.client;
+  state.agentsLoading = true;
+  state.agentsError = null;
+  let result;
   try {
-    state.agentsLoading = true;
-    const result = await state.client.request<{ agentId?: string; id?: string }>("agents.create", params);
-    state.agentsLoading = false; // reset before refresh so loadAgents doesn't bail
-    await loadAgents(state);
-    return result?.agentId ?? result?.id ?? null;
+    result = await client.request<{ agentId?: string; id?: string }>("agents.create", params);
   } catch (err) {
-    state.agentsError = err instanceof Error ? err.message : String(err);
+    if (state.client === client && state.connected) {
+      state.agentsError = err instanceof Error ? err.message : String(err);
+    }
     return null;
   } finally {
     state.agentsLoading = false;
   }
+  if (state.client !== client || !state.connected) return null;
+  await loadAgents(state);
+  return result?.agentId ?? result?.id ?? null;
 }
 
 async function changeAgent(

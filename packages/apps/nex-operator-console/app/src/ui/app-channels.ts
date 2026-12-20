@@ -25,9 +25,9 @@ export async function handleWhatsAppLogout(host: NexusApp) {
 }
 
 export async function handleChannelConfigSave(host: NexusApp) {
-  await saveConfig(host);
-  await loadConfig(host);
-  await loadChannels(host, true);
+  if (await saveConfig(host)) {
+    await loadChannels(host, true);
+  }
 }
 
 export async function handleChannelConfigReload(host: NexusApp) {
@@ -58,24 +58,27 @@ function parseValidationErrors(details: unknown): Record<string, string> {
 }
 
 function resolveNostrAccountId(host: NexusApp): string {
-  const accounts = host.channelsSnapshot?.channelAccounts?.nostr ?? [];
-  return accounts[0]?.accountId ?? host.nostrProfileAccountId ?? "default";
+  return host.nostrProfileAccountId ?? host.channelsSnapshot?.channelAccounts?.nostr?.[0]?.accountId ?? "default";
 }
 
 function buildNostrProfileUrl(accountId: string, suffix = ""): string {
   return `/api/channels/nostr/${encodeURIComponent(accountId)}/profile${suffix}`;
 }
 
+const profileRequests = new WeakMap<NexusApp, AbortController>();
+
 export function handleNostrProfileEdit(
   host: NexusApp,
   accountId: string,
   profile: NostrProfile | null,
 ) {
+  profileRequests.get(host)?.abort();
   host.nostrProfileAccountId = accountId;
   host.nostrProfileFormState = createNostrProfileFormState(profile ?? undefined);
 }
 
 export function handleNostrProfileCancel(host: NexusApp) {
+  profileRequests.get(host)?.abort();
   host.nostrProfileFormState = null;
   host.nostrProfileAccountId = null;
 }
@@ -123,9 +126,11 @@ export function handleNostrProfileImport(host: NexusApp) {
 
 async function submitNostrProfile(host: NexusApp, busy: "saving" | "importing") {
   const state = host.nostrProfileFormState;
-  if (!state || state[busy]) {
+  if (!state || state.saving || state.importing) {
     return;
   }
+  const request = new AbortController();
+  profileRequests.set(host, request);
   const accountId = resolveNostrAccountId(host);
   const saving = busy === "saving";
   const failure = saving ? "Profile update failed" : "Profile import failed";
@@ -140,6 +145,7 @@ async function submitNostrProfile(host: NexusApp, busy: "saving" | "importing") 
 
   try {
     const response = await fetch(buildNostrProfileUrl(accountId, saving ? "" : "/import"), {
+      signal: request.signal,
       method: saving ? "PUT" : "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(saving ? state.values : { autoMerge: true }),
@@ -154,66 +160,51 @@ async function submitNostrProfile(host: NexusApp, busy: "saving" | "importing") 
       saved?: boolean;
     } | null;
 
+    const current = host.nostrProfileFormState;
+    if (request.signal.aborted || !current) return;
     if (!response.ok || data?.ok === false || !data) {
       host.nostrProfileFormState = {
-        ...state,
-        [busy]: false,
+        ...current,
         error: data?.error ?? `${failure} (${response.status})`,
-        success: null,
         ...(saving ? { fieldErrors: parseValidationErrors(data?.details) } : {}),
       };
       return;
     }
 
     if (saving) {
-      if (!data.persisted) {
-        host.nostrProfileFormState = {
-          ...state,
-          saving: false,
-          error: "Profile publish failed on all relays.",
-          success: null,
-        };
+      host.nostrProfileFormState = data.persisted
+        ? { ...current, success: "Profile published to relays.", original: { ...state.values } }
+        : { ...current, error: "Profile publish failed on all relays." };
+      if (!data.persisted) return;
+    } else {
+      // Never replace a draft that changed while the relay was responding.
+      if (current.values !== state.values) {
+        host.nostrProfileFormState = { ...current, error: "Profile changed during import. Review your edits." };
         return;
       }
-
+      const values = { ...current.values, ...(data.merged ?? data.imported) };
       host.nostrProfileFormState = {
-        ...state,
-        saving: false,
-        error: null,
-        success: "Profile published to relays.",
-        fieldErrors: {},
-        original: { ...state.values },
+        ...current,
+        values,
+        success: data.saved
+          ? "Profile imported from relays. Review and publish."
+          : "Profile imported. Review and publish.",
+        showAdvanced: current.showAdvanced || Boolean(values.banner || values.website || values.nip05 || values.lud16),
       };
-      await loadChannels(host, true);
-      return;
-    }
-
-    const merged = data.merged ?? data.imported ?? null;
-    const nextValues = merged ? { ...state.values, ...merged } : state.values;
-    const showAdvanced = Boolean(
-      nextValues.banner || nextValues.website || nextValues.nip05 || nextValues.lud16,
-    );
-
-    host.nostrProfileFormState = {
-      ...state,
-      importing: false,
-      values: nextValues,
-      error: null,
-      success: data.saved
-        ? "Profile imported from relays. Review and publish."
-        : "Profile imported. Review and publish.",
-      showAdvanced,
-    };
-
-    if (data.saved) {
-      await loadChannels(host, true);
+      if (!data.saved) return;
     }
   } catch (err) {
-    host.nostrProfileFormState = {
-      ...state,
-      [busy]: false,
-      error: `${failure}: ${String(err)}`,
-      success: null,
-    };
+    if (!request.signal.aborted && host.nostrProfileFormState) {
+      host.nostrProfileFormState = { ...host.nostrProfileFormState, error: `${failure}: ${String(err)}` };
+    }
+    return;
+  } finally {
+    if (profileRequests.get(host) === request) {
+      profileRequests.delete(host);
+      if (!request.signal.aborted && host.nostrProfileFormState) {
+        host.nostrProfileFormState = { ...host.nostrProfileFormState, [busy]: false };
+      }
+    }
   }
+  await loadChannels(host, true);
 }

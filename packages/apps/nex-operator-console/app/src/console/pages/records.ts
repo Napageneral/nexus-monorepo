@@ -1,6 +1,5 @@
 import { html, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { icons } from "../../ui/icons.ts";
 import { renderPlatformIcon } from "../components/platform-icons.ts";
 import { renderSubTabs } from "../navigation.js";
 

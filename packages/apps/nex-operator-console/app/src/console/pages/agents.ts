@@ -1,7 +1,6 @@
 import { html, nothing } from "lit";
 import type { AgentsListResult } from "../../ui/types.ts";
 import { icons } from "../../ui/icons.ts";
-import { formatRelativeTimestamp } from "../../ui/format.ts";
 
 export type AgentsPageProps = {
   loading: boolean;
@@ -73,7 +72,7 @@ export function renderAgentsPage(props: AgentsPageProps) {
       <div class="console-page-header-row">
         <div>
           <h1 class="console-page-title">Agents ${count > 0 ? html`<span class="console-muted" style="font-weight: 400;">(${count})</span>` : nothing}</h1>
-          <p class="console-page-subtitle">${count} of ${maxSeats} agent seats used</p>
+          ${props.error ? nothing : html`<p class="console-page-subtitle">${count} of ${maxSeats} agent seats used</p>`}
         </div>
         <div class="console-row">
           ${count > 0
@@ -87,20 +86,25 @@ export function renderAgentsPage(props: AgentsPageProps) {
       </div>
     </div>
 
+    ${props.error && !props.loading
+      ? html`
+          <div class="console-card console-row-between" role="alert" style="padding: var(--console-space-5);">
+            <div>
+              <div class="console-strong">Could not refresh agents</div>
+              <div class="console-muted">${props.error}</div>
+            </div>
+            <button class="console-btn console-btn--secondary" @click=${props.onRefresh}>Retry</button>
+          </div>
+        `
+      : nothing}
     ${props.loading
       ? html`<div class="console-muted" style="padding: var(--console-space-8); text-align: center;">Loading agents...</div>`
-      : count === 0
-        ? renderEmptyState(props.onCreateAgent)
-        : html`
+      : count > 0
+        ? html`
             <div class="console-grid-3">
-              ${agents.map((agent) =>
-                renderAgentCard(
-                  agent as any,
-                  () => props.onSelectAgent(agent.id),
-                ),
-              )}
+              ${agents.map((agent) => renderAgentCard(agent, () => props.onSelectAgent(agent.id)))}
             </div>
           `
-    }
+        : props.error ? nothing : renderEmptyState(props.onCreateAgent)}
   `;
 }

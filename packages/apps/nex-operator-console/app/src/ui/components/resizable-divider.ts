@@ -58,8 +58,7 @@ export class ResizableDivider extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.removeEventListener("mousedown", this.handleMouseDown);
-    document.removeEventListener("mousemove", this.handleMouseMove);
-    document.removeEventListener("mouseup", this.handleMouseUp);
+    this.handleMouseUp();
   }
 
   private handleMouseDown = (e: MouseEvent) => {
