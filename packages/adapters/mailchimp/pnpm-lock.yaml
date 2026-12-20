@@ -559,6 +559,11 @@ packages:
     engines: {node: '>=8'}
     hasBin: true
 
+  yaml@2.8.3:
+    resolution: {integrity: sha512-AvbaCLOO2Otw/lW5bmh9d/WEdcDFdQp2Z2ZUH3pX9U2ihyUY0nvLv7J6TrWowklRGPYbB/IuIMfYgxaCPg5Bpg==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
   zod@4.4.3:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
 
@@ -649,6 +654,7 @@ snapshots:
 
   '@nexus-project/adapter-sdk-ts@file:../nexus-adapter-sdks/nexus-adapter-sdk-ts':
     dependencies:
+      yaml: 2.8.3
       zod: 4.4.3
 
   '@rollup/rollup-android-arm-eabi@4.62.4':
@@ -960,5 +966,7 @@ snapshots:
     dependencies:
       siginfo: 2.0.0
       stackback: 0.0.2
+
+  yaml@2.8.3: {}
 
   zod@4.4.3: {}
