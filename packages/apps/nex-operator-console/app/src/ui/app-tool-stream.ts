@@ -50,22 +50,16 @@ function extractToolOutputText(value: unknown): string | null {
   if (!Array.isArray(content)) {
     return null;
   }
-  const parts = content
-    .map((item) => {
-      if (!item || typeof item !== "object") {
-        return null;
-      }
-      const entry = item as Record<string, unknown>;
-      if (entry.type === "text" && typeof entry.text === "string") {
-        return entry.text;
-      }
-      return null;
-    })
-    .filter((part): part is string => Boolean(part));
-  if (parts.length === 0) {
-    return null;
+  const parts: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    if (item.type === "text" && typeof item.text === "string" && item.text) {
+      parts.push(item.text);
+    }
   }
-  return parts.join("\n");
+  return parts.join("\n") || null;
 }
 
 function formatToolOutput(value: unknown): string | null {
@@ -75,15 +69,13 @@ function formatToolOutput(value: unknown): string | null {
   if (typeof value === "number" || typeof value === "boolean") {
     return String(value);
   }
-  const contentText = extractToolOutputText(value);
   let text: string;
   if (typeof value === "string") {
     text = value;
-  } else if (contentText) {
-    text = contentText;
   } else {
+    const content = extractToolOutputText(value);
     try {
-      text = JSON.stringify(value, null, 2);
+      text = content || JSON.stringify(value, null, 2);
     } catch {
       // oxlint-disable typescript/no-base-to-string
       text = String(value);
@@ -97,18 +89,11 @@ function formatToolOutput(value: unknown): string | null {
 }
 
 function buildToolStreamMessage(entry: ToolStreamEntry): Record<string, unknown> {
-  const content: Array<Record<string, unknown>> = [];
-  content.push({
-    type: "toolcall",
-    name: entry.name,
-    arguments: entry.args ?? {},
-  });
+  const content: Array<Record<string, unknown>> = [
+    { type: "toolcall", name: entry.name, arguments: entry.args ?? {} },
+  ];
   if (entry.output) {
-    content.push({
-      type: "toolresult",
-      name: entry.name,
-      text: entry.output,
-    });
+    content.push({ type: "toolresult", name: entry.name, text: entry.output });
   }
   return {
     role: "assistant",
@@ -229,16 +214,7 @@ export function handleAgentEvent(host: ToolStreamHost, payload?: AgentEventPaylo
     host.conversationId,
     sessionKey,
   );
-  if (!matchesCurrentRun && sessionKey && !matchesCurrentConversation) {
-    return;
-  }
-  if (!matchesCurrentRun && !sessionKey) {
-    return;
-  }
-  if (host.chatRunId && payload.runId !== host.chatRunId && !matchesCurrentConversation) {
-    return;
-  }
-  if (!host.chatRunId) {
+  if (!host.chatRunId || (!matchesCurrentRun && !(sessionKey && matchesCurrentConversation))) {
     return;
   }
 

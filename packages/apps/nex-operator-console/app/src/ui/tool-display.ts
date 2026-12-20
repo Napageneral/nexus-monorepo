@@ -33,10 +33,6 @@ const TOOL_DISPLAY_CONFIG = rawConfig as ToolDisplayConfig;
 const FALLBACK = TOOL_DISPLAY_CONFIG.fallback ?? { icon: "puzzle" };
 const TOOL_MAP = TOOL_DISPLAY_CONFIG.tools ?? {};
 
-function normalizeToolName(name?: string): string {
-  return (name ?? "tool").trim();
-}
-
 function defaultTitle(name: string): string {
   const cleaned = name.replace(/_/g, " ").trim();
   if (!cleaned) {
@@ -52,24 +48,9 @@ function defaultTitle(name: string): string {
     .join(" ");
 }
 
-function normalizeVerb(value?: string): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return trimmed.replace(/_/g, " ");
-}
-
 function coerceDisplayValue(value: unknown): string | undefined {
-  if (value === null || value === undefined) {
-    return undefined;
-  }
   if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      return undefined;
-    }
-    const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+    const firstLine = value.trim().split(/\r?\n/)[0].trim();
     if (!firstLine) {
       return undefined;
     }
@@ -92,19 +73,12 @@ function coerceDisplayValue(value: unknown): string | undefined {
 }
 
 function lookupValueByPath(args: unknown, path: string): unknown {
-  if (!args || typeof args !== "object") {
-    return undefined;
-  }
-  let current: unknown = args;
+  let current = args;
   for (const segment of path.split(".")) {
-    if (!segment) {
+    if (!segment || !current || typeof current !== "object") {
       return undefined;
     }
-    if (!current || typeof current !== "object") {
-      return undefined;
-    }
-    const record = current as Record<string, unknown>;
-    current = record[segment];
+    current = (current as Record<string, unknown>)[segment];
   }
   return current;
 }
@@ -120,40 +94,15 @@ function resolveDetailFromKeys(args: unknown, keys: string[]): string | undefine
   return undefined;
 }
 
-function resolveReadDetail(args: unknown): string | undefined {
-  if (!args || typeof args !== "object") {
+function fileDetail(key: string, args: Record<string, unknown> | undefined) {
+  if (!args || !["read", "write", "edit", "attach"].includes(key)) {
     return undefined;
   }
-  const record = args as Record<string, unknown>;
-  const path = typeof record.path === "string" ? record.path : undefined;
-  if (!path) {
-    return undefined;
-  }
-  const offset = typeof record.offset === "number" ? record.offset : undefined;
-  const limit = typeof record.limit === "number" ? record.limit : undefined;
-  if (offset !== undefined && limit !== undefined) {
-    return `${path}:${offset}-${offset + limit}`;
+  const path = typeof args.path === "string" ? args.path : undefined;
+  if (key === "read" && path && typeof args.offset === "number" && typeof args.limit === "number") {
+    return `${path}:${args.offset}-${args.offset + args.limit}`;
   }
   return path;
-}
-
-function resolveWriteDetail(args: unknown): string | undefined {
-  if (!args || typeof args !== "object") {
-    return undefined;
-  }
-  const record = args as Record<string, unknown>;
-  const path = typeof record.path === "string" ? record.path : undefined;
-  return path;
-}
-
-function resolveActionSpec(
-  spec: ToolDisplaySpec | undefined,
-  action: string | undefined,
-): ToolDisplayActionSpec | undefined {
-  if (!spec || !action) {
-    return undefined;
-  }
-  return spec.actions?.[action] ?? undefined;
 }
 
 export function resolveToolDisplay(params: {
@@ -161,28 +110,21 @@ export function resolveToolDisplay(params: {
   args?: unknown;
   meta?: string;
 }): ToolDisplay {
-  const name = normalizeToolName(params.name);
+  const name = (params.name ?? "tool").trim();
   const key = name.toLowerCase();
   const spec = TOOL_MAP[key];
   const icon = (spec?.icon ?? FALLBACK.icon ?? "puzzle") as IconName;
   const title = spec?.title ?? defaultTitle(name);
   const label = spec?.label ?? name;
-  const actionRaw =
+  const args =
     params.args && typeof params.args === "object"
-      ? ((params.args as Record<string, unknown>).action as string | undefined)
+      ? (params.args as Record<string, unknown>)
       : undefined;
-  const action = typeof actionRaw === "string" ? actionRaw.trim() : undefined;
-  const actionSpec = resolveActionSpec(spec, action);
-  const verb = normalizeVerb(actionSpec?.label ?? action);
+  const action = typeof args?.action === "string" ? args.action.trim() : undefined;
+  const actionSpec = action ? spec?.actions?.[action] : undefined;
+  const verb = (actionSpec?.label ?? action)?.trim().replace(/_/g, " ") || undefined;
 
-  let detail: string | undefined;
-  if (key === "read") {
-    detail = resolveReadDetail(params.args);
-  }
-  if (!detail && (key === "write" || key === "edit" || key === "attach")) {
-    detail = resolveWriteDetail(params.args);
-  }
-
+  let detail = fileDetail(key, args);
   const detailKeys = actionSpec?.detailKeys ?? spec?.detailKeys ?? FALLBACK.detailKeys ?? [];
   if (!detail && detailKeys.length > 0) {
     detail = resolveDetailFromKeys(params.args, detailKeys);
@@ -207,17 +149,7 @@ export function resolveToolDisplay(params: {
 }
 
 export function formatToolDetail(display: ToolDisplay): string | undefined {
-  const parts: string[] = [];
-  if (display.verb) {
-    parts.push(display.verb);
-  }
-  if (display.detail) {
-    parts.push(display.detail);
-  }
-  if (parts.length === 0) {
-    return undefined;
-  }
-  return parts.join(" · ");
+  return [display.verb, display.detail].filter(Boolean).join(" · ") || undefined;
 }
 
 function shortenHomeInString(input: string): string {

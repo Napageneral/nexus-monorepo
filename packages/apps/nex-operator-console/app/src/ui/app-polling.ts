@@ -11,60 +11,46 @@ type PollingHost = {
   systemSubTab?: "overview" | "config" | "logs" | "debug" | "usage";
 };
 
-export function startNodesPolling(host: PollingHost) {
-  if (host.nodesPollInterval != null) {
-    return;
+type PollInterval = "nodesPollInterval" | "logsPollInterval" | "debugPollInterval";
+
+function stopPolling(host: PollingHost, key: PollInterval) {
+  if (host[key] != null) {
+    clearInterval(host[key]);
+    host[key] = null;
   }
-  host.nodesPollInterval = window.setInterval(
+}
+
+export function startNodesPolling(host: PollingHost) {
+  host.nodesPollInterval ??= window.setInterval(
     () => void loadNodes(host as unknown as NexusApp, { quiet: true }),
     5000,
   );
 }
 
 export function stopNodesPolling(host: PollingHost) {
-  if (host.nodesPollInterval == null) {
-    return;
-  }
-  clearInterval(host.nodesPollInterval);
-  host.nodesPollInterval = null;
+  stopPolling(host, "nodesPollInterval");
 }
 
 export function startLogsPolling(host: PollingHost) {
-  if (host.logsPollInterval != null) {
-    return;
-  }
-  host.logsPollInterval = window.setInterval(() => {
-    if (host.tab !== "system" || host.systemSubTab !== "logs") {
-      return;
+  host.logsPollInterval ??= window.setInterval(() => {
+    if (host.tab === "system" && host.systemSubTab === "logs") {
+      void loadLogs(host as unknown as NexusApp, { quiet: true });
     }
-    void loadLogs(host as unknown as NexusApp, { quiet: true });
   }, 2000);
 }
 
 export function stopLogsPolling(host: PollingHost) {
-  if (host.logsPollInterval == null) {
-    return;
-  }
-  clearInterval(host.logsPollInterval);
-  host.logsPollInterval = null;
+  stopPolling(host, "logsPollInterval");
 }
 
 export function startDebugPolling(host: PollingHost) {
-  if (host.debugPollInterval != null) {
-    return;
-  }
-  host.debugPollInterval = window.setInterval(() => {
-    if (host.tab !== "system" || host.systemSubTab !== "debug") {
-      return;
+  host.debugPollInterval ??= window.setInterval(() => {
+    if (host.tab === "system" && host.systemSubTab === "debug") {
+      void loadDebug(host as unknown as NexusApp);
     }
-    void loadDebug(host as unknown as NexusApp);
   }, 3000);
 }
 
 export function stopDebugPolling(host: PollingHost) {
-  if (host.debugPollInterval == null) {
-    return;
-  }
-  clearInterval(host.debugPollInterval);
-  host.debugPollInterval = null;
+  stopPolling(host, "debugPollInterval");
 }

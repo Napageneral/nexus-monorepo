@@ -29,10 +29,7 @@ export async function loadSessions(
     includeUnknown?: boolean;
   },
 ) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  if (state.sessionsLoading) {
+  if (!state.client || !state.connected || state.sessionsLoading) {
     return;
   }
   state.sessionsLoading = true;
@@ -42,78 +39,58 @@ export async function loadSessions(
     const includeUnknown = overrides?.includeUnknown ?? state.sessionsIncludeUnknown;
     const activeMinutes = overrides?.activeMinutes ?? toNumber(state.sessionsFilterActive, 0);
     const limit = overrides?.limit ?? toNumber(state.sessionsFilterLimit, 0);
-    const params: Record<string, unknown> = {
+    const res = await state.client.request<SessionsListResult | undefined>("agents.sessions.list", {
       includeGlobal,
       includeUnknown,
-    };
-    if (activeMinutes > 0) {
-      params.activeMinutes = activeMinutes;
+      ...(activeMinutes > 0 ? { activeMinutes } : {}),
+      ...(limit > 0 ? { limit } : {}),
+    });
+    if (!res) {
+      return;
     }
-    if (limit > 0) {
-      params.limit = limit;
+    state.sessionsResult = res;
+    const sessions = res.sessions;
+    if (!Array.isArray(sessions) || !sessions.length) {
+      return;
     }
-    const res = await state.client.request<SessionsListResult | undefined>(
-      "agents.sessions.list",
-      params,
-    );
-    if (res) {
-      state.sessionsResult = res;
-      const sessions = Array.isArray(res.sessions) ? res.sessions : [];
-      if (sessions.length > 0) {
-        const currentConversationId = state.conversationId?.trim() ?? "";
-        const matchingConversationSession = currentConversationId
-          ? sessions.find((session) => session.conversationId === currentConversationId)
-          : undefined;
-        const currentSessionKey = state.sessionKey?.trim() ?? "";
-        const expectedConversationSessionKey = resolveConversationSessionKey(
-          res,
-          currentConversationId,
-        );
-        const hasCurrent = currentSessionKey
-          ? sessions.some((session) => session.key === currentSessionKey)
-          : false;
-        if (matchingConversationSession) {
-          const nextSessionKey = matchingConversationSession.key;
-          state.sessionKey = nextSessionKey;
-          if (state.settings && state.settings.lastActiveSessionKey !== nextSessionKey) {
-            if (typeof state.applySettings === "function") {
-              state.applySettings({
-                ...state.settings,
-                lastActiveSessionKey: nextSessionKey,
-              });
-            } else {
-              state.settings.lastActiveSessionKey = nextSessionKey;
-            }
-          }
-        } else if (currentConversationId) {
-          state.sessionKey = "";
-        } else if (
-          !hasCurrent ||
-          (expectedConversationSessionKey && currentSessionKey !== expectedConversationSessionKey)
-        ) {
-          const firstConversationSession = sessions.find((session) =>
-            session.conversationId?.trim(),
-          );
-          const nextSession = firstConversationSession ?? sessions[0];
-          const nextSessionKey = nextSession.key;
-          state.sessionKey = nextSessionKey;
-          if (nextSession.conversationId) {
-            state.conversationId = nextSession.conversationId;
-          }
-          if (state.settings && typeof state.applySettings === "function") {
-            state.applySettings({
-              ...state.settings,
-              conversationId: nextSession.conversationId?.trim() || state.settings.conversationId,
-              lastActiveSessionKey: nextSessionKey,
-            });
-          } else if (state.settings) {
-            if (nextSession.conversationId) {
-              state.settings.conversationId = nextSession.conversationId;
-            }
-            state.settings.lastActiveSessionKey = nextSessionKey;
-          }
-        }
+
+    const conversationId = state.conversationId?.trim() ?? "";
+    const match = conversationId
+      ? sessions.find((session) => session.conversationId === conversationId)
+      : undefined;
+    const current = state.sessionKey?.trim() ?? "";
+    const expected = resolveConversationSessionKey(res, conversationId);
+    const hasCurrent = current && sessions.some((session) => session.key === current);
+    if (conversationId && !match) {
+      state.sessionKey = "";
+      return;
+    }
+    if (!match && hasCurrent && (!expected || current === expected)) {
+      return;
+    }
+
+    const next = match ?? sessions.find((session) => session.conversationId?.trim()) ?? sessions[0];
+    const key = next.key;
+    state.sessionKey = key;
+    if (!match && next.conversationId) {
+      state.conversationId = next.conversationId;
+    }
+    const settings = state.settings;
+    if (!settings || (match && settings.lastActiveSessionKey === key)) {
+      return;
+    }
+    if (typeof state.applySettings === "function") {
+      const updated = { ...settings };
+      if (!match) {
+        updated.conversationId = next.conversationId?.trim() || settings.conversationId;
       }
+      updated.lastActiveSessionKey = key;
+      state.applySettings(updated);
+    } else {
+      if (!match && next.conversationId) {
+        settings.conversationId = next.conversationId;
+      }
+      settings.lastActiveSessionKey = key;
     }
   } catch (err) {
     state.sessionsError = String(err);

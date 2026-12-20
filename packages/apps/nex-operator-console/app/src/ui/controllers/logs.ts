@@ -18,20 +18,17 @@ export type LogsState = {
 const LOG_BUFFER_LIMIT = 2000;
 const LEVELS = new Set<LogLevel>(["trace", "debug", "info", "warn", "error", "fatal"]);
 
-function parseMaybeJsonString(value: unknown) {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+function asString(value: unknown) {
+  return typeof value === "string" ? value : null;
+}
+
+function parseContext(value: string | null) {
+  const trimmed = value?.trim();
+  if (!trimmed?.startsWith("{") || !trimmed.endsWith("}")) {
     return null;
   }
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (!parsed || typeof parsed !== "object") {
-      return null;
-    }
-    return parsed as Record<string, unknown>;
+    return JSON.parse(trimmed) as Record<string, unknown>;
   } catch {
     return null;
   }
@@ -55,34 +52,17 @@ export function parseLogLine(line: string): LogEntry {
       obj && typeof obj._meta === "object" && obj._meta !== null
         ? (obj._meta as Record<string, unknown>)
         : null;
-    const time =
-      typeof obj.time === "string" ? obj.time : typeof meta?.date === "string" ? meta?.date : null;
+    const time = asString(obj.time) ?? asString(meta?.date);
     const level = normalizeLevel(meta?.logLevelName ?? meta?.level);
-
-    const contextCandidate =
-      typeof obj["0"] === "string" ? obj["0"] : typeof meta?.name === "string" ? meta?.name : null;
-    const contextObj = parseMaybeJsonString(contextCandidate);
-    let subsystem: string | null = null;
-    if (contextObj) {
-      if (typeof contextObj.subsystem === "string") {
-        subsystem = contextObj.subsystem;
-      } else if (typeof contextObj.module === "string") {
-        subsystem = contextObj.module;
-      }
-    }
-    if (!subsystem && contextCandidate && contextCandidate.length < 120) {
-      subsystem = contextCandidate;
+    const first = asString(obj["0"]);
+    const context = first ?? asString(meta?.name);
+    const parsed = parseContext(context);
+    let subsystem = asString(parsed?.subsystem) ?? asString(parsed?.module);
+    if (!subsystem && context && context.length < 120) {
+      subsystem = context;
     }
 
-    let message: string | null = null;
-    if (typeof obj["1"] === "string") {
-      message = obj["1"];
-    } else if (!contextObj && typeof obj["0"] === "string") {
-      message = obj["0"];
-    } else if (typeof obj.message === "string") {
-      message = obj.message;
-    }
-
+    const message = asString(obj["1"]) ?? (parsed ? null : first) ?? asString(obj.message);
     return {
       raw: line,
       time,
