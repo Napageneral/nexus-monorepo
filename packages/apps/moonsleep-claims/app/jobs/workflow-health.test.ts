@@ -34,6 +34,7 @@ function context(
     admissionOutputs?: readonly unknown[];
     observedVersion?: string;
     revoked?: boolean;
+    page?: { job: string; status: string; size: number };
     rawTimestamp?: number;
     classifiedTimestamp?: number | null;
     investigatorTimestamp?: number | null;
@@ -78,6 +79,16 @@ function context(
       throw new Error("unexpected health caller or method");
     }
     if (observedVersion !== manifest.version) throw new Error("stale Claims manifest");
+    const page = params.page;
+    if (page && request.job_definition_id === page.job && request.status === page.status) {
+      expect(method).toBe(page.status === "failed" ? "jobs.idempotency.list" : "jobs.runs.list");
+      expect(request).toStrictEqual({
+        job_definition_id: page.job, status: page.status, limit: 1_000, offset: 0,
+      });
+      const offset = Number(request.offset);
+      const rows = Array(page.size).fill({}).slice(offset, offset + Number(request.limit));
+      return page.status === "failed" ? { idempotency: rows } : { runs: rows };
+    }
     if (method === "records.get") {
       const id = String(request.id);
       expect(request).toStrictEqual({ id });
@@ -276,5 +287,48 @@ describe("MoonSleep Claims workflow health", () => {
       relevance_classification: { failed_count: 1 },
       investigator_dispatch: { failed_count: 2 },
     });
+  });
+});
+
+describe("bounded Claims observations", () => {
+  for (const [job, section] of [
+    ["classifier", "relevance_classification"],
+    ["investigator", "investigator_dispatch"],
+  ]) {
+    for (const status of ["queued", "running", "failed"]) {
+      it.each([999, 1_000, 1_001, 2_501])(`${job} ${status} with %i rows`, async (size) => {
+        const ctx = context({ page: { job, status, size } });
+        const reads = vi.spyOn(ctx, "invoke");
+        const result = executeMoonSleepClaimsWorkflowHealth(ctx);
+        if (status === "failed") {
+          await expect(result).rejects.toThrow(`${job}_failures_present`);
+        } else {
+          await expect(result).resolves.toMatchObject({ healthy: true });
+        }
+        const calls = reads.mock.calls.filter(([, args]) => args?.limit === 1_000);
+        expect(calls).toHaveLength(6);
+        expect(ctx.derivedRecords.commit).toHaveBeenCalledTimes(1);
+        const { assertion } = vi.mocked(ctx.derivedRecords.commit).mock.calls[0][0];
+        expect(assertion).toMatchObject({
+          [section]: { [status + "_count"]: Math.min(size, 1_000) },
+        });
+        if (size < 1_000) expect(assertion).not.toHaveProperty("count_lower_bounds");
+        else expect(assertion.count_lower_bounds).toEqual([`${section}.${status}_count`]);
+      });
+    }
+  }
+
+  it("reuses exact retries and separates changes to time alone or count alone", async () => {
+    async function observe(seconds: number, size: number) {
+      const ctx = context({ page: { job: "classifier", status: "queued", size } });
+      ctx.now.setUTCSeconds(seconds);
+      await executeMoonSleepClaimsWorkflowHealth(ctx);
+      return vi.mocked(ctx.derivedRecords.commit).mock.calls[0][0].assertion_id;
+    }
+    const id = await observe(0, 0);
+    expect(await observe(0, 0)).toBe(id);
+    expect(await observe(1, 0)).not.toBe(id);
+    expect(await observe(0, 2)).not.toBe(id);
+    expect(await observe(0, 1_000)).not.toBe(await observe(0, 999));
   });
 });

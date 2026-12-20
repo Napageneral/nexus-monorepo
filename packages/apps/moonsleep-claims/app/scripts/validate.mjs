@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { createJiti } from "jiti";
 import { replay } from "./replay.mjs";
 
-const revision = "a5458aeebd9d5dd9ade558b89d457b3ae6c471b4";
+const revision = "0d185df29b849ee919fb98b06b6f5fcf026e003e";
 const nex = resolve(process.argv[2] ?? "../../../../nex");
 const root = process.cwd();
 const scratch = mkdtempSync(join(root, "node_modules/claims-reference-"));
@@ -17,9 +17,9 @@ const names = ["relevance-classifier", "relevance-backfill", "investigator", "in
 
 try {
   for (const file of [
-    ...["manifest", "store-naming", "hooks"].map(name => `${apps}/${name}`),
+    ...["manifest", "store-naming", "hooks", "lifecycle-module-loader"].map(name => `${apps}/${name}`),
     "storage/job-acceptance-contract", "support/data/canonical-json",
-    ...["operations-values", "mail-evidence", "moonsleep-gmail-classifier", "moonsleep-gmail-classifier-contract",
+    ...["operations-values", "mail-evidence", "moonsleep-backfill-page", "moonsleep-gmail-classifier", "moonsleep-gmail-classifier-contract",
       "moonsleep-communication-projector-contract"].map(name => `${jobs}/${name}`),
     ...["internal-handler", "logical-email", "source-scope", ...names,
       ...names.map(name => name + "-contract")].map(name => `${jobs}/moonsleep-claims-${name}`),

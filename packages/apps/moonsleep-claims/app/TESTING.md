@@ -32,3 +32,19 @@ future removal. Keep the pinned Git objects available for comparison after retir
 To assemble the committed source for independent offline review, from the repository root run
 `git archive --format=tar HEAD:packages/apps/moonsleep-claims/app > /tmp/moonsleep-claims-review.tar`.
 This review archive carries tests, docs and the validation scripts. It is not a site release.
+
+## Offline prerequisite diagnostics
+
+Run `npm test -- scripts/preflight.test.mjs` for the five binding checks.
+[The fixture](scripts/preflight.test.mjs) shows the normalized review and capture
+accepted by [diagnoseClaims](scripts/preflight.mjs). Supply the approved job IDs,
+mailbox, investigator consent and session, workspace and release pins separately
+from the observations. Supply the same ordered legacy receipt inventory in both
+inputs, with the original rows from an independent capture. A missing inventory,
+a changed row or an invented fingerprint or hash is a blocker. Even intact
+unverifiable history stays on hold for a separate decision.
+
+The worker fields summarize observed admission, parent and scope checks. They
+cannot authenticate a worker. Run Nex's worker target and package transfer tests
+in a disposable environment for enforcement. This diagnostic grants no authority,
+does not verify an archive or fence, and never changes job or receipt state.
