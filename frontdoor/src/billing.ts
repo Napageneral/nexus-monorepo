@@ -100,7 +100,11 @@ function resolveServerIdFromStripeObject(payload: Record<string, unknown>): stri
   return undefined;
 }
 
-function checkoutUrls(params: { config: FrontdoorConfig; successUrl?: string; cancelUrl?: string }) {
+function checkoutSettings(params: { config: FrontdoorConfig; successUrl?: string; cancelUrl?: string }) {
+  const provider = params.config.billing.provider;
+  if (provider === "none") {
+    throw new Error("billing_unconfigured");
+  }
   const successUrl =
     (params.successUrl || "").trim() ||
     params.config.billing.checkoutSuccessUrl ||
@@ -109,7 +113,7 @@ function checkoutUrls(params: { config: FrontdoorConfig; successUrl?: string; ca
     (params.cancelUrl || "").trim() ||
     params.config.billing.checkoutCancelUrl ||
     `${params.config.baseUrl.replace(/\/+$/, "")}/billing/cancel`;
-  return { successUrl, cancelUrl };
+  return { provider, successUrl, cancelUrl };
 }
 
 function checkoutResponse(response: Response, raw: string, operation: "checkout" | "deposit"): CheckoutSessionResult {
@@ -145,6 +149,36 @@ function checkoutResponse(response: Response, raw: string, operation: "checkout"
   };
 }
 
+function mockSession(checkoutUrl: string, sessionId: string): CheckoutSessionResult {
+  return {
+    provider: "mock",
+    checkoutUrl,
+    sessionId,
+    expiresAtMs: Date.now() + 30 * 60 * 1000,
+  };
+}
+
+function stripeCheckout(config: FrontdoorConfig) {
+  const stripeKey = config.billing.stripeSecretKey;
+  if (!stripeKey) {
+    throw new Error("billing_unconfigured");
+  }
+  const stripeApiBase = config.billing.stripeApiBaseUrl.replace(/\/+$/, "");
+  return async (body: URLSearchParams, email: string | undefined, operation: "checkout" | "deposit") => {
+    if (email?.trim()) {
+      body.set("customer_email", email.trim());
+    }
+    const response = await fetch(`${stripeApiBase}/v1/checkout/sessions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${stripeKey}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+    });
+    return checkoutResponse(response, await response.text(), operation);
+  };
+}
 export async function createCheckoutSession(params: {
   config: FrontdoorConfig;
   serverId: string;
@@ -155,12 +189,8 @@ export async function createCheckoutSession(params: {
   priceId?: string;
   customerEmail?: string;
 }): Promise<CheckoutSessionResult> {
-  const provider = params.config.billing.provider;
-  if (provider === "none") {
-    throw new Error("billing_unconfigured");
-  }
+  const { provider, successUrl, cancelUrl } = checkoutSettings(params);
   const planId = normalizePlanId(params.planId);
-  const { successUrl, cancelUrl } = checkoutUrls(params);
 
   if (provider === "mock") {
     const sessionId = `cs_mock_${Math.random().toString(36).slice(2, 12)}`;
@@ -168,19 +198,10 @@ export async function createCheckoutSession(params: {
     const checkoutUrl = `${params.config.baseUrl.replace(/\/+$/, "")}/billing/mock-checkout?server_id=${encodeURIComponent(
       params.serverId,
     )}&plan_id=${encodeURIComponent(planId)}&session_id=${encodeURIComponent(sessionId)}${productParam}`;
-    return {
-      provider: "mock",
-      checkoutUrl,
-      sessionId,
-      expiresAtMs: Date.now() + 30 * 60 * 1000,
-    };
+    return mockSession(checkoutUrl, sessionId);
   }
 
-  const stripeKey = params.config.billing.stripeSecretKey;
-  if (!stripeKey) {
-    throw new Error("billing_unconfigured");
-  }
-  const stripeApiBase = params.config.billing.stripeApiBaseUrl.replace(/\/+$/, "");
+  const submit = stripeCheckout(params.config);
   const priceId =
     (params.priceId || "").trim() ||
     params.config.billing.stripePriceIdsByPlan.get(planId) ||
@@ -199,19 +220,7 @@ export async function createCheckoutSession(params: {
   if (params.productId?.trim()) {
     body.set("metadata[product_id]", params.productId.trim());
   }
-  if (params.customerEmail?.trim()) {
-    body.set("customer_email", params.customerEmail.trim());
-  }
-  const response = await fetch(`${stripeApiBase}/v1/checkout/sessions`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${stripeKey}`,
-      "content-type": "application/x-www-form-urlencoded",
-    },
-    body: body.toString(),
-  });
-  const raw = await response.text();
-  return checkoutResponse(response, raw, "checkout");
+  return submit(body, params.customerEmail, "checkout");
 }
 
 export async function createCreditDepositSession(params: {
@@ -222,32 +231,18 @@ export async function createCreditDepositSession(params: {
   cancelUrl?: string;
   customerEmail?: string;
 }): Promise<CheckoutSessionResult> {
-  const provider = params.config.billing.provider;
-  if (provider === "none") {
-    throw new Error("billing_unconfigured");
-  }
-
-  const { successUrl, cancelUrl } = checkoutUrls(params);
+  const { provider, successUrl, cancelUrl } = checkoutSettings(params);
 
   if (provider === "mock") {
     const sessionId = `cs_mock_dep_${Math.random().toString(36).slice(2, 12)}`;
     const checkoutUrl = `${params.config.baseUrl.replace(/\/+$/, "")}/billing/mock-checkout?type=credit_deposit&account_id=${encodeURIComponent(
       params.accountId,
     )}&amount_cents=${params.amountCents}&session_id=${encodeURIComponent(sessionId)}`;
-    return {
-      provider: "mock",
-      checkoutUrl,
-      sessionId,
-      expiresAtMs: Date.now() + 30 * 60 * 1000,
-    };
+    return mockSession(checkoutUrl, sessionId);
   }
 
   // Stripe one-time payment
-  const stripeKey = params.config.billing.stripeSecretKey;
-  if (!stripeKey) {
-    throw new Error("billing_unconfigured");
-  }
-  const stripeApiBase = params.config.billing.stripeApiBaseUrl.replace(/\/+$/, "");
+  const submit = stripeCheckout(params.config);
   const body = new URLSearchParams();
   body.set("mode", "payment");
   body.set("success_url", successUrl);
@@ -260,19 +255,7 @@ export async function createCreditDepositSession(params: {
   body.set("metadata[type]", "credit_deposit");
   body.set("metadata[account_id]", params.accountId);
   body.set("metadata[amount_cents]", String(params.amountCents));
-  if (params.customerEmail?.trim()) {
-    body.set("customer_email", params.customerEmail.trim());
-  }
-  const response = await fetch(`${stripeApiBase}/v1/checkout/sessions`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${stripeKey}`,
-      "content-type": "application/x-www-form-urlencoded",
-    },
-    body: body.toString(),
-  });
-  const raw = await response.text();
-  return checkoutResponse(response, raw, "deposit");
+  return submit(body, params.customerEmail, "deposit");
 }
 
 export function verifyWebhookAndParseEvent(params: {

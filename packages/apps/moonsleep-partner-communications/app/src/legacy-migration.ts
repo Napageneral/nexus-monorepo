@@ -297,67 +297,55 @@ function createLegacyFacts(
   maps: ReturnType<typeof assertMigrationInput>,
 ): CanonicalFactCandidate[] {
   const facts: CanonicalFactCandidate[] = [];
+  function factsFor(record: MigrationCommunicationRecord) {
+    const subject = sourceSubject(record);
+    const refs = [record.source_revision_ref];
+    return (profileId: string, payload: JsonObject) => {
+      facts.push(createFactCandidate({
+        manifest,
+        fact_profile_id: profileId,
+        subject_reference: subject,
+        typed_payload: payload,
+        source_revision_refs: refs,
+        producer_version: PRODUCER_VERSION,
+        source_manifest_sha256: SOURCE_MANIFEST_SHA256,
+        review_state: "reviewed",
+      }));
+    };
+  }
   for (const record of [...maps.records.values()].sort((left, right) =>
     left.source_record_id.localeCompare(right.source_record_id)
   )) {
-    const sourceRefs = [record.source_revision_ref];
-    const subjectReference = sourceSubject(record);
+    const addFact = factsFor(record);
     const workspace = maps.workspaces.get(record.source_record_id)!;
     const identity = maps.identities.get(record.source_record_id)!;
     const coverage = maps.coverage.get(record.source_record_id)!;
-    facts.push(createFactCandidate({
-      manifest,
-      fact_profile_id: "moonsleep.partner.communication-classification.v1",
-      subject_reference: subjectReference,
-      typed_payload: {
-        relationship_labels: [workspace.category],
-        topic_labels: ["general_relationship"],
-        partner_relevance: "included",
-        confidence_millionths: 1000000,
-        rationale: "Migrated from an operator-reviewed Partner Desk 0.2.1 workspace assertion.",
-        contains_actionable_signal: coverage.disposition === "open_loop_evidence",
-      },
-      source_revision_refs: sourceRefs,
-      producer_version: PRODUCER_VERSION,
-      source_manifest_sha256: SOURCE_MANIFEST_SHA256,
-      review_state: "reviewed",
-    }));
-    facts.push(createFactCandidate({
-      manifest,
-      fact_profile_id: "moonsleep.partner.workspace-admission.v1",
-      subject_reference: subjectReference,
-      typed_payload: {
-        canonical_partner_entity_id: input.canonical_partner_entity_id,
-        contact_id: input.partner_contact_id,
-        partner_category: workspace.category,
-        admission_status: identity.status,
-        decision_origin: identity.decision_origin,
-        evidence_fragment_refs: [...record.source_revision_ref.fragment_refs],
-        requires_human_review: false,
-      },
-      source_revision_refs: sourceRefs,
-      producer_version: PRODUCER_VERSION,
-      source_manifest_sha256: SOURCE_MANIFEST_SHA256,
-      review_state: "reviewed",
-    }));
-    facts.push(createFactCandidate({
-      manifest,
-      fact_profile_id: "moonsleep.partner.source-coverage.v1",
-      subject_reference: subjectReference,
-      typed_payload: {
-        source_logical_record_id: record.source_record_id,
-        source_revision_sha256: record.source_revision_sha256,
-        coverage_disposition: coverage.disposition,
-        candidate_open_loop_ids: [...coverage.open_loop_ids].sort(),
-        coverage_reason: "Migrated from an operator-reviewed Partner Desk 0.2.1 coverage assertion.",
-        coverage_policy_version: "legacy-0.2.1-reviewed-migration-v1",
-        requires_human_review: false,
-      },
-      source_revision_refs: sourceRefs,
-      producer_version: PRODUCER_VERSION,
-      source_manifest_sha256: SOURCE_MANIFEST_SHA256,
-      review_state: "reviewed",
-    }));
+    addFact("moonsleep.partner.communication-classification.v1", {
+      relationship_labels: [workspace.category],
+      topic_labels: ["general_relationship"],
+      partner_relevance: "included",
+      confidence_millionths: 1000000,
+      rationale: "Migrated from an operator-reviewed Partner Desk 0.2.1 workspace assertion.",
+      contains_actionable_signal: coverage.disposition === "open_loop_evidence",
+    });
+    addFact("moonsleep.partner.workspace-admission.v1", {
+      canonical_partner_entity_id: input.canonical_partner_entity_id,
+      contact_id: input.partner_contact_id,
+      partner_category: workspace.category,
+      admission_status: identity.status,
+      decision_origin: identity.decision_origin,
+      evidence_fragment_refs: [...record.source_revision_ref.fragment_refs],
+      requires_human_review: false,
+    });
+    addFact("moonsleep.partner.source-coverage.v1", {
+      source_logical_record_id: record.source_record_id,
+      source_revision_sha256: record.source_revision_sha256,
+      coverage_disposition: coverage.disposition,
+      candidate_open_loop_ids: [...coverage.open_loop_ids].sort(),
+      coverage_reason: "Migrated from an operator-reviewed Partner Desk 0.2.1 coverage assertion.",
+      coverage_policy_version: "legacy-0.2.1-reviewed-migration-v1",
+      requires_human_review: false,
+    });
   }
 
   for (const loop of [...maps.loops.values()].sort((left, right) =>
@@ -366,30 +354,21 @@ function createLegacyFacts(
     for (const recordId of [...loop.evidence_source_record_ids].sort()) {
       const record = maps.records.get(recordId)!;
       const closureCandidate = loop.closure_source_record_ids.includes(recordId);
-      facts.push(createFactCandidate({
-        manifest,
-        fact_profile_id: "moonsleep.partner.open-loop-signal.v1",
-        subject_reference: sourceSubject(record),
-        typed_payload: {
-          signal_type: closureCandidate ? "closure_candidate" : "progress",
-          responsible_side:
-            loop.lifecycle === "waiting_on_partner" ? "partner" :
-            loop.lifecycle === "waiting_on_moonsleep" ? "moonsleep" :
-            "unclear",
-          statement_summary: loop.summary,
-          explicitness: "explicit",
-          candidate_open_loop_id: loop.open_loop_id,
-          candidate_title: loop.title,
-          candidate_action: closureCandidate ? "propose_resolution" : "attach",
-          referenced_subjects: [],
-          evidence_fragment_refs: [...record.source_revision_ref.fragment_refs],
-          requires_human_review: false,
-        },
-        source_revision_refs: [record.source_revision_ref],
-        producer_version: PRODUCER_VERSION,
-        source_manifest_sha256: SOURCE_MANIFEST_SHA256,
-        review_state: "reviewed",
-      }));
+      factsFor(record)("moonsleep.partner.open-loop-signal.v1", {
+        signal_type: closureCandidate ? "closure_candidate" : "progress",
+        responsible_side:
+          loop.lifecycle === "waiting_on_partner" ? "partner" :
+          loop.lifecycle === "waiting_on_moonsleep" ? "moonsleep" :
+          "unclear",
+        statement_summary: loop.summary,
+        explicitness: "explicit",
+        candidate_open_loop_id: loop.open_loop_id,
+        candidate_title: loop.title,
+        candidate_action: closureCandidate ? "propose_resolution" : "attach",
+        referenced_subjects: [],
+        evidence_fragment_refs: [...record.source_revision_ref.fragment_refs],
+        requires_human_review: false,
+      });
     }
   }
 
@@ -401,16 +380,7 @@ function createLegacyFacts(
       source_record_id: _sourceRecordId,
       ...typedPayload
     } = claim;
-    facts.push(createFactCandidate({
-      manifest,
-      fact_profile_id: "moonsleep.partner.structured-claim.v1",
-      subject_reference: sourceSubject(record),
-      typed_payload: typedPayload,
-      source_revision_refs: [record.source_revision_ref],
-      producer_version: PRODUCER_VERSION,
-      source_manifest_sha256: SOURCE_MANIFEST_SHA256,
-      review_state: "reviewed",
-    }));
+    factsFor(record)("moonsleep.partner.structured-claim.v1", typedPayload);
   }
 
   const factsById = requireUniqueBy(facts, (fact) => fact.fact_id, "canonical facts");

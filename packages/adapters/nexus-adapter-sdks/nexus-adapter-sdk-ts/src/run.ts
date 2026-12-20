@@ -171,6 +171,11 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
     return handler;
   }
 
+  const emit = (record: AdapterInboundRecord) => {
+    const payload = validateOutput ? AdapterInboundRecordSchema.parse(record) : record;
+    writeJSONLine(stdout, payload);
+  };
+
   try {
     switch (command) {
       case "adapter.info": {
@@ -182,10 +187,6 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
       case "adapter.monitor.start": {
         const handler = requireOperation("adapter.monitor.start");
         const connectionID = requireFlag(filteredArgs, "--connection");
-        const emit = (record: AdapterInboundRecord) => {
-          const payload = validateOutput ? AdapterInboundRecordSchema.parse(record) : record;
-          writeJSONLine(stdout, payload);
-        };
         ctx.log.info("monitor starting for connection %s", JSON.stringify(connectionID));
         await handler(ctx, { connection_id: connectionID }, emit);
         ctx.log.info("monitor stopped cleanly");
@@ -201,10 +202,6 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
         if (to && to.getTime() < since.getTime()) {
           throw new Error("--to must be greater than or equal to --since");
         }
-        const emit = (record: AdapterInboundRecord) => {
-          const payload = validateOutput ? AdapterInboundRecordSchema.parse(record) : record;
-          writeJSONLine(stdout, payload);
-        };
         ctx.log.info(
           "backfill starting for connection %s since %s",
           JSON.stringify(connectionID),
@@ -243,7 +240,7 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
       case "adapter.setup.status":
       case "adapter.setup.cancel": {
         const handler = requireOperation(command);
-        const req = readAdapterSetupRequest(filteredArgs, command !== "adapter.setup.start");
+        const req = readRequest(filteredArgs, command === "adapter.setup.start" ? "optional" : "required");
         const result = await handler(ctx, req);
         writeJSONLine(stdout, validateOutput ? AdapterSetupResultSchema.parse(result) : result);
         return 0;
@@ -268,12 +265,7 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
           printUsage(argv[1] ?? "adapter", stderr);
           return 1;
         }
-        const connectionID = readFlag(filteredArgs, "--connection");
-        const payload = readPayloadFlags(filteredArgs);
-        const result = await handler(ctx, {
-          ...(connectionID ? { connection_id: connectionID } : {}),
-          ...(payload ? { payload } : {}),
-        });
+        const result = await handler(ctx, readRequest(filteredArgs, "absent"));
         writeJSONLine(stdout, result ?? {});
         return 0;
       }
@@ -329,17 +321,20 @@ function requireFlag(args: string[], name: string): string {
   return v;
 }
 
-function parseJsonObjectFlag(raw: string, flagName: string): Record<string, unknown> {
+function parseJsonObjectFlag(raw: string, flagName: "--payload-json" | "--payload-file"): Record<string, unknown> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
+    if (flagName === "--payload-file") {
+      throw new Error("--payload-file must contain valid JSON");
+    }
     throw new Error(`${flagName} must be valid JSON: ${errorToString(error)}`);
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new Error(`${flagName} must decode to a JSON object`);
   }
-  return parsed as Record<string, unknown>;
+  return parsed;
 }
 
 /**
@@ -381,27 +376,18 @@ function readPayloadFile(filePath: string): Record<string, unknown> {
   } finally {
     closeSync(fd);
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error("--payload-file must contain valid JSON");
-  }
-  if (!isRecord(parsed)) {
-    throw new Error("--payload-file must decode to a JSON object");
-  }
-  return parsed;
+  return parseJsonObjectFlag(raw, "--payload-file");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function readAdapterSetupRequest(args: string[], requireSessionID: boolean): AdapterSetupRequest {
+function readRequest(args: string[], session: "required" | "optional" | "absent"): AdapterSetupRequest {
   const connectionID = readFlag(args, "--connection");
-  const sessionID = requireSessionID
+  const sessionID = session === "required"
     ? requireFlag(args, "--session-id")
-    : readFlag(args, "--session-id");
+    : session === "optional" ? readFlag(args, "--session-id") : undefined;
   const payload = readPayloadFlags(args);
   return {
     ...(connectionID ? { connection_id: connectionID } : {}),

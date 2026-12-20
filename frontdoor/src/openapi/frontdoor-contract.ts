@@ -248,13 +248,19 @@ function revokedResponse(description: string) {
 
 function serverRoute(
   method: FrontdoorOpenApiRoute["method"], path: string, operationId: string, summary: string,
-  responses: FrontdoorOpenApiRoute["responses"], body?: string,
+  success: string, schema: OpenApiSchema, badRequest: string,
+  extra: FrontdoorOpenApiRoute["responses"] = {}, body?: string,
 ): FrontdoorOpenApiRoute {
   const parameters = Array.from(path.matchAll(/\{(\w+)\}/g), match => frontdoorPathParameter(match[1]!));
   return {
     method, path, operationId, summary, tags: ["Servers"], security: [{ cookieSession: [] }], parameters,
     ...(body ? { requestBody: stringBody([body]) } : {}),
-    responses,
+    responses: {
+      "200": jsonResponse(success, schema),
+      "400": frontdoorErrorResponse(badRequest),
+      "401": frontdoorErrorResponse("Not authenticated"),
+      ...extra,
+    },
   };
 }
 
@@ -305,79 +311,54 @@ export const frontdoorOpenApiRoutes: FrontdoorOpenApiRoute[] = [
     }, stringBody(["refresh_token"])),
   serverRoute(
     "get", "/api/servers/{serverId}", "frontdoor.servers.get",
-    "Get one hosted server and installed app state", {
-      "200": jsonResponse("Server details", serverResponseSchema),
-      "401": frontdoorErrorResponse("Not authenticated"),
-      "400": frontdoorErrorResponse("Missing server id"),
-    },
+    "Get one hosted server and installed app state",
+    "Server details", serverResponseSchema, "Missing server id",
   ),
   serverRoute(
     "get", "/api/servers/{serverId}/apps/{appId}/install-status", "frontdoor.servers.apps.installStatus",
-    "Get app entitlement and install status for a hosted server", {
-      "200": jsonResponse("Install status", installStatusSchema),
-      "401": frontdoorErrorResponse("Not authenticated"),
-      "400": frontdoorErrorResponse("Invalid request"),
-    },
+    "Get app entitlement and install status for a hosted server",
+    "Install status", installStatusSchema, "Invalid request",
   ),
   serverRoute(
     "post", "/api/servers/{serverId}/apps/{appId}/install", "frontdoor.servers.apps.install",
-    "Install an app on a hosted server", {
-      "200": jsonResponse("App install result", installResponseSchema),
+    "Install an app on a hosted server",
+    "App install result", installResponseSchema, "Invalid install request",
+    {
       "403": frontdoorErrorResponse("Install blocked by entitlement or access policy"),
-      "401": frontdoorErrorResponse("Not authenticated"),
-      "400": frontdoorErrorResponse("Invalid install request"),
       "404": frontdoorErrorResponse("App not found"),
     },
   ),
   serverRoute(
     "post", "/api/servers/{serverId}/apps/{appId}/upgrade", "frontdoor.servers.apps.upgrade",
-    "Upgrade an installed app on a hosted server", {
-      "200": jsonResponse("App upgrade result", upgradeResponseSchema),
-      "400": frontdoorErrorResponse("Invalid upgrade request"),
-      "401": frontdoorErrorResponse("Not authenticated"),
-      "404": frontdoorErrorResponse("App not found"),
-    }, "target_version",
+    "Upgrade an installed app on a hosted server",
+    "App upgrade result", upgradeResponseSchema, "Invalid upgrade request",
+    { "404": frontdoorErrorResponse("App not found") }, "target_version",
   ),
   serverRoute(
     "delete", "/api/servers/{serverId}/apps/{appId}/install", "frontdoor.servers.apps.uninstall",
-    "Uninstall an app from a hosted server", {
-      "200": jsonResponse("App uninstall result", uninstallResponseSchema),
-      "400": frontdoorErrorResponse("Invalid uninstall request"),
-      "401": frontdoorErrorResponse("Not authenticated"),
-    },
+    "Uninstall an app from a hosted server",
+    "App uninstall result", uninstallResponseSchema, "Invalid uninstall request",
   ),
   serverRoute(
     "get", "/api/servers/{serverId}/adapters/{adapterId}/install-status", "frontdoor.servers.adapters.installStatus",
-    "Get adapter install status for a hosted server", {
-      "200": jsonResponse("Adapter install status", adapterInstallStatusSchema),
-      "400": frontdoorErrorResponse("Invalid install status request"),
-      "401": frontdoorErrorResponse("Not authenticated"),
-    },
+    "Get adapter install status for a hosted server",
+    "Adapter install status", adapterInstallStatusSchema, "Invalid install status request",
   ),
   serverRoute(
     "post", "/api/servers/{serverId}/adapters/{adapterId}/install", "frontdoor.servers.adapters.install",
-    "Install an adapter on a hosted server", {
-      "200": jsonResponse("Adapter install result", adapterInstallResponseSchema),
-      "400": frontdoorErrorResponse("Invalid install request"),
-      "401": frontdoorErrorResponse("Not authenticated"),
-      "404": frontdoorErrorResponse("Adapter not found"),
-    }, "version",
+    "Install an adapter on a hosted server",
+    "Adapter install result", adapterInstallResponseSchema, "Invalid install request",
+    { "404": frontdoorErrorResponse("Adapter not found") }, "version",
   ),
   serverRoute(
     "post", "/api/servers/{serverId}/adapters/{adapterId}/upgrade", "frontdoor.servers.adapters.upgrade",
-    "Upgrade an installed adapter on a hosted server", {
-      "200": jsonResponse("Adapter upgrade result", upgradeResponseSchema),
-      "400": frontdoorErrorResponse("Invalid upgrade request"),
-      "401": frontdoorErrorResponse("Not authenticated"),
-      "404": frontdoorErrorResponse("Adapter not found"),
-    }, "target_version",
+    "Upgrade an installed adapter on a hosted server",
+    "Adapter upgrade result", upgradeResponseSchema, "Invalid upgrade request",
+    { "404": frontdoorErrorResponse("Adapter not found") }, "target_version",
   ),
   serverRoute(
     "delete", "/api/servers/{serverId}/adapters/{adapterId}/install", "frontdoor.servers.adapters.uninstall",
-    "Uninstall an adapter from a hosted server", {
-      "200": jsonResponse("Adapter uninstall result", uninstallResponseSchema),
-      "400": frontdoorErrorResponse("Invalid uninstall request"),
-      "401": frontdoorErrorResponse("Not authenticated"),
-    },
+    "Uninstall an adapter from a hosted server",
+    "Adapter uninstall result", uninstallResponseSchema, "Invalid uninstall request",
   ),
 ];

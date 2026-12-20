@@ -244,6 +244,26 @@ function renderRow(
     ? `${pathForTab("console", basePath)}?conversation=${encodeURIComponent(row.conversationId!)}`
     : null;
 
+  function levelSelect(
+    options: Array<string | { value: string; label: string }>,
+    current: string,
+    change: (value: string) => void,
+  ) {
+    return html`
+      <div>
+        <select
+          ?disabled=${disabled}
+          @change=${(event: Event) => change((event.target as HTMLSelectElement).value)}
+        >
+          ${options.map((option) => {
+            const value = typeof option === "string" ? option : option.value;
+            const label = typeof option === "string" ? option || "inherit" : option.label;
+            return html`<option value=${value} ?selected=${current === value}>${label}</option>`;
+          })}
+        </select>
+      </div>
+    `;
+  }
   return html`
     <div class="table-row">
       <div class="mono session-key-cell">
@@ -264,56 +284,11 @@ function renderRow(
       <div>${row.kind}</div>
       <div>${updated}</div>
       <div>${formatSessionTokens(row)}</div>
-      <div>
-        <select
-          ?disabled=${disabled}
-          @change=${(e: Event) => {
-            const value = (e.target as HTMLSelectElement).value;
-            onPatch(row.key, {
-              thinkingLevel: resolveThinkLevelPatchValue(value, isBinaryThinking),
-            });
-          }}
-        >
-          ${thinkLevels.map(
-            (level) =>
-              html`<option value=${level} ?selected=${thinking === level}>
-                ${level || "inherit"}
-              </option>`,
-          )}
-        </select>
-      </div>
-      <div>
-        <select
-          ?disabled=${disabled}
-          @change=${(e: Event) => {
-            const value = (e.target as HTMLSelectElement).value;
-            onPatch(row.key, { verboseLevel: value || null });
-          }}
-        >
-          ${verboseLevels.map(
-            (level) =>
-              html`<option value=${level.value} ?selected=${verbose === level.value}>
-                ${level.label}
-              </option>`,
-          )}
-        </select>
-      </div>
-      <div>
-        <select
-          ?disabled=${disabled}
-          @change=${(e: Event) => {
-            const value = (e.target as HTMLSelectElement).value;
-            onPatch(row.key, { reasoningLevel: value || null });
-          }}
-        >
-          ${reasoningLevels.map(
-            (level) =>
-              html`<option value=${level} ?selected=${reasoning === level}>
-                ${level || "inherit"}
-              </option>`,
-          )}
-        </select>
-      </div>
+      ${levelSelect(thinkLevels, thinking, (value) => {
+        onPatch(row.key, { thinkingLevel: resolveThinkLevelPatchValue(value, isBinaryThinking) });
+      })}
+      ${levelSelect(verboseLevels, verbose, (value) => onPatch(row.key, { verboseLevel: value || null }))}
+      ${levelSelect(reasoningLevels, reasoning, (value) => onPatch(row.key, { reasoningLevel: value || null }))}
       <div>
         <button class="btn danger" ?disabled=${disabled} @click=${() => onDelete(row.key)}>
           Delete
