@@ -105,6 +105,38 @@ afterEach(() => {
 });
 
 describe("semantic review controller", () => {
+  it.each([
+    ["", "A", "first"],
+    ["memory_batch=&memory_item=", "A", "first"],
+    ["memory_batch=%20&memory_item=+", "A", "first"],
+    ["memory_batch=B&memory_item=", "B", "first"],
+    ["memory_batch=&memory_item=second", "A", "second"],
+    ["memory_batch=B&memory_item=second", "B", "second"],
+  ])("syncs the review selection for ?%s", async (query, batchId, itemId) => {
+    window.history.replaceState({}, "", `/memory?keep=1&memory_tab=review&${query}#review`);
+    const batches = ["A", "B"].map((id) => ({ ...batch, id }));
+    const items = ["first", "second"].map((id) => ({ ...reviewItem(), id, batch_id: batchId }));
+    const state = createState(vi.fn(async (method: string, params: { id?: string }) => {
+      if (method === "memory.calibration.batches.list") return { items: batches };
+      if (method === "memory.calibration.batches.get") {
+        return { item: { batch: batches.find((row) => row.id === params.id), items } };
+      }
+      if (method === "memory.calibration.items.get") {
+        return { item: items.find((row) => row.id === params.id) };
+      }
+      return {};
+    }));
+
+    await loadSemanticReviewBatches(state);
+
+    expect(state.semanticReviewError).toBeNull();
+    expect(state.semanticReviewSelectedBatch?.id).toBe(batchId);
+    expect(state.semanticReviewSelectedItem?.id).toBe(itemId);
+    expect(window.location.search + window.location.hash).toBe(
+      `?keep=1&memory_tab=review&memory_batch=${batchId}&memory_item=${itemId}#review`,
+    );
+  });
+
   it("restores the exact batch and item route and hydrates sealed evidence", async () => {
     window.history.replaceState(
       {},

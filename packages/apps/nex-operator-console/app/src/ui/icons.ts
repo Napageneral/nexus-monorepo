@@ -12,6 +12,14 @@ export const icons = {
   messageSquare: iconSvg(svg`
     <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
   `),
+  database: iconSvg(svg`
+    <ellipse cx="12" cy="5" rx="9" ry="3" />
+    <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+    <path d="M3 12a9 3 0 0 0 18 0" />
+  `),
+  activity: iconSvg(svg`
+    <path d="M2 12h5l3-9 4 18 3-9h5" />
+  `),
   barChart: iconSvg(svg`
     <line x1="12" x2="12" y1="20" y2="10" />
     <line x1="18" x2="18" y1="20" y2="4" />
