@@ -156,7 +156,7 @@ function packageHeaders(token: string) {
   return { "content-type": "application/json", authorization: `Bearer ${token}` };
 }
 
-function uninstallRequest(opts: Omit<Parameters<typeof uninstallPackageViaRuntimeHttp>[0], "runtimeUrl">) {
+function uninstallRequest(opts: PackageTarget) {
   return {
     method: "POST",
     headers: packageHeaders(opts.runtimeBearerToken),
@@ -167,9 +167,6 @@ function uninstallRequest(opts: Omit<Parameters<typeof uninstallPackageViaRuntim
     }),
   };
 }
-
-type SshDelivery = SshInstallOptions | SshUpgradeOptions;
-type HttpDelivery = HttpInstallOptions | HttpUpgradeOptions;
 
 async function stagePackage(
   opts: SshDelivery,
@@ -246,17 +243,30 @@ function deliveryRequest(
 // installPackageViaSSH — SCP tarball into staging + call runtime operator API
 // ---------------------------------------------------------------------------
 
-type SshInstallOptions = {
+type SshTarget = PackageTarget & {
   host: string;
   privateKeyPath: string;
-  username?: string;
-  localTarballPath: string;
+  runtimePort: number;
+};
+
+type PackageTarget = {
   kind: "runtime" | "app" | "adapter" | "service";
   packageId: string;
-  version: string;
-  releaseId?: string;
-  runtimePort: number;
   runtimeBearerToken: string;
+};
+
+type HttpTarget = PackageTarget & { runtimeUrl: string };
+
+type Artifact = {
+  localTarballPath: string;
+  releaseId?: string;
+};
+
+type SshDelivery = SshTarget & Artifact & { username?: string };
+type HttpDelivery = HttpTarget & Artifact;
+
+type SshInstallOptions = SshDelivery & {
+  version: string;
   retries?: number;
 };
 
@@ -301,14 +311,8 @@ export async function installPackageViaSSH(opts: SshInstallOptions): Promise<Pac
   return { ok: false, error: "ssh_delivery_failed", detail: lastError };
 }
 
-type HttpInstallOptions = {
-  runtimeUrl: string;
-  localTarballPath: string;
-  kind: "runtime" | "app" | "adapter" | "service";
-  packageId: string;
+type HttpInstallOptions = HttpDelivery & {
   version: string;
-  releaseId?: string;
-  runtimeBearerToken: string;
 };
 
 export async function installPackageViaRuntimeHttp(opts: HttpInstallOptions): Promise<PackageResult> {
@@ -353,17 +357,8 @@ async function deliverViaHttp(
 // upgradePackageViaSSH — SCP tarball into staging + call runtime operator API
 // ---------------------------------------------------------------------------
 
-type SshUpgradeOptions = {
-  host: string;
-  privateKeyPath: string;
-  username?: string;
-  localTarballPath: string;
-  kind: "runtime" | "app" | "adapter" | "service";
-  packageId: string;
+type SshUpgradeOptions = SshDelivery & {
   targetVersion: string;
-  releaseId?: string;
-  runtimePort: number;
-  runtimeBearerToken: string;
 };
 
 export async function upgradePackageViaSSH(opts: SshUpgradeOptions): Promise<PackageResult> {
@@ -396,14 +391,8 @@ export async function upgradePackageViaSSH(opts: SshUpgradeOptions): Promise<Pac
   }
 }
 
-type HttpUpgradeOptions = {
-  runtimeUrl: string;
-  localTarballPath: string;
-  kind: "runtime" | "app" | "adapter" | "service";
-  packageId: string;
+type HttpUpgradeOptions = HttpDelivery & {
   targetVersion: string;
-  releaseId?: string;
-  runtimeBearerToken: string;
 };
 
 export async function upgradePackageViaRuntimeHttp(opts: HttpUpgradeOptions): Promise<PackageResult> {
@@ -414,37 +403,19 @@ export async function upgradePackageViaRuntimeHttp(opts: HttpUpgradeOptions): Pr
 // uninstallPackageViaSSH — call runtime operator uninstall API
 // ---------------------------------------------------------------------------
 
-export async function uninstallPackageViaSSH(opts: {
-  host: string;
-  privateKeyPath: string;
-  kind: "runtime" | "app" | "adapter" | "service";
-  packageId: string;
-  runtimePort: number;
-  runtimeBearerToken: string;
-}): Promise<PackageResult> {
+export async function uninstallPackageViaSSH(opts: SshTarget): Promise<PackageResult> {
   const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
-  try {
-    const uninstallRes = await fetch(`${runtimeUrl}/api/operator/packages/uninstall`, uninstallRequest(opts));
-
-    if (!uninstallRes.ok) {
-      const errBody = await uninstallRes.text();
-      return { ok: false, error: "runtime_uninstall_failed", detail: errBody.slice(0, 200) };
-    }
-  } catch (err) {
-    return { ok: false, error: "runtime_uninstall_unreachable", detail: String(err) };
-  }
-
-  return { ok: true };
+  return uninstallPackage(opts, () => runtimeUrl);
 }
 
-export async function uninstallPackageViaRuntimeHttp(opts: {
-  runtimeUrl: string;
-  kind: "runtime" | "app" | "adapter" | "service";
-  packageId: string;
-  runtimeBearerToken: string;
-}): Promise<PackageResult> {
+export async function uninstallPackageViaRuntimeHttp(opts: HttpTarget): Promise<PackageResult> {
+  return uninstallPackage(opts, () => opts.runtimeUrl.replace(/\/$/, ""));
+}
+
+async function uninstallPackage(opts: PackageTarget, runtimeUrl: () => string): Promise<PackageResult> {
   try {
-    const uninstallRes = await fetch(`${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/uninstall`, uninstallRequest(opts));
+    const url = `${runtimeUrl()}/api/operator/packages/uninstall`;
+    const uninstallRes = await fetch(url, uninstallRequest(opts));
 
     if (!uninstallRes.ok) {
       const errBody = await uninstallRes.text();
