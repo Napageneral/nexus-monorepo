@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import type { NexusApp } from "../ui/app.ts";
 import type { AppViewState } from "../ui/app-view-state.ts";
 import { icons } from "../ui/icons.ts";
 import { loadAgents, createAgent, deriveAgentWorkspaceBindingId } from "../ui/controllers/agents.ts";
@@ -608,7 +609,9 @@ function renderSettingsPage(state: AppViewState) {
 }
 
 // ─── Main render ─────────────────────────────────────────────────────
-export function renderConsoleApp(state: AppViewState) {
+export function renderConsoleApp(
+  state: AppViewState & { scheduleQueueEntries?: NexusApp["scheduleQueueEntries"] },
+) {
   const activeTab = resolveConsoleTab(state);
   const basePath = (state as any).basePath ?? "";
   const isSettings = activeTab === "settings";
@@ -841,7 +844,7 @@ export function renderConsoleApp(state: AppViewState) {
             createdAt: Date.parse(job.created_at),
           })),
           definitionsLoading: state.scheduleLoading,
-          queueItems: (state.scheduleQueueEntries ?? []).map((entry: any) => ({
+          queueItems: (state.scheduleQueueEntries ?? []).map((entry) => ({
             id: entry.id ?? "",
             jobId: entry.job_definition_id ?? "",
             state: entry.queue_status ?? "unknown",
