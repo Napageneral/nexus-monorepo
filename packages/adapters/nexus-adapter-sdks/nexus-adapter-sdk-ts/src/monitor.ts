@@ -96,6 +96,8 @@ export function pollMonitor<TClient, TCursor, TPage, TItem>(
   };
 }
 
+const MAX_BACKFILL_PAGES = 100_000;
+
 export function pollBackfill<TClient, TCursor, TPage, TItem>(
   config: PollBackfillConfig<TClient, TCursor, TPage, TItem>,
 ): (ctx: DefinedAdapterContext<TClient>, args: { since: Date }, emit: EmitFunc) => Promise<void> {
@@ -105,7 +107,23 @@ export function pollBackfill<TClient, TCursor, TPage, TItem>(
       state.cursor = await config.initialCursor({ ctx, connectionId: state.connectionId, since: args.since });
     }
 
-    while (!ctx.signal.aborted) {
+    const seen = new Set<TCursor>();
+    for (let pages = 0; !ctx.signal.aborted; pages++) {
+      if (pages >= MAX_BACKFILL_PAGES) {
+        throw new Error(`backfill page limit reached (${MAX_BACKFILL_PAGES}) with more pages pending`);
+      }
+      // Cursorless sources may advance internally. Opaque mutable objects have no
+      // generic value equality, so the page ceiling also bounds those sources.
+      if (config.pageCursor || config.nextCursor) {
+        const cursor = state.cursor;
+        if (pages > 0 && cursor == null) {
+          throw new Error("missing backfill cursor");
+        }
+        if (cursor != null && typeof cursor !== "object" && typeof cursor !== "function") {
+          if (seen.has(cursor)) throw new Error("backfill cursor repeated");
+          seen.add(cursor);
+        }
+      }
       const page = await config.poll({ ...state, since: args.since, signal: ctx.signal });
       const { itemCount } = await emitPage(config, state, page, emit);
       const hasMore = config.hasMore

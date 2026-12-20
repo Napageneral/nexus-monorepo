@@ -121,6 +121,8 @@ func PollMonitor[T any](config PollConfig[T]) func(ctx context.Context, connecti
 	}
 }
 
+const maxBackfillPages = 100_000
+
 type PollBackfillConfig[T any] struct {
 	InitialCursor time.Time
 	Fetch         func(ctx context.Context, cursor time.Time, since time.Time) (records []T, newCursor time.Time, done bool, err error)
@@ -133,7 +135,17 @@ func PollBackfill[T any](config PollBackfillConfig[T]) func(ctx context.Context,
 			cursor = since
 		}
 
+		seen := make(map[time.Time]struct{})
 		for ctx.Err() == nil {
+			if len(seen) >= maxBackfillPages {
+				return fmt.Errorf("backfill page limit reached (%d) with more pages pending", maxBackfillPages)
+			}
+			// Compare instants independently of location and monotonic clock metadata.
+			key := cursor.UTC()
+			if _, repeated := seen[key]; repeated {
+				return fmt.Errorf("backfill cursor repeated")
+			}
+			seen[key] = struct{}{}
 			records, newCursor, done, err := config.Fetch(ctx, cursor, since)
 			if err != nil {
 				return err
