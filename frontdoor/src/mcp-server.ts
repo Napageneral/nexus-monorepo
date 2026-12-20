@@ -2,7 +2,7 @@
 // MCP (Model Context Protocol) Server — JSON-RPC 2.0 over HTTP
 // ---------------------------------------------------------------------------
 
-import type { FrontdoorStore, ServerRecord, CreditBalanceRecord } from "./frontdoor-store.js";
+import type { FrontdoorStore, ServerRecord } from "./frontdoor-store.js";
 import type { CloudProvider, ServerPlan } from "./cloud-provider.js";
 import type { FrontdoorConfig, SessionRecord } from "./types.js";
 
@@ -111,7 +111,6 @@ const PARSE_ERROR = -32700;
 const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
-const INTERNAL_ERROR = -32603;
 
 // ---------------------------------------------------------------------------
 // Helpers

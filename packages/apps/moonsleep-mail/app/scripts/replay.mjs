@@ -39,7 +39,7 @@ export async function replay(handlers) {
           if (seen.has(params.idempotency_key)) throw new Error("idempotency_key_payload_mismatch");
           seen.add(params.idempotency_key);
           return { run: { id: "run-" + seen.size } };
-        case "communications.messages.observe":
+        case "communications.messages.observe": {
           const replayed = seen.has(params.projection_record_id);
           seen.add(params.projection_record_id);
           return {
@@ -48,6 +48,7 @@ export async function replay(handlers) {
             became_current: !replayed,
             replayed,
           };
+        }
         default:
           throw new Error(method);
       }

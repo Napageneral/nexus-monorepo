@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { AdapterInboundRecordSchema } from "@nexus-project/adapter-sdk-ts";
-import type { CustodyDocument, FlexportBundle, FlexportNetwork } from "./client.ts";
+import type { CustodyDocument, FlexportBundle, FlexportNetwork, FlexportRow } from "./client.ts";
 import {
   bundleAttachments,
   bundleSnapshot,
@@ -16,11 +16,23 @@ import {
   stableJson,
 } from "./records.ts";
 
-const fixtures = JSON.parse(
+type ShipmentRow = FlexportRow & { shipment?: { id: number } };
+
+const fixtures: {
+  shipments: [FlexportRow, ...FlexportRow[]];
+  containers: ShipmentRow[];
+  legs: ShipmentRow[];
+  customs_entries: ShipmentRow[];
+  invoices: ShipmentRow[];
+  documents: ShipmentRow[];
+  container_legs: Array<FlexportRow & { leg?: { id: number } }>;
+  events: Array<FlexportRow & { data?: ShipmentRow }>;
+  network: FlexportNetwork;
+} = JSON.parse(
   readFileSync(resolve(import.meta.dirname, "../testdata/fixtures/flexport.json"), "utf8"),
 );
 
-function own(rows: Array<Record<string, any>>): Array<Record<string, any>> {
+function own(rows: ShipmentRow[]): ShipmentRow[] {
   return rows.filter((row) => row.shipment?.id === 1234567);
 }
 
@@ -32,8 +44,8 @@ function fixtureBundle(): FlexportBundle {
     customs_entries: own(structuredClone(fixtures.customs_entries)),
     invoices: own(structuredClone(fixtures.invoices)),
     documents: own(structuredClone(fixtures.documents)),
-    container_legs: structuredClone(fixtures.container_legs).filter((row: Record<string, any>) => row.leg?.id === 22),
-    events: structuredClone(fixtures.events).filter((row: Record<string, any>) => row.data?.shipment?.id === 1234567),
+    container_legs: structuredClone(fixtures.container_legs).filter((row) => row.leg?.id === 22),
+    events: structuredClone(fixtures.events).filter((row) => row.data?.shipment?.id === 1234567),
   };
 }
 

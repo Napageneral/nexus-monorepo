@@ -133,7 +133,7 @@ export type PartnerWorkspaceProjection = {
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9:._@/+\-$]{0,511}$/;
-const OPAQUE_PROVIDER_ID = /^[^\u0000-\u001f\u007f]+$/u;
+const OPAQUE_PROVIDER_ID = /^[ -~\u0080-\u{10ffff}]+$/u;
 const LABEL = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 function requireText(value: string, field: string, maxBytes: number): string {

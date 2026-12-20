@@ -46,10 +46,10 @@ const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "mif1", "msf1"]);
  * stops the whole capture until a person intervenes (2026-11-17: one legacy
  * .xls stopped MoonSleep's Alibaba capture for 16 hours).
  */
-export function normalizeAlibabaAttachmentMime(
+export const normalizeAlibabaAttachmentMime: (
   bytes: Buffer,
-  _providerContentType: string | null | undefined,
-): AlibabaAttachmentMime {
+  providerContentType: string | null | undefined,
+) => AlibabaAttachmentMime = (bytes) => {
   // Alibaba download metadata is advisory and is known to mislabel valid
   // sealed evidence, so the adapter emits the byte-derived MIME without
   // letting transport metadata veto or rename immutable evidence.
@@ -58,7 +58,7 @@ export function normalizeAlibabaAttachmentMime(
   } catch {
     return MIME.OCTET_STREAM;
   }
-}
+};
 
 export function detectAlibabaAttachmentMime(bytes: Buffer): AlibabaAttachmentMime | undefined {
   if (hasPrefix(bytes, Buffer.from([0xff, 0xd8, 0xff]))) return MIME.JPEG;

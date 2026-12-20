@@ -81,7 +81,7 @@ function genericGraphqlResponse() {
   };
 }
 
-function genericGraphqlParams(rootType) {
+function genericGraphqlParams() {
   return {
     type: "object",
     properties: {
@@ -109,7 +109,7 @@ function materializeGenericBackbone(namespace, genericBackbone) {
       rootType: "query",
       field: "*",
       action: "read",
-      params: genericGraphqlParams("query"),
+      params: genericGraphqlParams(),
       response: genericGraphqlResponse(),
       connection_required: true,
       mutates_remote: false,
@@ -135,7 +135,7 @@ function materializeGenericBackbone(namespace, genericBackbone) {
       rootType: "mutation",
       field: "*",
       action: "write",
-      params: genericGraphqlParams("mutation"),
+      params: genericGraphqlParams(),
       response: genericGraphqlResponse(),
       connection_required: true,
       mutates_remote: true,

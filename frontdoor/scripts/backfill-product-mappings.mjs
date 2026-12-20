@@ -377,12 +377,13 @@ function main() {
         workspaceDb.exec("COMMIT");
         autoprovisionDb.exec("COMMIT");
       } catch (error) {
-        try {
-          workspaceDb.exec("ROLLBACK");
-        } catch {}
-        try {
-          autoprovisionDb.exec("ROLLBACK");
-        } catch {}
+        for (const db of [workspaceDb, autoprovisionDb]) {
+          try {
+            db.exec("ROLLBACK");
+          } catch {
+            // Either transaction may already have committed. Preserve the original error.
+          }
+        }
         throw error;
       }
     }

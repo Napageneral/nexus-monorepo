@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { waitForConsoleReady, screenshot, navigateToTab, setupConsoleErrorCapture } from './helpers';
 
 test.describe('OCI-002: Shell and Navigation', () => {
+  const tabs = ['Connectors', 'Agents', 'Monitor', 'Jobs', 'Records', 'Identity', 'Memory'];
   let consoleErrors: string[];
 
   test.beforeEach(async ({ page }) => {
@@ -20,8 +21,6 @@ test.describe('OCI-002: Shell and Navigation', () => {
   });
 
   test('all navigation tabs are present', async ({ page }) => {
-    const tabs = ['Connectors', 'Agents', 'Monitor', 'Jobs', 'Records', 'Identity', 'Memory'];
-
     for (const tab of tabs) {
       await expect(page.locator(`.console-nav-tab:has-text("${tab}"), .v2-nav-tab:has-text("${tab}")`)).toBeVisible();
     }
@@ -30,17 +29,7 @@ test.describe('OCI-002: Shell and Navigation', () => {
   });
 
   test('clicking each tab navigates to correct page', async ({ page }) => {
-    const tabPages = [
-      { tab: 'Connectors', title: 'Connectors' },
-      { tab: 'Agents', title: 'Agents' },
-      { tab: 'Monitor', title: 'Monitor' },
-      { tab: 'Jobs', title: 'Jobs' },
-      { tab: 'Records', title: 'Records' },
-      { tab: 'Identity', title: /Entities|Identity/ },
-      { tab: 'Memory', title: 'Memory' },
-    ];
-
-    for (const { tab, title } of tabPages) {
+    for (const tab of tabs) {
       await navigateToTab(page, tab);
       // Verify page content loaded — different pages have different structures
       await page.waitForTimeout(500);
