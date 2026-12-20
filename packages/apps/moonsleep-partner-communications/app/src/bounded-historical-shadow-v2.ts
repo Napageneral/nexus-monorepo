@@ -370,48 +370,68 @@ function failureCode(error: unknown): string {
   return "shadow_member_processing_failed";
 }
 
-function recordCompletedMember(
+function recordMember(
   db: DatabaseSync,
   cohortId: string,
   ordinal: number,
   member: PartnerShadowV2MemberRequest,
-  memberReceipt: PartnerShadowReceipt,
+  outcome: { comparison: ComparisonRow; receiptSha256: string } | { error: unknown },
 ): void {
-  const comparison = comparisonFor(member, memberReceipt);
   const now = Date.now();
+  const completed = "comparison" in outcome;
+  const ref = completed ? outcome.comparison.member_ref_sha256 : memberRef(member);
+  const memberKey = [cohortId, ordinal, ref] as const;
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(
       `INSERT INTO partner_shadow_member_progress (
          cohort_id, member_ordinal, member_ref_sha256, status,
          member_receipt_sha256, created_at, updated_at
-       ) VALUES (?, ?, ?, 'completed', ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      cohortId,
-      ordinal,
-      comparison.member_ref_sha256,
-      memberReceipt.receipt_sha256,
+      ...memberKey,
+      completed ? "completed" : "dead_lettered",
+      completed ? outcome.receiptSha256 : null,
       now,
       now,
     );
-    db.prepare(
-      `INSERT INTO partner_shadow_comparison_ledger (
-         cohort_id, member_ordinal, member_ref_sha256, subject_ref_sha256,
-         old_projection_sha256, candidate_projection_sha256,
-         differing_fields_json, review_required,
-         active_projection_write_authority, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-    ).run(
-      cohortId,
-      ordinal,
-      comparison.member_ref_sha256,
-      comparison.subject_ref_sha256,
-      comparison.old_projection_sha256,
-      comparison.candidate_projection_sha256,
-      comparison.differing_fields_json,
-      comparison.review_required,
-      now,
-    );
+    if (completed) {
+      const { comparison } = outcome;
+      db.prepare(
+        `INSERT INTO partner_shadow_comparison_ledger (
+           cohort_id, member_ordinal, member_ref_sha256, subject_ref_sha256,
+           old_projection_sha256, candidate_projection_sha256,
+           differing_fields_json, review_required,
+           active_projection_write_authority, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      ).run(
+        ...memberKey,
+        comparison.subject_ref_sha256,
+        comparison.old_projection_sha256,
+        comparison.candidate_projection_sha256,
+        comparison.differing_fields_json,
+        comparison.review_required,
+        now,
+      );
+    } else {
+      const { error } = outcome;
+      const message = error instanceof Error ? error.message : String(error);
+      db.prepare(
+        `INSERT INTO partner_shadow_dead_letters (
+           cohort_id, member_ordinal, member_ref_sha256,
+           source_revision_ref_sha256, identity_receipt_ref_sha256,
+           error_code, error_sha256, attempt_count, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      ).run(
+        ...memberKey,
+        digest(member.revision_id),
+        digest(member.identity_receipt_id),
+        failureCode(error),
+        digest(message),
+        now,
+        now,
+      );
+    }
     db.prepare(
       `UPDATE partner_shadow_runs
           SET next_member_ordinal = ?, updated_at = ?
@@ -421,53 +441,6 @@ function recordCompletedMember(
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
-  }
-}
-
-function recordDeadLetter(
-  db: DatabaseSync,
-  cohortId: string,
-  ordinal: number,
-  member: PartnerShadowV2MemberRequest,
-  error: unknown,
-): void {
-  const now = Date.now();
-  const message = error instanceof Error ? error.message : String(error);
-  const memberRefSha256 = memberRef(member);
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.prepare(
-      `INSERT INTO partner_shadow_member_progress (
-         cohort_id, member_ordinal, member_ref_sha256, status,
-         member_receipt_sha256, created_at, updated_at
-       ) VALUES (?, ?, ?, 'dead_lettered', NULL, ?, ?)`,
-    ).run(cohortId, ordinal, memberRefSha256, now, now);
-    db.prepare(
-      `INSERT INTO partner_shadow_dead_letters (
-         cohort_id, member_ordinal, member_ref_sha256,
-         source_revision_ref_sha256, identity_receipt_ref_sha256,
-         error_code, error_sha256, attempt_count, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-    ).run(
-      cohortId,
-      ordinal,
-      memberRefSha256,
-      digest(member.revision_id),
-      digest(member.identity_receipt_id),
-      failureCode(error),
-      digest(message),
-      now,
-      now,
-    );
-    db.prepare(
-      `UPDATE partner_shadow_runs
-          SET next_member_ordinal = ?, updated_at = ?
-        WHERE cohort_id = ?`,
-    ).run(ordinal + 1, now, cohortId);
-    db.exec("COMMIT");
-  } catch (writeError) {
-    db.exec("ROLLBACK");
-    throw writeError;
   }
 }
 
@@ -629,21 +602,12 @@ export async function runPartnerBoundedHistoricalShadowV2(input: {
         },
         identityBindings: new Map([[member.revision_id, binding]]),
       });
-      recordCompletedMember(
-        input.shadowMemoryDb,
-        stableRequest.cohort_id,
-        ordinal,
-        member,
-        memberReceipt,
-      );
+      recordMember(input.shadowMemoryDb, stableRequest.cohort_id, ordinal, member, {
+        comparison: comparisonFor(member, memberReceipt),
+        receiptSha256: memberReceipt.receipt_sha256,
+      });
     } catch (error) {
-      recordDeadLetter(
-        input.shadowMemoryDb,
-        stableRequest.cohort_id,
-        ordinal,
-        member,
-        error,
-      );
+      recordMember(input.shadowMemoryDb, stableRequest.cohort_id, ordinal, member, { error });
     }
     terminalMembersThisInvocation += 1;
     if (

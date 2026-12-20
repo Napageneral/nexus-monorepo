@@ -301,25 +301,6 @@ function parseOidcMappings(raw: unknown): OidcMapping[] {
   return mappings;
 }
 
-function parseSecretMap(raw: unknown): Map<string, string> {
-  const parsed = new Map<string, string>();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return parsed;
-  }
-  for (const [key, value] of Object.entries(raw)) {
-    const kid = key.trim();
-    if (!kid) {
-      continue;
-    }
-    const secret = readString(value, "");
-    if (!secret) {
-      continue;
-    }
-    parsed.set(kid, secret);
-  }
-  return parsed;
-}
-
 function parseSecretMapEnv(raw: string | undefined): Map<string, string> {
   const parsed = new Map<string, string>();
   if (!raw || !raw.trim()) {
@@ -329,7 +310,7 @@ function parseSecretMapEnv(raw: string | undefined): Map<string, string> {
   if (input.startsWith("{")) {
     try {
       const json = JSON.parse(input) as unknown;
-      return parseSecretMap(json);
+      return parseStringMap(json);
     } catch {
       return parsed;
     }
@@ -352,9 +333,16 @@ type ParsedRateLimit = {
   blockSeconds: number;
 };
 
+const RATE_DEFAULTS = {
+  loginAttempts: { windowSeconds: 60, maxAttempts: 30, blockSeconds: 60 },
+  loginFailures: { windowSeconds: 15 * 60, maxAttempts: 8, blockSeconds: 15 * 60 },
+  tokenEndpoints: { windowSeconds: 60, maxAttempts: 120, blockSeconds: 60 },
+  proxyRequests: { windowSeconds: 60, maxAttempts: 1000, blockSeconds: 30 },
+};
+
 function parseRateLimit(raw: unknown, defaults: ParsedRateLimit): ParsedRateLimit {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return defaults;
+    return { ...defaults };
   }
   const record = raw as Record<string, unknown>;
   return {
@@ -461,26 +449,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfi
     env.FRONTDOOR_SECURITY_HSTS_PRELOAD,
     readBoolean(raw.security?.hsts?.preload, true),
   );
-  const sessionStorePathRaw = readString(
-    env.FRONTDOOR_SESSION_STORE_PATH,
-    readString(raw.session?.storePath, ""),
-  );
-  const sessionStorePath = sessionStorePathRaw
-    ? path.isAbsolute(sessionStorePathRaw)
-      ? sessionStorePathRaw
-      : path.resolve(configDir, sessionStorePathRaw)
-    : undefined;
-  const frontdoorStorePathRaw = readString(
-    env.FRONTDOOR_STORE_PATH,
-    readString(raw.frontdoor?.storePath, ""),
-  );
-  const frontdoorStorePath = frontdoorStorePathRaw
-    ? path.isAbsolute(frontdoorStorePathRaw)
-      ? frontdoorStorePathRaw
-      : path.resolve(configDir, frontdoorStorePathRaw)
-    : sessionStorePath
-      ? path.resolve(path.dirname(sessionStorePath), "frontdoor.db")
-      : path.resolve(configDir, "frontdoor.db");
+  function storePath(override: unknown, configured: unknown): string | undefined {
+    const value = readString(override, readString(configured, ""));
+    if (!value) return undefined;
+    return path.isAbsolute(value) ? value : path.resolve(configDir, value);
+  }
+  const sessionStorePath = storePath(env.FRONTDOOR_SESSION_STORE_PATH, raw.session?.storePath);
+  const storeDir = sessionStorePath ? path.dirname(sessionStorePath) : configDir;
+  const frontdoorStorePath =
+    storePath(env.FRONTDOOR_STORE_PATH, raw.frontdoor?.storePath) ?? path.resolve(storeDir, "frontdoor.db");
   const runtimeTokenIssuer = readString(
     env.FRONTDOOR_RUNTIME_TOKEN_ISSUER,
     readString(raw.runtimeToken?.issuer, baseUrl),
@@ -490,7 +467,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfi
     readString(raw.runtimeToken?.audience, "runtime-api"),
   );
   const runtimeTokenKeysFromEnv = parseSecretMapEnv(env.FRONTDOOR_RUNTIME_TOKEN_SECRETS_JSON);
-  const runtimeTokenKeysFromConfig = parseSecretMap(raw.runtimeToken?.keys);
+  const runtimeTokenKeysFromConfig = parseStringMap(raw.runtimeToken?.keys);
   const runtimeTokenKeys =
     runtimeTokenKeysFromEnv.size > 0 ? runtimeTokenKeysFromEnv : runtimeTokenKeysFromConfig;
   const runtimeTokenActiveKid =
@@ -519,27 +496,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfi
     env.FRONTDOOR_RUNTIME_REFRESH_TTL_SECONDS,
     readNumber(raw.runtimeToken?.refreshTtlSeconds, 30 * 24 * 60 * 60),
   );
+  const limits = raw.security?.rateLimits;
   const rateLimits = {
-    loginAttempts: parseRateLimit(raw.security?.rateLimits?.loginAttempts, {
-      windowSeconds: 60,
-      maxAttempts: 30,
-      blockSeconds: 60,
-    }),
-    loginFailures: parseRateLimit(raw.security?.rateLimits?.loginFailures, {
-      windowSeconds: 15 * 60,
-      maxAttempts: 8,
-      blockSeconds: 15 * 60,
-    }),
-    tokenEndpoints: parseRateLimit(raw.security?.rateLimits?.tokenEndpoints, {
-      windowSeconds: 60,
-      maxAttempts: 120,
-      blockSeconds: 60,
-    }),
-    proxyRequests: parseRateLimit(raw.security?.rateLimits?.proxyRequests, {
-      windowSeconds: 60,
-      maxAttempts: 1000,
-      blockSeconds: 30,
-    }),
+    loginAttempts: parseRateLimit(limits?.loginAttempts, RATE_DEFAULTS.loginAttempts),
+    loginFailures: parseRateLimit(limits?.loginFailures, RATE_DEFAULTS.loginFailures),
+    tokenEndpoints: parseRateLimit(limits?.tokenEndpoints, RATE_DEFAULTS.tokenEndpoints),
+    proxyRequests: parseRateLimit(limits?.proxyRequests, RATE_DEFAULTS.proxyRequests),
   };
 
   const tenants = parseTenants(raw.tenants);
@@ -583,17 +545,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfi
     String(env.FRONTDOOR_AUTOPROVISION_ENABLED ?? String(raw.autoProvision?.enabled ?? "false"))
       .toLowerCase()
       .trim() === "true";
-  const autoProvisionStorePathRaw = readString(
-    env.FRONTDOOR_AUTOPROVISION_STORE_PATH,
-    readString(raw.autoProvision?.storePath, ""),
-  );
-  const autoProvisionStorePath = autoProvisionStorePathRaw
-    ? path.isAbsolute(autoProvisionStorePathRaw)
-      ? autoProvisionStorePathRaw
-      : path.resolve(configDir, autoProvisionStorePathRaw)
-    : sessionStorePath
-      ? path.resolve(path.dirname(sessionStorePath), "frontdoor-autoprovision.db")
-      : path.resolve(configDir, "frontdoor-autoprovision.db");
+  const autoProvisionStorePath =
+    storePath(env.FRONTDOOR_AUTOPROVISION_STORE_PATH, raw.autoProvision?.storePath) ??
+    path.resolve(storeDir, "frontdoor-autoprovision.db");
   const autoProvisionProviders = parseStringArray(raw.autoProvision?.providers).map((item) =>
     item.toLowerCase(),
   );

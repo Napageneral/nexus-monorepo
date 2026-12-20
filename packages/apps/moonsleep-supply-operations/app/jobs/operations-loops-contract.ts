@@ -79,13 +79,9 @@ export function isProfileCounterpartyClass<C extends string>(
 }
 
 export function emailDomain(email: string | null | undefined): string {
-  const at = (email ?? "").toLowerCase().trim().lastIndexOf("@");
-  return at >= 0
-    ? (email ?? "")
-        .toLowerCase()
-        .trim()
-        .slice(at + 1)
-    : "";
+  const normalized = (email ?? "").toLowerCase().trim();
+  const at = normalized.lastIndexOf("@");
+  return at >= 0 ? normalized.slice(at + 1) : "";
 }
 
 /**
@@ -126,35 +122,38 @@ export function loopIdForKey(key: string): string {
   return `loop_${digest.slice(0, 40)}`;
 }
 
+function loopSchemaFields<C extends string>(classes: readonly C[]) {
+  return {
+    recordKeys: ["record_id", "direction"],
+    record: {
+      record_id: { type: "string", minLength: 1 },
+      direction: { type: "string", enum: ["inbound", "outbound"] },
+    },
+    detailKeys: ["counterparty_email", "counterparty_class", "subject", "occurred_at"],
+    details: {
+      counterparty_email: { type: "string", minLength: 1 },
+      counterparty_class: { type: "string", enum: [...classes] },
+      subject: { type: "string" },
+      occurred_at: { type: "integer", minimum: 0 },
+    },
+  } as const;
+}
+
 /** The message Fact profile's schema for a profile's counterparty vocabulary. */
 export function loopMessageFactSchema<C extends string>(
   profile: Pick<OperationsLoopProfile<C>, "counterpartyClasses">,
 ) {
+  const fields = loopSchemaFields(profile.counterpartyClasses);
   return {
     type: "object",
     additionalProperties: false,
-    required: [
-      "record_id",
-      "direction",
-      "platform",
-      "counterparty_email",
-      "counterparty_class",
-      "subject",
-      "occurred_at",
-    ],
+    required: [...fields.recordKeys, "platform", ...fields.detailKeys],
     properties: {
-      record_id: { type: "string", minLength: 1 },
-      direction: { type: "string", enum: ["inbound", "outbound"] },
+      ...fields.record,
       platform: { type: "string", minLength: 1 },
       mailbox: { type: ["string", "null"] },
       thread_id: { type: ["string", "null"] },
-      counterparty_email: { type: "string", minLength: 1 },
-      counterparty_class: {
-        type: "string",
-        enum: [...profile.counterpartyClasses],
-      },
-      subject: { type: "string" },
-      occurred_at: { type: "integer", minimum: 0 },
+      ...fields.details,
     },
   } as const;
 }
@@ -163,32 +162,16 @@ export function loopMessageFactSchema<C extends string>(
 export function loopEventObservationSchema<C extends string>(
   profile: Pick<OperationsLoopProfile<C>, "counterpartyClasses" | "ballValues">,
 ) {
+  const fields = loopSchemaFields(profile.counterpartyClasses);
   return {
     type: "object",
     additionalProperties: false,
-    required: [
-      "loop_id",
-      "event",
-      "record_id",
-      "direction",
-      "counterparty_email",
-      "counterparty_class",
-      "subject",
-      "occurred_at",
-      "ball",
-    ],
+    required: ["loop_id", "event", ...fields.recordKeys, ...fields.detailKeys, "ball"],
     properties: {
       loop_id: { type: "string", minLength: 1 },
       event: { type: "string", enum: [...LOOP_EVENT_VALUES] },
-      record_id: { type: "string", minLength: 1 },
-      direction: { type: "string", enum: ["inbound", "outbound"] },
-      counterparty_email: { type: "string", minLength: 1 },
-      counterparty_class: {
-        type: "string",
-        enum: [...profile.counterpartyClasses],
-      },
-      subject: { type: "string" },
-      occurred_at: { type: "integer", minimum: 0 },
+      ...fields.record,
+      ...fields.details,
       ball: { type: "string", enum: [...profile.ballValues] },
       run_id: { type: ["string", "null"] },
       triage: { type: ["string", "null"] },
