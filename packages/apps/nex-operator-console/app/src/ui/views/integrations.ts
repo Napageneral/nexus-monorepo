@@ -78,38 +78,21 @@ function methodChipLabel(type: AdapterAuthMethodType): string {
   return "File Upload";
 }
 
+const BUSY_LABELS = new Map([
+  ["oauth_start", "Starting OAuth…"],
+  ["custom_start", "Starting setup…"],
+  ["custom_submit", "Submitting…"],
+  ["custom_status", "Checking…"],
+  ["custom_cancel", "Cancelling…"],
+  ["test", "Testing…"],
+  ["backfill", "Backfilling…"],
+  ["livesync_on", "Enabling livesync…"],
+  ["livesync_off", "Disabling livesync…"],
+  ["disconnect", "Disconnecting…"],
+]);
+
 function busyLabel(action: string): string {
-  if (action === "oauth_start") {
-    return "Starting OAuth…";
-  }
-  if (action === "custom_start") {
-    return "Starting setup…";
-  }
-  if (action === "custom_submit") {
-    return "Submitting…";
-  }
-  if (action === "custom_status") {
-    return "Checking…";
-  }
-  if (action === "custom_cancel") {
-    return "Cancelling…";
-  }
-  if (action === "test") {
-    return "Testing…";
-  }
-  if (action === "backfill") {
-    return "Backfilling…";
-  }
-  if (action === "livesync_on") {
-    return "Enabling livesync…";
-  }
-  if (action === "livesync_off") {
-    return "Disabling livesync…";
-  }
-  if (action === "disconnect") {
-    return "Disconnecting…";
-  }
-  return "Working…";
+  return BUSY_LABELS.get(action) ?? "Working…";
 }
 
 function renderPendingField(field: AdapterAuthField) {

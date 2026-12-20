@@ -28,14 +28,8 @@ const TAB_PATHS: Record<Tab, string> = {
 
 const PATH_TO_TAB = new Map(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as Tab]));
 const MOUNTED_TAB_PATHS: Record<Tab, string> = {
-  home: "/home",
+  ...TAB_PATHS,
   console: "/chat",
-  identity: "/identity",
-  agents: "/agents",
-  operations: "/operations",
-  memory: "/memory",
-  integrations: "/integrations",
-  system: "/system",
 };
 const MOUNTED_PATH_TO_TAB = new Map(
   Object.entries(MOUNTED_TAB_PATHS).map(([tab, route]) => [route, tab as Tab]),
@@ -177,71 +171,61 @@ export function inferBasePathFromPathname(pathname: string): string {
 
 // ─── Tab display metadata ────────────────────────────────────────────────
 
+const TAB_DISPLAY = {
+  home: {
+    icon: "barChart",
+    title: "Home",
+    subtitle: "Operator inbox for issues, merges, failures, and review work.",
+  },
+  console: {
+    icon: "terminal",
+    title: "Console",
+    subtitle: "Conversation-first operator workspace with lower-level runtime context.",
+  },
+  identity: {
+    icon: "users",
+    title: "Identity",
+    subtitle: "Entities, contacts, channels, groups, policies, and merge review.",
+  },
+  agents: {
+    icon: "bot",
+    title: "Agents",
+    subtitle: "Agents, prompts, workspaces, files, config, and tool permissions.",
+  },
+  operations: {
+    icon: "fileText",
+    title: "Operations",
+    subtitle: "Queue, runs, jobs, DAGs, and schedules in one execution domain.",
+  },
+  memory: {
+    icon: "brain",
+    title: "Memory",
+    subtitle: "Observations, facts, models, review, and source lineage.",
+  },
+  integrations: {
+    icon: "plug",
+    title: "Integrations",
+    subtitle: "Integrations, connections, credentials, and installed app surfaces.",
+  },
+  system: {
+    icon: "settings",
+    title: "System",
+    subtitle: "Runtime health, sessions, logs, debug, access, and config.",
+  },
+} as const satisfies Record<Tab, { icon: IconName; title: string; subtitle: string }>;
+
+function displayForTab(tab: Tab) {
+  return typeof tab === "string" && Object.hasOwn(TAB_DISPLAY, tab) ? TAB_DISPLAY[tab] : undefined;
+}
+
 export function iconForTab(tab: Tab): IconName {
-  switch (tab) {
-    case "home":
-      return "barChart";
-    case "console":
-      return "terminal";
-    case "identity":
-      return "users";
-    case "agents":
-      return "bot";
-    case "operations":
-      return "fileText";
-    case "integrations":
-      return "plug";
-    case "memory":
-      return "brain";
-    case "system":
-      return "settings";
-    default:
-      return "folder";
-  }
+  return displayForTab(tab)?.icon ?? "folder";
 }
 
 export function titleForTab(tab: Tab) {
-  switch (tab) {
-    case "home":
-      return "Home";
-    case "console":
-      return "Console";
-    case "identity":
-      return "Identity";
-    case "agents":
-      return "Agents";
-    case "operations":
-      return "Operations";
-    case "memory":
-      return "Memory";
-    case "integrations":
-      return "Integrations";
-    case "system":
-      return "System";
-    default:
-      return "Control";
-  }
+  return displayForTab(tab)?.title ?? "Control";
 }
 
 export function subtitleForTab(tab: Tab) {
-  switch (tab) {
-    case "home":
-      return "Operator inbox for issues, merges, failures, and review work.";
-    case "console":
-      return "Conversation-first operator workspace with lower-level runtime context.";
-    case "identity":
-      return "Entities, contacts, channels, groups, policies, and merge review.";
-    case "agents":
-      return "Agents, prompts, workspaces, files, config, and tool permissions.";
-    case "operations":
-      return "Queue, runs, jobs, DAGs, and schedules in one execution domain.";
-    case "memory":
-      return "Observations, facts, models, review, and source lineage.";
-    case "integrations":
-      return "Integrations, connections, credentials, and installed app surfaces.";
-    case "system":
-      return "Runtime health, sessions, logs, debug, access, and config.";
-    default:
-      return "";
-  }
+  return displayForTab(tab)?.subtitle ?? "";
 }

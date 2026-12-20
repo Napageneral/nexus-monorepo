@@ -44,19 +44,11 @@ export type IngressCredentialsState = {
 };
 
 function normalizeScopes(value: string): string[] {
-  const seen = new Set<string>();
   const scopes = value
     .split(/[\s,]+/g)
     .map((entry) => entry.trim())
-    .filter(Boolean)
-    .filter((entry) => {
-      if (seen.has(entry)) {
-        return false;
-      }
-      seen.add(entry);
-      return true;
-    });
-  return scopes;
+    .filter(Boolean);
+  return [...new Set(scopes)];
 }
 
 function parseExpiresAt(value: string): number | null | undefined {
@@ -181,7 +173,11 @@ export async function createIngressCredential(state: IngressCredentialsState) {
   }
 }
 
-export async function revokeIngressCredential(state: IngressCredentialsState, id: string) {
+async function updateIngressCredential(
+  state: IngressCredentialsState,
+  id: string,
+  action: "Revoke" | "Rotate",
+) {
   if (!state.client || !state.connected) {
     return;
   }
@@ -192,13 +188,22 @@ export async function revokeIngressCredential(state: IngressCredentialsState, id
   if (state.ingressCredentialBusyId) {
     return;
   }
-  if (!window.confirm(`Revoke ingress credential ${tokenId}?`)) {
+  if (!window.confirm(`${action} ingress credential ${tokenId}?`)) {
     return;
   }
   state.ingressCredentialBusyId = tokenId;
   state.ingressCredentialsError = null;
   try {
-    await state.client.request("auth.tokens.revoke", { id: tokenId });
+    if (action === "Revoke") {
+      await state.client.request("auth.tokens.revoke", { id: tokenId });
+    } else {
+      const res = await state.client.request<IngressCredentialsRotatePayload>("auth.tokens.rotate", {
+        id: tokenId,
+      });
+      if (res?.ok === true && typeof res.token === "string" && res.token.trim()) {
+        revealToken("Rotated ingress token", res.token);
+      }
+    }
     await loadIngressCredentials(state, { quiet: true });
   } catch (err) {
     state.ingressCredentialsError = String(err);
@@ -207,33 +212,10 @@ export async function revokeIngressCredential(state: IngressCredentialsState, id
   }
 }
 
-export async function rotateIngressCredential(state: IngressCredentialsState, id: string) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  const tokenId = id.trim();
-  if (!tokenId) {
-    return;
-  }
-  if (state.ingressCredentialBusyId) {
-    return;
-  }
-  if (!window.confirm(`Rotate ingress credential ${tokenId}?`)) {
-    return;
-  }
-  state.ingressCredentialBusyId = tokenId;
-  state.ingressCredentialsError = null;
-  try {
-    const res = await state.client.request<IngressCredentialsRotatePayload>("auth.tokens.rotate", {
-      id: tokenId,
-    });
-    if (res?.ok === true && typeof res.token === "string" && res.token.trim()) {
-      revealToken("Rotated ingress token", res.token);
-    }
-    await loadIngressCredentials(state, { quiet: true });
-  } catch (err) {
-    state.ingressCredentialsError = String(err);
-  } finally {
-    state.ingressCredentialBusyId = null;
-  }
+export function revokeIngressCredential(state: IngressCredentialsState, id: string) {
+  return updateIngressCredential(state, id, "Revoke");
+}
+
+export function rotateIngressCredential(state: IngressCredentialsState, id: string) {
+  return updateIngressCredential(state, id, "Rotate");
 }
