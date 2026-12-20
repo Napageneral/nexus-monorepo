@@ -73,6 +73,12 @@ function renderDetailTabs(activeTab: AgentDetailTab, onTabChange: (tab: AgentDet
 
 // ─── Settings sections ───────────────────────────────────────────────
 
+const channels = [
+  { name: "Telegram", color: "#0088cc", status: "4 /281", action: "Connect", variant: "primary" },
+  { name: "Slack", color: "#4A154B", status: "0 /0", action: "Connect", variant: "primary" },
+  { name: "WhatsApp", color: "#25D366", status: "Coming soon...", action: "Configure", variant: "secondary" },
+];
+
 function renderSettingsTab(onModalChange: (modal: AgentDetailModal) => void) {
   return html`
     <!-- TRIGGERS -->
@@ -153,44 +159,20 @@ function renderSettingsTab(onModalChange: (modal: AgentDetailModal) => void) {
     <div class="console-agent-section">
       <div class="console-agent-section-label">Channels</div>
 
-      <div class="console-card console-agent-channel-card">
-        <div class="console-row-between">
-          <div class="console-row" style="gap: var(--console-space-3);">
-            <div class="console-agent-channel-icon" style="background: #0088cc;">T</div>
-            <div>
-              <div class="console-strong">Telegram</div>
-              <div class="console-muted" style="font-size: var(--console-text-2xs);">4 /281</div>
+      ${channels.map(({ name, color, status, action, variant }) => html`
+        <div class="console-card console-agent-channel-card">
+          <div class="console-row-between">
+            <div class="console-row" style="gap: var(--console-space-3);">
+              <div class="console-agent-channel-icon" style="background: ${color};">${name[0]}</div>
+              <div>
+                <div class="console-strong">${name}</div>
+                <div class="console-muted" style="font-size: var(--console-text-2xs);">${status}</div>
+              </div>
             </div>
+            <button class="console-btn console-btn--${variant} console-btn--sm">${action}</button>
           </div>
-          <button class="console-btn console-btn--primary console-btn--sm">Connect</button>
         </div>
-      </div>
-
-      <div class="console-card console-agent-channel-card">
-        <div class="console-row-between">
-          <div class="console-row" style="gap: var(--console-space-3);">
-            <div class="console-agent-channel-icon" style="background: #4A154B;">S</div>
-            <div>
-              <div class="console-strong">Slack</div>
-              <div class="console-muted" style="font-size: var(--console-text-2xs);">0 /0</div>
-            </div>
-          </div>
-          <button class="console-btn console-btn--primary console-btn--sm">Connect</button>
-        </div>
-      </div>
-
-      <div class="console-card console-agent-channel-card">
-        <div class="console-row-between">
-          <div class="console-row" style="gap: var(--console-space-3);">
-            <div class="console-agent-channel-icon" style="background: #25D366;">W</div>
-            <div>
-              <div class="console-strong">WhatsApp</div>
-              <div class="console-muted" style="font-size: var(--console-text-2xs);">Coming soon...</div>
-            </div>
-          </div>
-          <button class="console-btn console-btn--secondary console-btn--sm">Configure</button>
-        </div>
-      </div>
+      `)}
     </div>
 
     <!-- PERSONA & INFO -->

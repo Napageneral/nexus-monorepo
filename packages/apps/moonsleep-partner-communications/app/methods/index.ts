@@ -387,11 +387,14 @@ const healthcheck: NexAppMethodHandler = async (ctx) => {
   };
 };
 
-export const inspectAlibabaConversation: NexAppMethodHandler = async (ctx) => {
+async function inspectConversation(ctx: NexAppMethodContext, provider: "alibaba" | "gmail") {
   const connectionId = requireText(ctx.params.connection_id, "connection_id", 128);
   const providerThreadId = requireText(ctx.params.provider_thread_id, "provider_thread_id", 512);
-  const records = await listConversationRecords({ nex: ctx.nex, provider: "alibaba", connectionId, providerThreadId });
-  if (records.length === 0) throw new Error("Alibaba conversation has no committed records");
+  const records = await listConversationRecords({ nex: ctx.nex, provider, connectionId, providerThreadId });
+  if (records.length === 0) {
+    const name = provider === "gmail" ? "Gmail" : "Alibaba";
+    throw new Error(`${name} conversation has no committed records`);
+  }
   let messageRecords = 0;
   let orphanAttachmentRecords = 0;
   let attachmentRows = 0;
@@ -399,11 +402,15 @@ export const inspectAlibabaConversation: NexAppMethodHandler = async (ctx) => {
   let lastObservedAt = 0;
   const recordHash = createHash("sha256");
   for (const record of records) {
-    validateProviderDigest(record);
-    const family = text(row(record.metadata).family);
-    if (family === "message") messageRecords += 1;
-    else if (family === "orphan_attachment") orphanAttachmentRecords += 1;
-    else throw new Error(`Alibaba conversation contains unsupported family: ${family}`);
+    if (provider === "gmail") {
+      toCommunicationRecord(record);
+    } else {
+      validateProviderDigest(record);
+      const family = text(row(record.metadata).family);
+      if (family === "message") messageRecords += 1;
+      else if (family === "orphan_attachment") orphanAttachmentRecords += 1;
+      else throw new Error(`Alibaba conversation contains unsupported family: ${family}`);
+    }
     attachmentRows += attachmentCount(record);
     const observedAt = Number(record.timestamp);
     firstObservedAt = Math.min(firstObservedAt, observedAt);
@@ -412,11 +419,14 @@ export const inspectAlibabaConversation: NexAppMethodHandler = async (ctx) => {
   }
   return {
     state: "committed_complete_native_conversation",
+    ...(provider === "gmail" ? { provider } : {}),
     connection_id: connectionId,
     provider_thread_id: providerThreadId,
     record_count: records.length,
-    message_record_count: messageRecords,
-    orphan_attachment_record_count: orphanAttachmentRecords,
+    ...(provider === "alibaba" ? {
+      message_record_count: messageRecords,
+      orphan_attachment_record_count: orphanAttachmentRecords,
+    } : {}),
     attachment_row_count: attachmentRows,
     record_id_set_sha256: recordHash.digest("hex"),
     first_observed_at: new Date(firstObservedAt).toISOString(),
@@ -424,38 +434,14 @@ export const inspectAlibabaConversation: NexAppMethodHandler = async (ctx) => {
     provider_content_returned: false,
     provider_write_authority: false,
   };
+}
+
+export const inspectAlibabaConversation: NexAppMethodHandler = async (ctx) => {
+  return inspectConversation(ctx, "alibaba");
 };
 
 export const inspectGmailConversation: NexAppMethodHandler = async (ctx) => {
-  const connectionId = requireText(ctx.params.connection_id, "connection_id", 128);
-  const providerThreadId = requireText(ctx.params.provider_thread_id, "provider_thread_id", 512);
-  const records = await listConversationRecords({ nex: ctx.nex, provider: "gmail", connectionId, providerThreadId });
-  if (records.length === 0) throw new Error("Gmail conversation has no committed records");
-  let attachmentRows = 0;
-  let firstObservedAt = Number.POSITIVE_INFINITY;
-  let lastObservedAt = 0;
-  const recordHash = createHash("sha256");
-  for (const record of records) {
-    toCommunicationRecord(record);
-    attachmentRows += attachmentCount(record);
-    const observedAt = Number(record.timestamp);
-    firstObservedAt = Math.min(firstObservedAt, observedAt);
-    lastObservedAt = Math.max(lastObservedAt, observedAt);
-    recordHash.update(`${text(record.id)}\n`, "utf8");
-  }
-  return {
-    state: "committed_complete_native_conversation",
-    provider: "gmail",
-    connection_id: connectionId,
-    provider_thread_id: providerThreadId,
-    record_count: records.length,
-    attachment_row_count: attachmentRows,
-    record_id_set_sha256: recordHash.digest("hex"),
-    first_observed_at: new Date(firstObservedAt).toISOString(),
-    last_observed_at: new Date(lastObservedAt).toISOString(),
-    provider_content_returned: false,
-    provider_write_authority: false,
-  };
+  return inspectConversation(ctx, "gmail");
 };
 
 async function readCommunicationRecords(ctx: NexAppMethodContext, ids: readonly string[]) {

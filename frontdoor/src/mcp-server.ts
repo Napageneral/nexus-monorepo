@@ -262,6 +262,10 @@ export class McpServer {
 // ---------------------------------------------------------------------------
 
 export function createMcpServer(): McpServer {
+  function stringInput(description: string) {
+    return { type: "string", description };
+  }
+
   function register(name: string, description: string, inputSchema: Record<string, unknown>, handler: McpToolHandler) {
     mcp.registerTool({ name, description, inputSchema }, handler);
   }
@@ -321,14 +325,8 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        name: {
-          type: "string",
-          description: "Display name for the server (optional)",
-        },
-        planId: {
-          type: "string",
-          description: 'Server plan ID (e.g. "cax11", "cax21", "cax31")',
-        },
+        name: stringInput("Display name for the server (optional)"),
+        planId: stringInput('Server plan ID (e.g. "cax11", "cax21", "cax31")'),
       },
     },
     async (params, ctx) => {
@@ -356,7 +354,7 @@ export function createMcpServer(): McpServer {
   function serverIdInput(description: string) {
     return {
       type: "object",
-      properties: { serverId: { type: "string", description } },
+      properties: { serverId: stringInput(description) },
       required: ["serverId"],
     };
   }
@@ -431,10 +429,7 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        serverId: {
-          type: "string",
-          description: "The server ID to destroy permanently",
-        },
+        serverId: stringInput("The server ID to destroy permanently"),
         confirm: {
           type: "boolean",
           description:
@@ -497,18 +492,9 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        serverId: {
-          type: "string",
-          description: "The server ID to checkpoint",
-        },
-        label: {
-          type: "string",
-          description: "Human-readable label for the recovery point",
-        },
-        notes: {
-          type: "string",
-          description: "Optional notes about why the checkpoint was taken",
-        },
+        serverId: stringInput("The server ID to checkpoint"),
+        label: stringInput("Human-readable label for the recovery point"),
+        notes: stringInput("Optional notes about why the checkpoint was taken"),
       },
       required: ["serverId", "label"],
     },
@@ -546,10 +532,7 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        category: {
-          type: "string",
-          description: "Optional category filter",
-        },
+        category: stringInput("Optional category filter"),
       },
     },
     async (_params, ctx) => {
@@ -570,9 +553,9 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        serverId: { type: "string", description: "Target server ID" },
-        appId: { type: "string", description: "App ID to install" },
-        version: { type: "string", description: "Version to install (default: latest)" },
+        serverId: stringInput("Target server ID"),
+        appId: stringInput("App ID to install"),
+        version: stringInput("Version to install (default: latest)"),
       },
       required: ["serverId", "appId"],
     },
@@ -605,8 +588,8 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        serverId: { type: "string", description: "Server ID" },
-        appId: { type: "string", description: "App ID to uninstall" },
+        serverId: stringInput("Server ID"),
+        appId: stringInput("App ID to uninstall"),
         confirm: {
           type: "boolean",
           description: "Must be true to confirm uninstall",
@@ -642,10 +625,7 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        displayName: {
-          type: "string",
-          description: "Human-readable name for the token",
-        },
+        displayName: stringInput("Human-readable name for the token"),
         expiresInDays: {
           type: "number",
           description: "Token expiration in days (optional, null = no expiry)",
@@ -714,7 +694,7 @@ export function createMcpServer(): McpServer {
     {
       type: "object",
       properties: {
-        tokenId: { type: "string", description: "Token ID to revoke (tok-xxx)" },
+        tokenId: stringInput("Token ID to revoke (tok-xxx)"),
       },
       required: ["tokenId"],
     },

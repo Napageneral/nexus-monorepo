@@ -57,11 +57,17 @@ export const AdapterAuthFieldSchema = z.object({
   options: z.array(AdapterAuthFieldOptionSchema).optional(),
 });
 
+function authMethodFields<T extends string>(type: T) {
+  return {
+    id: z.string(),
+    type: z.literal(type),
+    label: z.string(),
+    icon: z.string(),
+  };
+}
+
 export const AdapterAuthMethodOAuthSchema = z.object({
-  id: z.string(),
-  type: z.literal("oauth2"),
-  label: z.string(),
-  icon: z.string(),
+  ...authMethodFields("oauth2"),
   service: z.string(),
   scopes: z.array(z.string()),
   platformCredentials: z.boolean().optional(),
@@ -69,29 +75,20 @@ export const AdapterAuthMethodOAuthSchema = z.object({
 });
 
 export const AdapterAuthMethodApiKeySchema = z.object({
-  id: z.string(),
-  type: z.literal("api_key"),
-  label: z.string(),
-  icon: z.string(),
+  ...authMethodFields("api_key"),
   service: z.string(),
   fields: z.array(AdapterAuthFieldSchema),
 });
 
 export const AdapterAuthMethodFileUploadSchema = z.object({
-  id: z.string(),
-  type: z.literal("file_upload"),
-  label: z.string(),
-  icon: z.string(),
+  ...authMethodFields("file_upload"),
   accept: z.array(z.string()),
   templateUrl: z.string().optional(),
   maxSize: z.number().int().positive().optional(),
 });
 
 export const AdapterAuthMethodCustomFlowSchema = z.object({
-  id: z.string(),
-  type: z.literal("custom_flow"),
-  label: z.string(),
-  icon: z.string(),
+  ...authMethodFields("custom_flow"),
   service: z.string(),
   fields: z.array(AdapterAuthFieldSchema).optional(),
 });
@@ -228,38 +225,28 @@ export type AdapterInboundRouting = z.infer<typeof AdapterInboundRoutingSchema>;
 export const CompleteProviderSnapshotSchema = z
   .record(z.string(), z.unknown())
   .superRefine((value, context) => {
+    function report(message: string) {
+      context.addIssue({ code: "custom", message });
+    }
+
     if (
       typeof value.provider_object_json !== "string" ||
       typeof value.provider_object_sha256 !== "string"
     ) {
-      context.addIssue({
-        code: "custom",
-        message:
-          "complete provider snapshots require provider_object_json and provider_object_sha256",
-      });
+      report("complete provider snapshots require provider_object_json and provider_object_sha256");
       return;
     }
     if (!/^[0-9a-f]{64}$/.test(value.provider_object_sha256)) {
-      context.addIssue({
-        code: "custom",
-        message: "provider_object_sha256 must be a lowercase SHA-256 digest",
-      });
+      report("provider_object_sha256 must be a lowercase SHA-256 digest");
       return;
     }
     if (Object.hasOwn(value, "provider_object")) {
-      context.addIssue({
-        code: "custom",
-        message:
-          "complete provider snapshots must preserve exact JSON, not decoded provider_object",
-      });
+      report("complete provider snapshots must preserve exact JSON, not decoded provider_object");
       return;
     }
     const actual = createHash("sha256").update(value.provider_object_json, "utf8").digest("hex");
     if (actual !== value.provider_object_sha256) {
-      context.addIssue({
-        code: "custom",
-        message: "provider_object_sha256 does not match provider_object_json",
-      });
+      report("provider_object_sha256 does not match provider_object_json");
     }
   });
 

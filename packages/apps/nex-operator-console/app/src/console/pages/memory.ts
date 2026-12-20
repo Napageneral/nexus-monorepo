@@ -730,6 +730,31 @@ function renderDetailPanel(props: MemoryPageProps) {
   return nothing;
 }
 
+function renderDetailClose(onClose: () => void) {
+  return html`
+    <button
+      class="console-icon-btn"
+      style="position: absolute; top: var(--console-space-2); right: var(--console-space-2);"
+      @click=${onClose}
+      title="Close"
+    >
+      ${icons.x}
+    </button>
+  `;
+}
+
+function renderLinkedCard(item: { text: string }, onSelect: () => void) {
+  return html`
+    <div
+      class="console-card console-card--interactive"
+      style="padding: var(--console-space-2) var(--console-space-3); margin-bottom: var(--console-space-1); cursor: pointer;"
+      @click=${onSelect}
+    >
+      <span class="console-muted" style="font-size: var(--console-text-sm);">${item.text}</span>
+    </div>
+  `;
+}
+
 function renderEntityDetail(
   entity: NonNullable<MemoryPageProps["detailEntity"]>,
   props: MemoryPageProps,
@@ -739,14 +764,7 @@ function renderEntityDetail(
 
   return html`
     <div class="console-card" style="margin-top: var(--console-space-4); position: relative;">
-      <button
-        class="console-icon-btn"
-        style="position: absolute; top: var(--console-space-2); right: var(--console-space-2);"
-        @click=${() => props.onEntitySelect("")}
-        title="Close"
-      >
-        ${icons.x}
-      </button>
+      ${renderDetailClose(() => props.onEntitySelect(""))}
 
       <div style="display: flex; align-items: center; gap: var(--console-space-2); margin-bottom: var(--console-space-3);">
         <span class="console-badge console-badge--neutral">Entity</span>
@@ -759,17 +777,7 @@ function renderEntityDetail(
               Linked Facts
               <span class="console-faint" style="font-weight: 400;">(${facts.length})</span>
             </div>
-            ${facts.map(
-              (f) => html`
-                <div
-                  class="console-card console-card--interactive"
-                  style="padding: var(--console-space-2) var(--console-space-3); margin-bottom: var(--console-space-1); cursor: pointer;"
-                  @click=${() => props.onFactSelect(f.id)}
-                >
-                  <span class="console-muted" style="font-size: var(--console-text-sm);">${f.text}</span>
-                </div>
-              `,
-            )}
+            ${facts.map((f) => renderLinkedCard(f, () => props.onFactSelect(f.id)))}
           `
         : html`<div class="console-faint" style="font-size: var(--console-text-xs); margin-bottom: var(--console-space-3);">No linked facts.</div>`}
 
@@ -779,17 +787,7 @@ function renderEntityDetail(
               Linked Observations
               <span class="console-faint" style="font-weight: 400;">(${observations.length})</span>
             </div>
-            ${observations.map(
-              (o) => html`
-                <div
-                  class="console-card console-card--interactive"
-                  style="padding: var(--console-space-2) var(--console-space-3); margin-bottom: var(--console-space-1); cursor: pointer;"
-                  @click=${() => props.onObservationSelect(o.id)}
-                >
-                  <span class="console-muted" style="font-size: var(--console-text-sm);">${o.text}</span>
-                </div>
-              `,
-            )}
+            ${observations.map((o) => renderLinkedCard(o, () => props.onObservationSelect(o.id)))}
           `
         : html`<div class="console-faint" style="font-size: var(--console-text-xs);">No linked observations.</div>`}
     </div>
@@ -802,14 +800,7 @@ function renderFactDetail(
 ) {
   return html`
     <div class="console-card" style="margin-top: var(--console-space-4); position: relative;">
-      <button
-        class="console-icon-btn"
-        style="position: absolute; top: var(--console-space-2); right: var(--console-space-2);"
-        @click=${() => props.onFactSelect("")}
-        title="Close"
-      >
-        ${icons.x}
-      </button>
+      ${renderDetailClose(() => props.onFactSelect(""))}
 
       <div style="display: flex; align-items: center; gap: var(--console-space-2); margin-bottom: var(--console-space-3);">
         <span class="console-badge console-badge--success">Fact</span>
@@ -838,14 +829,7 @@ function renderObservationDetail(
 ) {
   return html`
     <div class="console-card" style="margin-top: var(--console-space-4); position: relative;">
-      <button
-        class="console-icon-btn"
-        style="position: absolute; top: var(--console-space-2); right: var(--console-space-2);"
-        @click=${() => props.onObservationSelect("")}
-        title="Close"
-      >
-        ${icons.x}
-      </button>
+      ${renderDetailClose(() => props.onObservationSelect(""))}
 
       <div style="display: flex; align-items: center; gap: var(--console-space-2); margin-bottom: var(--console-space-3);">
         <span class="console-badge console-badge--warning">Observation</span>
