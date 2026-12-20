@@ -233,50 +233,43 @@ export async function addScheduleJob(state: ScheduleState) {
   }
 }
 
-export async function toggleScheduleJob(state: ScheduleState, job: ScheduleJob, enabled: boolean) {
-  if (!state.client || !state.connected || state.scheduleBusy) {
-    return;
-  }
-  state.scheduleBusy = true;
-  state.scheduleError = null;
-  try {
-    await state.client.request("schedules.update", { id: job.id, enabled });
-    await loadScheduleJobs(state);
-  } catch (err) {
-    state.scheduleError = String(err);
-  } finally {
-    state.scheduleBusy = false;
-  }
+export function toggleScheduleJob(state: ScheduleState, job: ScheduleJob, enabled: boolean) {
+  return changeScheduleJob(state, job, { method: "schedules.update", enabled });
 }
 
-export async function runScheduleJob(state: ScheduleState, job: ScheduleJob) {
-  if (!state.client || !state.connected || state.scheduleBusy) {
-    return;
-  }
-  state.scheduleBusy = true;
-  state.scheduleError = null;
-  try {
-    await state.client.request("schedules.trigger", { id: job.id, mode: "force" });
-    await loadScheduleRuns(state, job.id);
-    await loadScheduleJobs(state);
-  } catch (err) {
-    state.scheduleError = String(err);
-  } finally {
-    state.scheduleBusy = false;
-  }
+export function runScheduleJob(state: ScheduleState, job: ScheduleJob) {
+  return changeScheduleJob(state, job, { method: "schedules.trigger" });
 }
 
-export async function removeScheduleJob(state: ScheduleState, job: ScheduleJob) {
+export function removeScheduleJob(state: ScheduleState, job: ScheduleJob) {
+  return changeScheduleJob(state, job, { method: "schedules.delete" });
+}
+
+async function changeScheduleJob(
+  state: ScheduleState,
+  job: ScheduleJob,
+  action:
+    | { method: "schedules.update"; enabled: boolean }
+    | { method: "schedules.trigger" }
+    | { method: "schedules.delete" },
+) {
   if (!state.client || !state.connected || state.scheduleBusy) {
     return;
   }
   state.scheduleBusy = true;
   state.scheduleError = null;
   try {
-    await state.client.request("schedules.delete", { id: job.id });
-    if (state.scheduleRunsJobId === job.id) {
-      state.scheduleRunsJobId = null;
-      state.scheduleRuns = [];
+    if (action.method === "schedules.update") {
+      await state.client.request(action.method, { id: job.id, enabled: action.enabled });
+    } else if (action.method === "schedules.trigger") {
+      await state.client.request(action.method, { id: job.id, mode: "force" });
+      await loadScheduleRuns(state, job.id);
+    } else {
+      await state.client.request(action.method, { id: job.id });
+      if (state.scheduleRunsJobId === job.id) {
+        state.scheduleRunsJobId = null;
+        state.scheduleRuns = [];
+      }
     }
     await loadScheduleJobs(state);
   } catch (err) {

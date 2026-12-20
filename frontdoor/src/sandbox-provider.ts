@@ -297,34 +297,21 @@ export class DockerSandboxProvider implements CloudProvider {
   }
 
   listPlans(): ServerPlan[] {
+    function plan(id: string, name: string, vcpus: number, memoryMb: number, diskGb: number): ServerPlan {
+      return {
+        id,
+        name,
+        monthlyCostCents: getServerPlanMonthlyCostCents({ serverClass: "standard", planId: id }),
+        vcpus,
+        memoryMb,
+        diskGb,
+        architecture: "arm64",
+      };
+    }
     return [
-      {
-        id: "cax11",
-        name: "Starter",
-        monthlyCostCents: getServerPlanMonthlyCostCents({ serverClass: "standard", planId: "cax11" }),
-        vcpus: 2,
-        memoryMb: 4096,
-        diskGb: 40,
-        architecture: "arm64",
-      },
-      {
-        id: "cax21",
-        name: "Standard",
-        monthlyCostCents: getServerPlanMonthlyCostCents({ serverClass: "standard", planId: "cax21" }),
-        vcpus: 4,
-        memoryMb: 8192,
-        diskGb: 80,
-        architecture: "arm64",
-      },
-      {
-        id: "cax31",
-        name: "Performance",
-        monthlyCostCents: getServerPlanMonthlyCostCents({ serverClass: "standard", planId: "cax31" }),
-        vcpus: 8,
-        memoryMb: 16384,
-        diskGb: 160,
-        architecture: "arm64",
-      },
+      plan("cax11", "Starter", 2, 4096, 40),
+      plan("cax21", "Standard", 4, 8192, 80),
+      plan("cax31", "Performance", 8, 16384, 160),
     ];
   }
 
