@@ -444,7 +444,8 @@ func recoverExpiredSourceLease(familyState shopifySourceFamilyState) shopifySour
 		familyState.WindowSince = familyState.Lease.RequestSince
 		familyState.WindowThrough = familyState.Lease.WindowThrough
 		familyState.PageCursor = familyState.Lease.PageCursor
-		familyState.WindowProviderCursor = familyState.Lease.NextProviderCursor
+		// Keep the last committed WindowProviderCursor. NextProviderCursor
+		// may include a page staged but never acknowledged by the consumer.
 	}
 	familyState.Lease = nil
 	return familyState

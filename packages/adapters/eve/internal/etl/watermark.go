@@ -45,7 +45,8 @@ func GetWatermark(db *sql.DB, source, name string) (*Watermark, error) {
 	return &wm, nil
 }
 
-// SetWatermark upserts a watermark in the warehouse DB
+// SetWatermark upserts a watermark in the warehouse DB. Monitor and backfill
+// can finish out of order. Compare their message positions in the write itself.
 func SetWatermark(db *sql.DB, source, name string, valueInt *int64, valueText *string) error {
 	now := time.Now().Unix()
 
@@ -56,6 +57,9 @@ func SetWatermark(db *sql.DB, source, name string, valueInt *int64, valueText *s
 			value_int = excluded.value_int,
 			value_text = excluded.value_text,
 			updated_ts = excluded.updated_ts
+		WHERE excluded.source != 'chatdb' OR excluded.name != 'message_rowid'
+			OR watermarks.value_int IS NULL OR excluded.value_int IS NULL
+			OR excluded.value_int >= watermarks.value_int
 	`
 
 	_, err := db.Exec(query, source, name, valueInt, valueText, now)
