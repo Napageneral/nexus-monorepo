@@ -42,7 +42,7 @@ import {
   listLoopStates,
   writeOperationsFacet,
 } from "./operations-loops.js";
-import { asObject, asString, asNumber, errorMessage } from "./operations-values.js";
+import { asObject, asString, asNumber, errorMessage, jobLimit } from "./operations-values.js";
 
 /**
  * The open-loop watch (plan v4 "scoped carrier feed" + portal state + holds + timing): every few
@@ -348,10 +348,11 @@ export async function executeMoonSleepCustomerWatch(
       },
     );
   }
-  const maxLoops = Number(config.max_loops) || DEFAULT_MAX_LOOPS;
-  const maxOrdersPerLoop = Number(config.max_orders_per_loop) || DEFAULT_MAX_ORDERS_PER_LOOP;
-  const maxInspects = Number(config.max_inspects) || DEFAULT_MAX_INSPECTS;
-  const softDeadlineMs = Number(config.soft_deadline_ms) || DEFAULT_SOFT_DEADLINE_MS;
+  const maxPages = jobLimit(config, "max_pages");
+  const maxLoops = jobLimit(config, "max_loops") ?? DEFAULT_MAX_LOOPS;
+  const maxOrdersPerLoop = jobLimit(config, "max_orders_per_loop") ?? DEFAULT_MAX_ORDERS_PER_LOOP;
+  const maxInspects = jobLimit(config, "max_inspects") ?? DEFAULT_MAX_INSPECTS;
+  const softDeadlineMs = jobLimit(config, "soft_deadline_ms") ?? DEFAULT_SOFT_DEADLINE_MS;
   const now = ctx.now.getTime();
   const startedAt = Date.now();
   const invoke = ctx.invoke;
@@ -361,10 +362,6 @@ export async function executeMoonSleepCustomerWatch(
   const rotation = await readMoonSleepInputCursor(invoke, actor, MOONSLEEP_WATCH_INPUT);
   const afterLoopId = asString(asObject(rotation?.cursor).after_loop_id);
 
-  const maxPages = config.max_pages === undefined ? undefined : Number(config.max_pages);
-  if (maxPages !== undefined && (!Number.isSafeInteger(maxPages) || maxPages < 1)) {
-    throw Object.assign(new Error("max_pages must be a positive integer"), { retryable: false });
-  }
   const discovery = await listLoopStates(invoke, MOONSLEEP_CUSTOMER_LOOP_PROFILE, maxPages);
   const loopStates = discovery.states;
   const openLoops = loopStates.filter(({ state }) => state.state === "open");

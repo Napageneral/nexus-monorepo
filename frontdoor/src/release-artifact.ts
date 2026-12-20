@@ -87,7 +87,8 @@ export function readReleaseArtifact(
     throw new Error(`missing tarball: ${tarballPath}`);
   }
 
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+  const text = fs.readFileSync(manifestPath, "utf8");
+  let manifest: {
     id?: string;
     version?: string;
     displayName?: string;
@@ -96,6 +97,14 @@ export function readReleaseArtifact(
     requires?: AppManifestRequires;
     hosting?: AppManifestHosting;
   };
+  try {
+    manifest = JSON.parse(text);
+  } catch {
+    throw new Error(`invalid JSON in ${packageType} manifest: ${manifestPath}`);
+  }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new Error(`expected a JSON object in ${packageType} manifest: ${manifestPath}`);
+  }
   const packageId = String(manifest.id ?? "").trim();
   const version = String(manifest.version ?? "").trim();
   const displayName = String(manifest.displayName ?? manifest.name ?? packageId).trim();

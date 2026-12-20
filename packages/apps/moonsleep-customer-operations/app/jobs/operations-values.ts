@@ -19,3 +19,19 @@ export function errorMessage(error: unknown): string {
 export function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
+
+export function jobLimit(
+  config: Record<string, unknown>,
+  key: string,
+  minimum: 0 | 1 = 1,
+): number | undefined {
+  const raw = config[key];
+  if (raw === undefined) return undefined;
+  const value = typeof raw === "string" && raw.trim() ? Number(raw) : raw;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum) {
+    throw Object.assign(new Error(`${key} must be a ${minimum ? "positive" : "non-negative"} integer`), {
+      retryable: false,
+    });
+  }
+  return value;
+}

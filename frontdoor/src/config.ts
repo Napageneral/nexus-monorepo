@@ -312,7 +312,7 @@ function parseSecretMapEnv(raw: string | undefined): Map<string, string> {
       const json = JSON.parse(input) as unknown;
       return parseStringMap(json);
     } catch {
-      return parsed;
+      throw new Error("FRONTDOOR_RUNTIME_TOKEN_SECRETS_JSON must contain valid JSON");
     }
   }
   for (const entry of input.split(",")) {
@@ -399,11 +399,36 @@ function readCookieDomain(input: unknown, fallback: unknown): string | undefined
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfig {
   const configPath = env.FRONTDOOR_CONFIG_PATH?.trim() || DEFAULT_CONFIG_PATH;
   const rawText = fs.readFileSync(configPath, "utf8");
-  const raw = JSON.parse(rawText) as RawFrontdoorConfig;
+  let raw: RawFrontdoorConfig;
+  try {
+    raw = JSON.parse(rawText);
+  } catch {
+    throw new Error(`invalid JSON in frontdoor config ${configPath}`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`expected a JSON object in frontdoor config ${configPath}`);
+  }
+
+  function positiveInteger(
+    key: string,
+    configured: unknown,
+    fallback: number,
+    max = Number.MAX_SAFE_INTEGER,
+  ): number {
+    const override = env[key]?.trim();
+    const input = override || configured;
+    if (input === undefined) return fallback;
+    const value = typeof input === "string" ? Number(input) : input;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > max) {
+      throw new Error(`frontdoor config ${key} must be an integer from 1 to ${max}`);
+    }
+    return value;
+  }
+
   const configDir = path.dirname(configPath);
 
   const host = readString(env.FRONTDOOR_HOST, readString(raw.host, "127.0.0.1"));
-  const port = readNumber(env.FRONTDOOR_PORT, readNumber(raw.port, 4789));
+  const port = positiveInteger("FRONTDOOR_PORT", raw.port, 4789, 65535);
   const baseUrl = readString(env.FRONTDOOR_BASE_URL, readString(raw.baseUrl, `http://${host}:${port}`));
   const internalBaseUrl = readString(
     env.FRONTDOOR_INTERNAL_BASE_URL,
@@ -426,9 +451,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfi
     env.FRONTDOOR_SESSION_COOKIE_SECURE,
     readBoolean(raw.security?.sessionCookieSecure, baseIsHttps),
   );
-  const sessionTtlSeconds = readNumber(
-    env.FRONTDOOR_SESSION_TTL_SECONDS,
-    readNumber(raw.session?.ttlSeconds, 7 * 24 * 60 * 60),
+  const sessionTtlSeconds = positiveInteger(
+    "FRONTDOOR_SESSION_TTL_SECONDS",
+    raw.session?.ttlSeconds,
+    7 * 24 * 60 * 60,
   );
   const hstsEnabled = readBoolean(
     env.FRONTDOOR_SECURITY_HSTS_ENABLED,
@@ -488,13 +514,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfi
     runtimeTokenSecret = activeSecret;
   }
   runtimeTokenSecret = assertNonEmpty(runtimeTokenSecret, "runtimeToken.secret");
-  const runtimeTokenTtlSeconds = readNumber(
-    env.FRONTDOOR_RUNTIME_TOKEN_TTL_SECONDS,
-    readNumber(raw.runtimeToken?.ttlSeconds, 10 * 60),
+  const runtimeTokenTtlSeconds = positiveInteger(
+    "FRONTDOOR_RUNTIME_TOKEN_TTL_SECONDS",
+    raw.runtimeToken?.ttlSeconds,
+    10 * 60,
   );
-  const runtimeRefreshTtlSeconds = readNumber(
-    env.FRONTDOOR_RUNTIME_REFRESH_TTL_SECONDS,
-    readNumber(raw.runtimeToken?.refreshTtlSeconds, 30 * 24 * 60 * 60),
+  const runtimeRefreshTtlSeconds = positiveInteger(
+    "FRONTDOOR_RUNTIME_REFRESH_TTL_SECONDS",
+    raw.runtimeToken?.refreshTtlSeconds,
+    30 * 24 * 60 * 60,
   );
   const limits = raw.security?.rateLimits;
   const rateLimits = {
@@ -561,9 +589,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): FrontdoorConfi
     undefined;
   const autoProvisionCommandTimeoutMs = Math.max(
     5_000,
-    readNumber(
-      env.FRONTDOOR_AUTOPROVISION_COMMAND_TIMEOUT_MS,
-      readNumber(raw.autoProvision?.commandTimeoutMs, 120_000),
+    positiveInteger(
+      "FRONTDOOR_AUTOPROVISION_COMMAND_TIMEOUT_MS",
+      raw.autoProvision?.commandTimeoutMs,
+      120_000,
+      2_147_483_647,
     ),
   );
 
