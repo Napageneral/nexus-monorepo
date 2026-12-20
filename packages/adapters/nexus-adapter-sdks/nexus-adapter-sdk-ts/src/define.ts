@@ -118,19 +118,20 @@ export function defineAdapter<TClient = unknown>(
     },
     "adapter.health": async (ctx, args) => {
       const definedCtx = await createDefinedContext(config, ctx, args.connection_id);
-      if (config.connection?.health) {
-        const result = await config.connection.health(definedCtx);
-        return {
-          ...result,
-          connection_id: args.connection_id,
-        };
-      }
-      return {
-        connected: true,
-        connection_id: args.connection_id,
-      };
+      const result = config.connection?.health
+        ? await config.connection.health(definedCtx)
+        : { connected: true };
+      return { ...result, connection_id: args.connection_id };
     },
-    methods: buildMethodHandlers(config, methodDefinitions),
+    methods: Object.fromEntries(
+      Object.entries(methodDefinitions).map(([name, declaration]) => [
+        name,
+        async (ctx: AdapterContext, req: AdapterMethodInvokeRequest) => {
+          const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
+          return await declaration.handler(definedCtx, req);
+        },
+      ]),
+    ),
   };
 
   if (config.ingest?.monitor) {
@@ -172,11 +173,7 @@ async function createDefinedContext<TClient>(
   connectionId?: string,
 ): Promise<DefinedAdapterContext<TClient>> {
   const client = config.client?.create ? await config.client.create({ ctx, connectionId }) : undefined;
-  return {
-    ...ctx,
-    connectionId,
-    client,
-  };
+  return { ...ctx, connectionId, client };
 }
 
 function defaultConnections(ctx: AdapterContext): AdapterConnectionIdentity[] {
@@ -191,24 +188,6 @@ function defaultConnections(ctx: AdapterContext): AdapterConnectionIdentity[] {
       ...(ctx.runtime?.credential?.ref ? { credential_ref: ctx.runtime.credential.ref } : {}),
     },
   ];
-}
-
-function buildMethodHandlers<TClient>(
-  config: DefineAdapterConfig<TClient>,
-  methods: Record<string, DeclaredAdapterMethod<TClient>>,
-): AdapterOperations["methods"] {
-  if (Object.keys(methods).length === 0) {
-    return {};
-  }
-  return Object.fromEntries(
-    Object.entries(methods).map(([name, declaration]) => [
-      name,
-      async (ctx: AdapterContext, req: AdapterMethodInvokeRequest) => {
-        const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
-        return await declaration.handler(definedCtx, req);
-      },
-    ]),
-  );
 }
 
 function buildAdapterInfo<TClient>(
@@ -232,6 +211,9 @@ function buildAdapterInfo<TClient>(
     buildMethodDescriptor(config, name, declaration),
   );
 
+  const methodCatalog = config.methodCatalog ??
+    (methodDescriptors.length ? { source: "manifest" as const, namespace: config.platform } : undefined);
+
   return {
     platform: config.platform,
     name: config.name,
@@ -243,16 +225,7 @@ function buildAdapterInfo<TClient>(
     ...(config.supportsPayloadFile === true ? { supports_payload_file: true } : {}),
     platform_capabilities: config.capabilities,
     ...(config.auth ? { auth: config.auth } : {}),
-    ...(methodDescriptors.length > 0
-      ? {
-          methodCatalog: config.methodCatalog ?? {
-            source: "manifest",
-            namespace: config.platform,
-          },
-        }
-      : config.methodCatalog
-        ? { methodCatalog: config.methodCatalog }
-        : {}),
+    ...(methodCatalog ? { methodCatalog } : {}),
   };
 }
 

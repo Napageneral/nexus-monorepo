@@ -1,6 +1,6 @@
 import { defineAdapter } from "./define.js";
-import type { AdapterHealth, AdapterInboundRecord } from "./protocol.js";
-import type { AdapterBackfillWindow, AdapterContext } from "./run.js";
+import type { AdapterHealth } from "./protocol.js";
+import type { AdapterContext } from "./run.js";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -37,8 +37,7 @@ function asRecord(value: unknown): UnknownRecord {
 
 function textValue(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
+  return value.trim() || undefined;
 }
 
 export function defineExternalCaptureAdapter(options: ExternalCaptureOptions) {
@@ -77,14 +76,10 @@ export function defineExternalCaptureAdapter(options: ExternalCaptureOptions) {
     ];
   }
 
+  const allowed = new Set(setupFields().map((field) => field.name));
+
   function setupConfig(payloadValue: unknown): CaptureConfig {
     const payload = asRecord(payloadValue);
-    const allowed = new Set([
-      "account_id",
-      "account_label",
-      "source_custody_ref",
-      "confirm_read_only_source",
-    ]);
     const unexpected = Object.keys(payload).filter((name) => !allowed.has(name));
     if (unexpected.length > 0) {
       throw new Error(`${label} setup contains unexpected fields: ${unexpected.join(",")}`);
@@ -108,19 +103,14 @@ export function defineExternalCaptureAdapter(options: ExternalCaptureOptions) {
 
   function readRuntimeConfig(ctx: RuntimeContextLike): CaptureConfig {
     const config = asRecord(ctx.runtime?.config);
-    const accountId = textValue(config.account_id)?.toLowerCase();
-    const accountLabel = textValue(config.account_label);
-    const sourceContract = textValue(config.source_contract);
-    const sourceCustodyRef = textValue(config.source_custody_ref);
-    if (!accountId || !ACCOUNT_ID.test(accountId) || !accountLabel || !sourceContract || !sourceCustodyRef) {
+    const account_id = textValue(config.account_id)?.toLowerCase();
+    const account_label = textValue(config.account_label);
+    const source_contract = textValue(config.source_contract);
+    const source_custody_ref = textValue(config.source_custody_ref);
+    if (!account_id || !ACCOUNT_ID.test(account_id) || !account_label || !source_contract || !source_custody_ref) {
       throw new Error(`${label} adapter configuration is invalid`);
     }
-    return {
-      account_id: accountId,
-      account_label: accountLabel,
-      source_contract: sourceContract,
-      source_custody_ref: sourceCustodyRef,
-    };
+    return { account_id, account_label, source_contract, source_custody_ref };
   }
 
   function connectionId(ctx: RuntimeContextLike, config: CaptureConfig): string {
@@ -145,19 +135,6 @@ export function defineExternalCaptureAdapter(options: ExternalCaptureOptions) {
     await new Promise<void>((resolvePromise) => {
       signal.addEventListener("abort", () => resolvePromise(), { once: true });
     });
-  }
-
-  async function backfill(
-    _ctx: RuntimeContextLike,
-    _args: Omit<AdapterBackfillWindow, "connection_id">,
-    _emit: (record: AdapterInboundRecord) => void,
-  ): Promise<void> {}
-
-  async function monitor(
-    ctx: RuntimeContextLike,
-    _emit: (record: AdapterInboundRecord) => void,
-  ): Promise<void> {
-    await waitForAbort(ctx.signal);
   }
 
   const adapter = defineAdapter({
@@ -233,7 +210,12 @@ export function defineExternalCaptureAdapter(options: ExternalCaptureOptions) {
         };
       },
     },
-    ingest: { backfill, monitor },
+    ingest: {
+      backfill: async () => {},
+      monitor: async (ctx) => {
+        await waitForAbort(ctx.signal);
+      },
+    },
   });
 
   return { adapter, health, readRuntimeConfig, setupConfig, setupFields };

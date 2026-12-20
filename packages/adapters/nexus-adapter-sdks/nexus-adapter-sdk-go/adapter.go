@@ -103,20 +103,14 @@ func Run(adapter Adapter) {
 		os.Exit(1)
 	}
 
-	// Check for --verbose flag before the subcommand
-	for _, arg := range os.Args[1:] {
+	command := os.Args[1]
+	// Check for global flags (including a leading --verbose), and filter them
+	// out of the arguments passed to subcommands.
+	var filteredArgs []string
+	for i, arg := range os.Args[1:] {
 		if arg == "--verbose" || arg == "-v" {
 			SetVerbose(true)
-		}
-	}
-
-	command := os.Args[1]
-	args := os.Args[2:]
-
-	// Filter out global flags from args passed to subcommands
-	var filteredArgs []string
-	for _, arg := range args {
-		if arg != "--verbose" && arg != "-v" {
+		} else if i > 0 {
 			filteredArgs = append(filteredArgs, arg)
 		}
 	}
@@ -188,24 +182,27 @@ func runInfo(adapter Adapter) error {
 	return writeJSON(info)
 }
 
+func parseStreamConnection(command string, args []string) (string, error) {
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
+	connection := fs.String("connection", "", "Connection ID")
+	_ = fs.String("format", "jsonl", "Output format (always jsonl)")
+	err := fs.Parse(args)
+	return *connection, err
+}
+
 func runMonitor(adapter Adapter, args []string) error {
 	if adapter.Operations.MonitorStart == nil {
 		return fmt.Errorf("adapter.monitor.start not supported by this adapter")
 	}
 
-	fs := flag.NewFlagSet("adapter.monitor.start", flag.ContinueOnError)
-	connection := fs.String("connection", "", "Connection ID")
-	_ = fs.String("format", "jsonl", "Output format (always jsonl)")
-	if err := fs.Parse(args); err != nil {
+	connection, err := parseStreamConnection("adapter.monitor.start", args)
+	if err != nil {
 		return err
 	}
 
 	ctx := signalContext()
-
-	emit := makeEmitFunc()
-
-	LogInfo("monitor starting for connection %q", *connection)
-	err := adapter.Operations.MonitorStart(ctx, *connection, emit)
+	LogInfo("monitor starting for connection %q", connection)
+	err = adapter.Operations.MonitorStart(ctx, connection, emitRecord)
 	if err != nil {
 		return fmt.Errorf("adapter.monitor.start: %w", err)
 	}
@@ -243,16 +240,15 @@ func runBackfill(adapter Adapter, args []string) error {
 	}
 
 	ctx := signalContext()
-	emit := makeEmitFunc()
 
 	LogInfo("backfill starting for connection %q since %s", *connection, sinceTime.Format(time.RFC3339))
 	if adapter.Operations.RecordsBackfillWindow != nil {
-		err = adapter.Operations.RecordsBackfillWindow(ctx, *connection, BackfillWindow{Since: sinceTime, To: toTime}, emit)
+		err = adapter.Operations.RecordsBackfillWindow(ctx, *connection, BackfillWindow{Since: sinceTime, To: toTime}, emitRecord)
 	} else {
 		if !toTime.IsZero() {
 			return fmt.Errorf("records.backfill adapter does not support an exact --to boundary")
 		}
-		err = adapter.Operations.RecordsBackfill(ctx, *connection, sinceTime, emit)
+		err = adapter.Operations.RecordsBackfill(ctx, *connection, sinceTime, emitRecord)
 	}
 	if err != nil {
 		return fmt.Errorf("records.backfill: %w", err)
@@ -272,8 +268,7 @@ func runHealth(adapter Adapter, args []string) error {
 		return err
 	}
 
-	ctx := context.Background()
-	health, err := adapter.Operations.AdapterHealth(ctx, *connection)
+	health, err := adapter.Operations.AdapterHealth(context.Background(), *connection)
 	if err != nil {
 		// Return structured health error rather than crashing
 		return writeJSON(&AdapterHealth{
@@ -295,8 +290,7 @@ func runConnections(adapter Adapter, args []string) error {
 		return fmt.Errorf("adapter.connections.list accepts no arguments")
 	}
 
-	ctx := context.Background()
-	connections, err := adapter.Operations.AdapterConnectionsList(ctx)
+	connections, err := adapter.Operations.AdapterConnectionsList(context.Background())
 	if err != nil {
 		return fmt.Errorf("adapter.connections.list: %w", err)
 	}
@@ -304,17 +298,13 @@ func runConnections(adapter Adapter, args []string) error {
 }
 
 func runSetup(adapter Adapter, args []string, operation AdapterOperation) error {
-	var handler func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error)
-	switch operation {
-	case OpAdapterSetupStart:
-		handler = adapter.Operations.AdapterSetupStart
-	case OpAdapterSetupSubmit:
-		handler = adapter.Operations.AdapterSetupSubmit
-	case OpAdapterSetupStatus:
-		handler = adapter.Operations.AdapterSetupStatus
-	case OpAdapterSetupCancel:
-		handler = adapter.Operations.AdapterSetupCancel
-	default:
+	handler, ok := map[AdapterOperation]func(context.Context, AdapterSetupRequest) (*AdapterSetupResult, error){
+		OpAdapterSetupStart:  adapter.Operations.AdapterSetupStart,
+		OpAdapterSetupSubmit: adapter.Operations.AdapterSetupSubmit,
+		OpAdapterSetupStatus: adapter.Operations.AdapterSetupStatus,
+		OpAdapterSetupCancel: adapter.Operations.AdapterSetupCancel,
+	}[operation]
+	if !ok {
 		return fmt.Errorf("unsupported setup operation: %s", operation)
 	}
 	if handler == nil {
@@ -356,21 +346,19 @@ func runControl(adapter Adapter, args []string) error {
 		return fmt.Errorf("adapter.serve.start not supported by this adapter")
 	}
 
-	fs := flag.NewFlagSet("adapter.serve.start", flag.ContinueOnError)
-	connection := fs.String("connection", "", "Connection ID")
-	_ = fs.String("format", "jsonl", "Output format (always jsonl)")
-	if err := fs.Parse(args); err != nil {
+	connection, err := parseStreamConnection("adapter.serve.start", args)
+	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(*connection) == "" {
+	if strings.TrimSpace(connection) == "" {
 		return fmt.Errorf("missing required flag: --connection")
 	}
 
 	ctx := signalContext()
 	session := NewServeSession(os.Stdin, os.Stdout)
 
-	LogInfo("serve session starting for connection %q", *connection)
-	if err := adapter.Operations.ServeStart(ctx, strings.TrimSpace(*connection), session); err != nil {
+	LogInfo("serve session starting for connection %q", connection)
+	if err := adapter.Operations.ServeStart(ctx, strings.TrimSpace(connection), session); err != nil {
 		return fmt.Errorf("adapter.serve.start: %w", err)
 	}
 	LogInfo("serve session stopped cleanly")
@@ -412,11 +400,10 @@ func runMethod(adapter Adapter, methodName string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if payload != nil {
-		req.Payload = payload
-	} else {
-		req.Payload = map[string]any{}
+	if payload == nil {
+		payload = map[string]any{}
 	}
+	req.Payload = payload
 
 	result, err := handler(signalContext(), req)
 	if err != nil {
@@ -480,12 +467,10 @@ func signalContext() context.Context {
 	return ctx
 }
 
-// makeEmitFunc creates an EmitFunc that writes adapter records as JSONL to stdout.
-func makeEmitFunc() EmitFunc {
-	return func(record any) {
-		if err := writeJSON(record); err != nil {
-			LogError("emit error: %v", err)
-		}
+// emitRecord writes adapter records as JSONL to stdout.
+func emitRecord(record any) {
+	if err := writeJSON(record); err != nil {
+		LogError("emit error: %v", err)
 	}
 }
 
@@ -496,13 +481,7 @@ func parseDate(s string) (time.Time, error) {
 	}
 
 	// Try common formats
-	formats := []string{
-		time.RFC3339,
-		"2006-01-02T15:04:05",
-		"2006-01-02",
-	}
-
-	for _, f := range formats {
+	for _, f := range []string{time.RFC3339, "2006-01-02T15:04:05", isoDateLayout} {
 		if t, err := time.Parse(f, s); err == nil {
 			return t, nil
 		}

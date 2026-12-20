@@ -47,11 +47,14 @@ func ChunkText(text string, limit int) []string {
 	var chunks []string
 	current := ""
 
-	pushCurrent := func() {
-		out := strings.TrimRight(current, " ")
+	push := func(chunk string) {
+		out := strings.TrimRight(chunk, " ")
 		if out != "" {
 			chunks = append(chunks, out)
 		}
+	}
+	pushCurrent := func() {
+		push(current)
 		current = ""
 	}
 
@@ -78,60 +81,40 @@ func ChunkText(text string, limit int) []string {
 		}
 	}
 
-	segments := splitByFencedCodeBlocks(text)
-
-	splitFence := func(open, body, close string) []string {
-		overhead := len(open) + len(close)
-		maxBody := limit - overhead
+	emitFence := func(open, body, close string) {
+		maxBody := limit - len(open) - len(close)
 		if maxBody <= 0 {
-			return []string{open + body + close}
+			push(open + body + close)
+			return
 		}
 
-		var parts []string
-		lines := strings.SplitAfter(body, "\n")
 		var buf strings.Builder
 
 		flush := func() {
-			if buf.Len() == 0 {
-				return
+			if buf.Len() > 0 {
+				push(open + buf.String() + close)
+				buf.Reset()
 			}
-			parts = append(parts, buf.String())
-			buf.Reset()
 		}
 
-		for _, line := range lines {
-			if len(line) > maxBody {
+		for _, line := range strings.SplitAfter(body, "\n") {
+			if buf.Len()+len(line) > maxBody {
 				flush()
-				rem := line
-				for len(rem) > 0 {
-					n := maxBody
-					if n > len(rem) {
-						n = len(rem)
-					}
-					parts = append(parts, rem[:n])
-					rem = rem[n:]
+			}
+			if len(line) > maxBody {
+				for len(line) > 0 {
+					n := min(maxBody, len(line))
+					push(open + line[:n] + close)
+					line = line[n:]
 				}
 				continue
-			}
-
-			if buf.Len() > 0 && buf.Len()+len(line) > maxBody {
-				flush()
 			}
 			buf.WriteString(line)
 		}
 		flush()
-
-		var out []string
-		for _, p := range parts {
-			if p == "" {
-				continue
-			}
-			out = append(out, open+p+close)
-		}
-		return out
 	}
 
-	for _, seg := range segments {
+	for _, seg := range splitByFencedCodeBlocks(text) {
 		if seg.kind == "text" {
 			appendText(seg.text)
 			continue
@@ -139,15 +122,8 @@ func ChunkText(text string, limit int) []string {
 
 		fullLen := len(seg.open) + len(seg.body) + len(seg.close)
 		if fullLen > limit {
-			if current != "" {
-				pushCurrent()
-			}
-			for _, c := range splitFence(seg.open, seg.body, seg.close) {
-				out := strings.TrimRight(c, " ")
-				if out != "" {
-					chunks = append(chunks, out)
-				}
-			}
+			pushCurrent()
+			emitFence(seg.open, seg.body, seg.close)
 			continue
 		}
 
@@ -160,10 +136,7 @@ func ChunkText(text string, limit int) []string {
 		current = fenceText
 	}
 
-	if current != "" {
-		pushCurrent()
-	}
-
+	pushCurrent()
 	return chunks
 }
 
