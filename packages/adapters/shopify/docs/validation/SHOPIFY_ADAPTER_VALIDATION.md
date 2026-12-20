@@ -3,6 +3,14 @@
 **Spec:** `docs/specs/ADAPTER_SPEC_SHOPIFY.md`
 **Workplan:** `docs/workplans/SHOPIFY_ADAPTER_WORKPLAN.md`
 
+## Offline projection checks
+
+Run `go test ./cmd/shopify-adapter -run TestProjection` from the adapter root.
+Stalled headers and response bodies must respect caller cancellation and the
+30-second page deadline. Customer, marketing and both discount scans must reject
+missing or cyclic next cursors and incomplete scans at 10,000 pages per connection.
+A valid final page must complete without an extra request.
+
 ## Current Proof Lanes
 
 Current retained proof roots:

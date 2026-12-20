@@ -13,6 +13,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse as parseCsv } from "csv-parse/sync";
@@ -153,10 +154,6 @@ function requiredAdapterStateDir(): string {
   return stateDir;
 }
 
-function sleep(milliseconds: number): Promise<void> {
-  return new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds));
-}
-
 function retryDelay(attempt: number, retryAfter: string | null): number {
   const seconds = retryAfter ? Number(retryAfter) : NaN;
   if (Number.isFinite(seconds) && seconds >= 0) return Math.min(60_000, seconds * 1000);
@@ -225,36 +222,32 @@ async function providerFetchJson(
   client: MailchimpClient,
   url: URL,
   init: RequestInit,
+  remainingMs = 120_000,
 ): Promise<unknown> {
   const configuredTimeout = positiveNumber(
     runtimeConfigFromClient(client).request_timeout_ms,
-    DEFAULT_REQUEST_TIMEOUT_MS,
-    120_000,
+    Math.min(DEFAULT_REQUEST_TIMEOUT_MS, remainingMs),
+    Math.min(120_000, remainingMs),
   );
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), configuredTimeout);
+  const signal = AbortSignal.timeout(configuredTimeout);
+  for (let attempt = 0; ; attempt += 1) {
+    let retryAfter: string | null = null;
     try {
-      const response = await client.fetchFn(url, { ...init, signal: controller.signal });
+      const response = await client.fetchFn(url, { ...init, signal });
       const body = await response.text();
       const parsed = body ? JSON.parse(body) as unknown : null;
       if (response.ok) return parsed;
       const transient = response.status === 429 || (response.status >= 500 && !providerErrorName(parsed));
-      if (transient && attempt < MAX_RETRIES) {
-        await sleep(retryDelay(attempt, response.headers.get("retry-after")));
-        continue;
-      }
-      throw providerReadError(response.status, parsed);
+      if (!transient || attempt >= MAX_RETRIES) throw providerReadError(response.status, parsed);
+      retryAfter = response.headers.get("retry-after");
     } catch (error) {
-      if (attempt >= MAX_RETRIES || (error instanceof Error && error.message.startsWith("Mailchimp read failed"))) {
+      if (signal.aborted || attempt >= MAX_RETRIES ||
+          (error instanceof Error && error.message.startsWith("Mailchimp read failed"))) {
         throw error;
       }
-      await sleep(retryDelay(attempt, null));
-    } finally {
-      clearTimeout(timer);
     }
+    await sleep(retryDelay(attempt, retryAfter), undefined, { signal });
   }
-  throw new Error("Mailchimp read retries exhausted");
 }
 
 function runtimeConfigFromClient(client: MailchimpClient): UnknownRecord {
@@ -281,16 +274,17 @@ async function transactionalPost(
   client: MailchimpClient,
   path: string,
   payload: UnknownRecord = {},
+  remainingMs?: number,
 ): Promise<unknown> {
   const url = new URL(path.replace(/^\//u, ""), `${client.transactionalBaseUrl.replace(/\/$/u, "")}/`);
   return await providerFetchJson(client, url, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({ key: client.transactionalApiKey, ...payload }),
-  });
+  }, remainingMs);
 }
 
-function requireClient(ctx: DefinedAdapterContext<MailchimpClient>): MailchimpClient {
+function requireClient(ctx: Pick<DefinedAdapterContext<MailchimpClient>, "client">): MailchimpClient {
   if (!ctx.client) throw new Error("Mailchimp connection client is unavailable");
   return ctx.client;
 }
@@ -566,6 +560,40 @@ function compareCampaigns(left: UnknownRecord, right: UnknownRecord): number {
     || (textValue(left.id) ?? "").localeCompare(textValue(right.id) ?? "");
 }
 
+// One request budget covers the listing and all its activity scans in a window.
+function marketingBudget(client: MailchimpClient) {
+  return { remaining: integerValue(client.runtimeConfig.max_marketing_pages, 10_000, 10_000) };
+}
+
+async function* marketingPages(
+  client: MailchimpClient,
+  budget: ReturnType<typeof marketingBudget>,
+  path: string,
+  field: "campaigns" | "emails",
+  query: Record<string, string | undefined>,
+) {
+  const seen = new Set<string>();
+  for (let offset = 0; ; offset += MAX_PAGE_SIZE) {
+    if (budget.remaining <= 0) throw new Error("Mailchimp marketing page limit exceeded");
+    budget.remaining -= 1;
+    const page = asRecord(await marketingGet(client, path, { ...query, count: MAX_PAGE_SIZE, offset }));
+    if (!Array.isArray(page[field])) throw new Error("Mailchimp missing marketing page");
+    const rows = page[field].map(asRecord);
+    const ids = rows.map(row => field === "campaigns" ? row.id : row.email_id ?? row.email_address);
+    const fingerprint = sha256(stableJson(ids.sort()));
+    if (seen.has(fingerprint)) throw new Error("Mailchimp repeated marketing page");
+    seen.add(fingerprint);
+    const end = offset + rows.length;
+    const total = page.total_items;
+    if (rows.length > MAX_PAGE_SIZE || (typeof total === "number" &&
+        (end > total || (rows.length < MAX_PAGE_SIZE && end < total)))) {
+      throw new Error("Mailchimp inconsistent marketing page");
+    }
+    yield rows;
+    if (rows.length < MAX_PAGE_SIZE || end === total) return;
+  }
+}
+
 // Sent campaigns in the window, oldest first. The listing starts one second early:
 // Mailchimp send times are second-precise and a resumed run passes the last imported
 // record's timestamp as `since`, so a campaign whose send second equals it is read
@@ -574,20 +602,16 @@ async function listAllCampaigns(
   client: MailchimpClient,
   since: Date,
   to?: Date,
+  budget = marketingBudget(client),
 ): Promise<UnknownRecord[]> {
   const rows: UnknownRecord[] = [];
-  for (let offset = 0; ; offset += MAX_PAGE_SIZE) {
-    const page = asRecord(await marketingGet(client, "/campaigns", {
-      count: MAX_PAGE_SIZE,
-      offset,
-      since_send_time: new Date(since.getTime() - 1000).toISOString(),
-      before_send_time: to?.toISOString(),
-      status: "sent",
-      fields: "campaigns.id,campaigns.type,campaigns.create_time,campaigns.send_time,campaigns.status,campaigns.emails_sent,campaigns.recipients.list_id,campaigns.recipients.recipient_count,campaigns.settings.subject_line,campaigns.settings.preview_text,campaigns.settings.title,campaigns.settings.from_name,campaigns.settings.reply_to,campaigns.delivery_status,total_items",
-    }));
-    const campaigns = asArray(page.campaigns).map(asRecord);
+  for await (const campaigns of marketingPages(client, budget, "/campaigns", "campaigns", {
+    since_send_time: new Date(since.getTime() - 1000).toISOString(),
+    before_send_time: to?.toISOString(),
+    status: "sent",
+    fields: "campaigns.id,campaigns.type,campaigns.create_time,campaigns.send_time,campaigns.status,campaigns.emails_sent,campaigns.recipients.list_id,campaigns.recipients.recipient_count,campaigns.settings.subject_line,campaigns.settings.preview_text,campaigns.settings.title,campaigns.settings.from_name,campaigns.settings.reply_to,campaigns.delivery_status,total_items",
+  })) {
     rows.push(...campaigns);
-    if (campaigns.length < MAX_PAGE_SIZE) break;
   }
   return rows.sort(compareCampaigns);
 }
@@ -595,17 +619,14 @@ async function listAllCampaigns(
 async function emitCampaignActivity(
   client: MailchimpClient,
   campaignId: string,
+  budget: ReturnType<typeof marketingBudget>,
   emit: (activity: UnknownRecord) => void,
 ): Promise<void> {
-  for (let offset = 0; ; offset += MAX_PAGE_SIZE) {
-    const page = asRecord(await marketingGet(
-      client,
-      `/reports/${encodeURIComponent(campaignId)}/email-activity`,
-      { count: MAX_PAGE_SIZE, offset, fields: "emails.email_id,emails.email_address,emails.activity,total_items" },
-    ));
-    const emails = asArray(page.emails).map(asRecord);
+  const path = `/reports/${encodeURIComponent(campaignId)}/email-activity`;
+  for await (const emails of marketingPages(client, budget, path, "emails", {
+    fields: "emails.email_id,emails.email_address,emails.activity,total_items",
+  })) {
     for (const email of emails) emit(email);
-    if (emails.length < MAX_PAGE_SIZE) break;
   }
 }
 
@@ -660,7 +681,8 @@ async function fetchBoundedBytes(client: MailchimpClient, rawUrl: string): Promi
     throw new Error("Mailchimp export URL must use HTTPS");
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120_000);
+  const timeout = positiveNumber(client.runtimeConfig.request_timeout_ms, 120_000, 120_000);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await client.fetchFn(url, { method: "GET", signal: controller.signal });
     if (!response.ok) throw new Error(`Mailchimp export download failed: HTTP ${response.status}`);
@@ -673,6 +695,7 @@ async function fetchBoundedBytes(client: MailchimpClient, rawUrl: string): Promi
     return bytes;
   } finally {
     clearTimeout(timer);
+    controller.abort();
   }
 }
 
@@ -733,12 +756,14 @@ async function exportTransactionalHistory(
   );
   const deadline = Date.now() + waitMs;
   let info: UnknownRecord = {};
-  while (Date.now() < deadline) {
-    info = asRecord(await transactionalPost(client, "/exports/info.json", { id: checkpoint.export_id }));
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    info = asRecord(await transactionalPost(client, "/exports/info.json", { id: checkpoint.export_id }, remaining));
     const state = textValue(info.state)?.toLowerCase();
     if (state === "complete") break;
     if (state === "error" || state === "failed") throw new Error("Mailchimp Transactional export failed");
-    await sleep(pollMs);
+    await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
   }
   if (textValue(info.state)?.toLowerCase() !== "complete") {
     throw new Error(`Mailchimp Transactional export is still pending: ${checkpoint.export_id}`);
@@ -1132,7 +1157,8 @@ async function ingestWindow(
         nextTransactional += 1;
       }
     };
-    const campaigns = await listAllCampaigns(client, args.since, to);
+    const budget = marketingBudget(client);
+    const campaigns = await listAllCampaigns(client, args.since, to, budget);
     for (const campaign of campaigns) {
       const campaignId = textValue(campaign.id);
       if (!campaignId) continue;
@@ -1141,7 +1167,7 @@ async function ingestWindow(
       const content = asRecord(await marketingGet(client, `/campaigns/${encodeURIComponent(campaignId)}/content`));
       trackedEmit(marketingCampaignRecord(client, campaign, content));
       counts.campaign_records += 1;
-      await emitCampaignActivity(client, campaignId, (activity) => {
+      await emitCampaignActivity(client, campaignId, budget, (activity) => {
         trackedEmit(marketingRecipientRecord(client, campaign, activity));
         counts.recipient_records += 1;
       });
@@ -1370,8 +1396,16 @@ async function planBackfillWindow(client: MailchimpClient, payload: UnknownRecor
   };
 }
 
+async function waitForMonitor(signal: AbortSignal, delay = DEFAULT_MONITOR_INTERVAL_MS) {
+  try {
+    await sleep(delay, undefined, { signal });
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  }
+}
+
 async function monitor(
-  ctx: DefinedAdapterContext<MailchimpClient>,
+  ctx: Pick<DefinedAdapterContext<MailchimpClient>, "client" | "signal">,
   emit: (record: AdapterInboundRecord) => void,
 ): Promise<void> {
   const client = requireClient(ctx);
@@ -1390,13 +1424,7 @@ async function monitor(
     });
     writeMonitorCursor(client, to);
     if (to.getTime() < closedHead.getTime()) continue;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, DEFAULT_MONITOR_INTERVAL_MS);
-      ctx.signal.addEventListener("abort", () => {
-        clearTimeout(timer);
-        resolve();
-      }, { once: true });
-    });
+    await waitForMonitor(ctx.signal);
   }
 }
 
@@ -1423,6 +1451,10 @@ async function health(client: MailchimpClient) {
 }
 
 export const __test__ = {
+  monitor,
+  waitForMonitor,
+  listAllCampaigns,
+  emitCampaignActivity,
   readMonitorCursor,
   writeMonitorCursor,
   normalizedEmailHash,

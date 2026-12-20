@@ -1,8 +1,9 @@
+import { getEventListeners } from "node:events";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { __test__ } from "./adapter.js";
 import { startProviderStub, type ProviderStub, type StubFixture, type StubMessage } from "./provider-stub.js";
 
@@ -874,5 +875,89 @@ describe("runtime-owned monitor checkpoint (P-9.2)", () => {
       delete process.env.NEXUS_ADAPTER_STATE_DIR;
       rmSync(stateDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("provider deadlines and marketing progress", () => {
+  it.each(["headers", "body", "backoff"])("shares the configured deadline through %s", async (phase) => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    try {
+      const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        expect(init?.signal).toBe(controller.signal);
+        const stall = () => new Promise<never>((_, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+          controller.abort();
+        });
+        if (phase === "headers") return stall();
+        if (phase === "body") return Object.assign(new Response(), { text: stall });
+        setImmediate(() => controller.abort());
+        return Response.json({}, { status: 429, headers: { "retry-after": "60" } });
+      });
+      const configured = { ...client, fetchFn, runtimeConfig: { request_timeout_ms: 37 } };
+      await expect(__test__.listAllCampaigns(configured, daysAgo(1))).rejects.toMatchObject({ name: "AbortError" });
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(37);
+      expect(fetchFn).toHaveBeenCalledOnce();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it.each(["campaigns", "emails"])("rejects repeated full %s before duplicate emissions", async (field) => {
+    const rows = Array.from({ length: 1000 }, (_, i) => ({ id: String(i), email_id: String(i) }));
+    let calls = 0;
+    const paged = { ...client, fetchFn: async () => {
+      calls += 1;
+      return Response.json({ [field]: calls === 1 ? rows : [...rows].reverse(), total_items: 3000 });
+    } };
+    const emit = vi.fn();
+    const scan = field === "emails"
+      ? __test__.emitCampaignActivity(paged, "id", { remaining: 3 }, emit)
+      : __test__.listAllCampaigns(paged, daysAgo(1), undefined, { remaining: 3 });
+    await expect(scan).rejects.toThrow("repeated marketing page");
+    expect(calls).toBe(2);
+    expect(emit).toHaveBeenCalledTimes(field === "emails" ? 1000 : 0);
+  });
+
+  it.each([1000, 1001])("keeps all %i rows without reading past the reported total", async (total) => {
+    const rows = Array.from({ length: total }, (_, i) => ({ email_id: String(i) }));
+    let calls = 0;
+    const paged = { ...client, fetchFn: async () => {
+      const offset = calls++ * 1000;
+      return Response.json({ emails: rows.slice(offset, offset + 1000), total_items: total });
+    } };
+    const emit = vi.fn();
+    await __test__.emitCampaignActivity(paged, "id", { remaining: 2 }, emit);
+    expect(emit).toHaveBeenCalledTimes(total);
+    expect(calls).toBe(Math.ceil(total / 1000));
+  });
+
+  it("leaves the last completed checkpoint intact when an activity window hits the shared limit", async () => {
+    const stubbed = await stubbedClient({
+      campaigns: [campaign("mail", daysAgo(0.5), 1001)], messages: [],
+    }, { max_marketing_pages: 2 });
+    const last = daysAgo(1);
+    const emitCheckpoint = vi.fn();
+    const monitored = {
+      ...stubbed.client, emitCheckpoint,
+      checkpoints: { "monitor/transactional": { completed_through: last.toISOString() } },
+    };
+    const ctx = { client: monitored, signal: new AbortController().signal };
+    await expect(__test__.monitor(ctx, () => {})).rejects.toThrow("page limit exceeded");
+    expect(emitCheckpoint).not.toHaveBeenCalled();
+    expect(__test__.readMonitorCursor(monitored)).toEqual(last);
+    expect(receipts(stubbed.stateDir)).toMatchObject([{ result: "failed", recipient_record_count: 1000 }]);
+  });
+
+  it("detaches monitor listeners on wake, cancellation and pre-abort", async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    await __test__.waitForMonitor(signal, 1);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    const pending = __test__.waitForMonitor(signal);
+    controller.abort();
+    await pending;
+    await __test__.waitForMonitor(signal);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
   });
 });

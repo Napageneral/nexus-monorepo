@@ -13,6 +13,7 @@ import (
 const (
 	shopifyGraphQLProjectionPath = "/graphql.json"
 	shopifyGraphQLPageSize       = 100
+	maxProjectionPages           = 10_000
 )
 
 type shopifyGraphQLPageInfo struct {
@@ -485,22 +486,13 @@ const tier1CustomersDocument = `query Tier1Customers($first: Int!, $after: Strin
 
 func fetchCustomersSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLCustomer, shopifySourceRequest, time.Time, error) {
 	scan := snapshotRequest(state, since, mode, "Tier1Customers", tier1CustomersDocument, "UPDATED_AT")
-	rows := projectionRows[shopifyGraphQLCustomer]{localSince: scan.localSince}
-	rows.items = make([]shopifyGraphQLCustomer, 0, shopifyGraphQLPageSize)
-	after := ""
-	for {
-		page, err := fetchCustomerPage(ctx, state, scan.query, after)
-		if err != nil {
-			return nil, scan.request, time.Time{}, err
-		}
-		for _, customer := range page.Customers {
-			rows.add(customer, customer.ID, customer.UpdatedAt)
-		}
-		if page.Complete {
-			return rows.items, scan.request, rows.latest, nil
-		}
-		after = page.NextCursor
-	}
+	return scanProjection(ctx, state, scan, "customers",
+		func(page *shopifyCustomerConnection, rows *projectionRows[shopifyGraphQLCustomer]) shopifyGraphQLPageInfo {
+			for _, edge := range page.Edges {
+				rows.add(edge.Node, edge.Node.ID, edge.Node.UpdatedAt)
+			}
+			return page.PageInfo
+		})
 }
 
 type projectionRows[T any] struct {
@@ -593,22 +585,44 @@ func scanProjection[Page, T any](
 	collect func(*Page, *projectionRows[T]) shopifyGraphQLPageInfo,
 ) ([]T, shopifySourceRequest, time.Time, error) {
 	rows := projectionRows[T]{items: make([]T, 0, shopifyGraphQLPageSize), localSince: scan.localSince}
-	after := ""
-	for {
+	err := walkProjection(field, func(after string) (shopifyGraphQLPageInfo, error) {
 		variables := projectionVariables(scan.query, after, scan.sortKey)
 		if field == "products" {
 			variables["savedSearchId"] = nil
 		}
 		page, err := projectionPage[Page](ctx, state, scan.document, variables, scan.operation, field)
 		if err != nil {
-			return nil, scan.request, time.Time{}, err
+			return shopifyGraphQLPageInfo{}, err
 		}
-		info := collect(page, &rows)
-		if !info.HasNextPage || strings.TrimSpace(info.EndCursor) == "" {
-			return rows.items, scan.request, rows.latest, nil
-		}
-		after = info.EndCursor
+		return collect(page, &rows), nil
+	})
+	if err != nil {
+		return nil, scan.request, time.Time{}, err
 	}
+	return rows.items, scan.request, rows.latest, nil
+}
+
+func walkProjection(field string, read func(string) (shopifyGraphQLPageInfo, error)) error {
+	seen := make(map[string]struct{})
+	after := ""
+	for len(seen) < maxProjectionPages {
+		info, err := read(after)
+		if err != nil {
+			return err
+		}
+		if !info.HasNextPage {
+			return nil
+		}
+		after = strings.TrimSpace(info.EndCursor)
+		if after == "" {
+			return fmt.Errorf("Shopify %s missing next cursor", field)
+		}
+		if _, repeated := seen[after]; repeated {
+			return fmt.Errorf("Shopify %s repeated cursor", field)
+		}
+		seen[after] = struct{}{}
+	}
+	return fmt.Errorf("Shopify %s exceeded %d pages", field, maxProjectionPages)
 }
 
 func fetchCustomerPage(ctx context.Context, state *shopifyState, query string, after string) (shopifyCustomerPage, error) {
@@ -625,7 +639,10 @@ func fetchCustomerPage(ctx context.Context, state *shopifyState, query string, a
 		customers = append(customers, edge.Node)
 	}
 	nextCursor := strings.TrimSpace(connection.PageInfo.EndCursor)
-	complete := !connection.PageInfo.HasNextPage || nextCursor == ""
+	complete := !connection.PageInfo.HasNextPage
+	if !complete && nextCursor == "" {
+		return shopifyCustomerPage{}, fmt.Errorf("Shopify customers missing next cursor")
+	}
 	if complete {
 		nextCursor = ""
 	}
@@ -638,6 +655,9 @@ func fetchCustomerPage(ctx context.Context, state *shopifyState, query string, a
 }
 
 func projectionPage[T any](ctx context.Context, state *shopifyState, document string, variables map[string]any, operation, field string) (*T, error) {
+	// Include token acquisition, governor wait and body read even with an injected client.
+	ctx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
+	defer cancel()
 	response, err := executeShopifyGraphQL(ctx, state, document, variables, operation)
 	if err != nil {
 		return nil, err
@@ -854,40 +874,34 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
 			rawProviderPayload: payload,
 		}, id, updatedAt)
 	}
-	codeAfter := ""
-	for {
+	if err := walkProjection("codeDiscountNodes", func(codeAfter string) (shopifyGraphQLPageInfo, error) {
 		variables := projectionVariables(query, codeAfter, "UPDATED_AT")
 		connection, err := projectionPage[shopifyCodeDiscountNodeConnection](ctx, state, codeDocument, variables, "Tier1CodeDiscounts", "codeDiscountNodes")
 		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
+			return shopifyGraphQLPageInfo{}, err
 		}
 		for _, edge := range connection.Edges {
 			node := edge.Node
 			addDiscount(node.ID, node.CodeDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
 		}
-		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
-			break
-		}
-		codeAfter = connection.PageInfo.EndCursor
+		return connection.PageInfo, nil
+	}); err != nil {
+		return nil, sourceRequest, time.Time{}, err
 	}
-
-	autoAfter := ""
-	for {
+	if err := walkProjection("automaticDiscountNodes", func(autoAfter string) (shopifyGraphQLPageInfo, error) {
 		variables := projectionVariables(query, autoAfter, "")
 		connection, err := projectionPage[shopifyAutomaticDiscountNodeConnection](ctx, state, autoDocument, variables, "Tier1AutomaticDiscounts", "automaticDiscountNodes")
 		if err != nil {
-			return nil, sourceRequest, time.Time{}, err
+			return shopifyGraphQLPageInfo{}, err
 		}
 		for _, edge := range connection.Edges {
 			node := edge.Node
 			addDiscount(node.ID, node.AutomaticDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
 		}
-		if !connection.PageInfo.HasNextPage || strings.TrimSpace(connection.PageInfo.EndCursor) == "" {
-			break
-		}
-		autoAfter = connection.PageInfo.EndCursor
+		return connection.PageInfo, nil
+	}); err != nil {
+		return nil, sourceRequest, time.Time{}, err
 	}
-
 	return rows.items, sourceRequest, rows.latest, nil
 }
 

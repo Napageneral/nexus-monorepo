@@ -123,6 +123,52 @@ afterEach(() => {
 });
 
 describe("OIDC JWK verification", () => {
+  it.each(["token", "jwks", "profile"])("aborts stalled %s reads and consumes state", async (phase) => {
+    const key = buildKeyPair("test");
+    const config = baseConfig();
+    const issuer = "https://issuer.example.com";
+    config.oidcProviders.set("mock", {
+      issuer, clientId: "test", authorizeUrl: issuer + "/auth", tokenUrl: issuer + "/token",
+      jwksUrl: issuer + "/jwks", userInfoUrl: issuer + "/profile", redirectUri: issuer + "/callback",
+    });
+    const oidc = new OidcFlowManager();
+    const started = oidc.begin({ config, provider: "mock" });
+    const args = { config, provider: "mock", state: started.state, code: "once" };
+    const idToken = signRs256Jwt({
+      privateKey: key.privateKey, kid: "test",
+      claims: {
+        iss: issuer, aud: "test", sub: "123", exp: Math.floor(Date.now() / 1000) + 300,
+        nonce: new URL(started.redirectUrl).searchParams.get("nonce"),
+      },
+    });
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    let notify!: () => void;
+    const reached = new Promise<void>(resolve => { notify = resolve; });
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      expect(init.signal).toBe(controller.signal);
+      if (url === issuer + "/" + phase) {
+        const stall = () => new Promise<never>((_, reject) => {
+          init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+          notify();
+        });
+        if (phase === "token") return stall();
+        return Object.assign(new Response(), { json: stall });
+      }
+      return url === issuer + "/token"
+        ? Response.json({ id_token: idToken, access_token: "test" })
+        : Response.json({ keys: [key.publicJwk] });
+    });
+    vi.stubGlobal("fetch", request);
+    const pending = oidc.complete(args);
+    await Promise.race([reached, pending]);
+    await expect(oidc.complete(args)).rejects.toThrow("invalid_oidc_state");
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+    controller.abort(new Error("deadline"));
+    await expect(pending).rejects.toThrow("deadline");
+    await expect(oidc.complete(args)).rejects.toThrow("invalid_oidc_state");
+  });
+
   it("verifies ID token signature + claims against provider JWKs", async () => {
     const key = buildKeyPair("kid-1");
     const config = baseConfig();
@@ -402,5 +448,7 @@ describe("OIDC JWK verification", () => {
         code: "auth-code",
       }),
     ).rejects.toThrow("oidc_nonce_mismatch");
+    await expect(oidc.complete({ config, provider: "mock", state: started.state, code: "auth-code" }))
+      .rejects.toThrow("invalid_oidc_state");
   });
 });
