@@ -50,38 +50,16 @@ function renderPlatformPicker() {
   `;
 }
 
-function renderConnectorsLoading() {
+function connectorsHeader(subtitle: string, action?: ReturnType<typeof html>) {
   return html`
     <div class="console-page-header">
       <div class="console-page-header-row">
         <div>
           <h1 class="console-page-title">Connectors</h1>
-          <p class="console-page-subtitle">Loading your connected platforms from the runtime.</p>
+          <p class="console-page-subtitle">${subtitle}</p>
         </div>
+        ${action}
       </div>
-    </div>
-
-    <div class="console-card" style="padding: var(--console-space-6);">
-      <div class="console-muted">Loading connectors…</div>
-    </div>
-  `;
-}
-
-function renderConnectorsError(error: string, props: AppsPageProps) {
-  return html`
-    <div class="console-page-header">
-      <div class="console-page-header-row">
-        <div>
-          <h1 class="console-page-title">Connectors</h1>
-          <p class="console-page-subtitle">The runtime did not return connector inventory successfully.</p>
-        </div>
-        <button class="console-btn console-btn--secondary" @click=${props.onRefresh}>Retry</button>
-      </div>
-    </div>
-
-    <div class="console-card" style="padding: var(--console-space-6); border-color: rgba(220, 38, 38, 0.2);">
-      <div class="console-strong" style="margin-bottom: var(--console-space-2);">Could not load connectors</div>
-      <div class="console-muted">${error}</div>
     </div>
   `;
 }
@@ -99,13 +77,11 @@ function formatLastUsed(lastSync: number | null | undefined): string {
   }
   const delta = Date.now() - lastSync;
   if (delta < 60_000) return "less than a minute ago";
-  if (delta < 3_600_000) {
-    const minutes = Math.max(1, Math.floor(delta / 60_000));
-    return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-  }
   if (delta < 86_400_000) {
-    const hours = Math.floor(delta / 3_600_000);
-    return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+    const minutes = delta < 3_600_000;
+    const unit = minutes ? "minute" : "hour";
+    const count = Math.floor(delta / (minutes ? 60_000 : 3_600_000));
+    return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
   }
   return new Date(lastSync).toLocaleString();
 }
@@ -154,21 +130,17 @@ function renderGetStarted() {
     <div class="console-get-started-section">
       <div class="console-get-started-label">Get started</div>
       <div class="console-get-started">
-        <div class="console-get-started-card">
-          <div class="console-get-started-card-title">Connect your agent</div>
-          <div class="console-get-started-card-desc">Hook up the CLI or give an agent access in 250+ integrations.</div>
-          <div class="console-get-started-card-link">Get started &rarr;</div>
-        </div>
-        <div class="console-get-started-card">
-          <div class="console-get-started-card-title">Create an agent</div>
-          <div class="console-get-started-card-desc">Create AI agents that automate tasks across your connected platforms.</div>
-          <div class="console-get-started-card-link">Try it &rarr;</div>
-        </div>
-        <div class="console-get-started-card">
-          <div class="console-get-started-card-title">Browse the catalog</div>
-          <div class="console-get-started-card-desc">Connect 250+ platform integrations built by the community.</div>
-          <div class="console-get-started-card-link">Browse &rarr;</div>
-        </div>
+        ${[
+          ["Connect your agent", "Hook up the CLI or give an agent access in 250+ integrations.", "Get started"],
+          ["Create an agent", "Create AI agents that automate tasks across your connected platforms.", "Try it"],
+          ["Browse the catalog", "Connect 250+ platform integrations built by the community.", "Browse"],
+        ].map(([title, description, link]) => html`
+          <div class="console-get-started-card">
+            <div class="console-get-started-card-title">${title}</div>
+            <div class="console-get-started-card-desc">${description}</div>
+            <div class="console-get-started-card-link">${link} &rarr;</div>
+          </div>
+        `)}
       </div>
     </div>
   `;
@@ -181,11 +153,23 @@ export function renderAppsPage(props: AppsPageProps) {
   const chevron = html`<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>`;
 
   if ((props.loading || !props.loaded) && !hasAdapters && !props.error) {
-    return renderConnectorsLoading();
+    return html`
+      ${connectorsHeader("Loading your connected platforms from the runtime.")}
+      <div class="console-card" style="padding: var(--console-space-6);">
+        <div class="console-muted">Loading connectors…</div>
+      </div>
+    `;
   }
 
   if (props.error && !hasAdapters) {
-    return renderConnectorsError(props.error, props);
+    const retry = html`<button class="console-btn console-btn--secondary" @click=${props.onRefresh}>Retry</button>`;
+    return html`
+      ${connectorsHeader("The runtime did not return connector inventory successfully.", retry)}
+      <div class="console-card" style="padding: var(--console-space-6); border-color: rgba(220, 38, 38, 0.2);">
+        <div class="console-strong" style="margin-bottom: var(--console-space-2);">Could not load connectors</div>
+        <div class="console-muted">${props.error}</div>
+      </div>
+    `;
   }
 
   // No apps connected → show the platform picker only when the runtime has
@@ -195,16 +179,9 @@ export function renderAppsPage(props: AppsPageProps) {
   }
 
   // Has apps → show connected list (reference image 04)
+  const add = html`<button class="console-btn console-btn--primary" @click=${props.onRefresh}>+ Add new app</button>`;
   return html`
-    <div class="console-page-header">
-      <div class="console-page-header-row">
-        <div>
-          <h1 class="console-page-title">Connectors</h1>
-          <p class="console-page-subtitle">Link external platforms to your agents. Connect them here, then use them via the CLI or API.</p>
-        </div>
-        <button class="console-btn console-btn--primary" @click=${props.onRefresh}>+ Add new app</button>
-      </div>
-    </div>
+    ${connectorsHeader("Link external platforms to your agents. Connect them here, then use them via the CLI or API.", add)}
 
     <div class="console-filter-bar">
       <div class="console-search-wrap">

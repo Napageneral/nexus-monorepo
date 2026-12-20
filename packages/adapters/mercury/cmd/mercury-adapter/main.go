@@ -78,22 +78,7 @@ func adapterConfig() nexadapter.DefineAdapterConfig[*mercuryClient] {
 			},
 			SetupGuide: "Use a least-privilege Mercury token and select its exact logical role. The read-only package never executes provider mutations.",
 		},
-		Capabilities: nexadapter.ChannelCapabilities{
-			TextLimit:             20000,
-			SupportsMarkdown:      false,
-			SupportsTables:        false,
-			SupportsCodeBlocks:    false,
-			SupportsEmbeds:        false,
-			SupportsThreads:       false,
-			SupportsReactions:     false,
-			SupportsPolls:         false,
-			SupportsButtons:       false,
-			SupportsEdit:          false,
-			SupportsDelete:        false,
-			SupportsMedia:         false,
-			SupportsVoiceNotes:    false,
-			SupportsStreamingEdit: false,
-		},
+		Capabilities: nexadapter.ChannelCapabilities{TextLimit: 20000},
 	}
 }
 
@@ -264,43 +249,27 @@ func mercuryHealth(ctx nexadapter.AdapterContext[*mercuryClient]) (*nexadapter.A
 	if client.role == roleAPRequest {
 		operationID = "getRecipients"
 	}
-	var operation catalog.Operation
-	found := false
-	for _, candidate := range catalog.MustOperations() {
-		if candidate.OperationID == operationID {
-			operation = candidate
-			found = true
-			break
-		}
-	}
+	operation, found := findOperation(operationID, false)
 	if !found {
 		return nil, fmt.Errorf("Mercury health operation %s is absent", operationID)
 	}
 	_, err := client.invoke(ctx.Context, operation, map[string]any{})
-	if err != nil {
-		return &nexadapter.AdapterHealth{
-			Connected:    false,
-			ConnectionID: client.connectionID,
-			Account:      string(client.role),
-			Error:        err.Error(),
-			Details: map[string]any{
-				"connection_role":        string(client.role),
-				"credential_ref":         client.credentialRef,
-				"provider_write_enabled": false,
-			},
-		}, nil
-	}
-	return &nexadapter.AdapterHealth{
-		Connected:    true,
+	health := &nexadapter.AdapterHealth{
+		Connected:    err == nil,
 		ConnectionID: client.connectionID,
 		Account:      string(client.role),
-		LastEventAt:  time.Now().UnixMilli(),
 		Details: map[string]any{
 			"connection_role":        string(client.role),
 			"credential_ref":         client.credentialRef,
 			"provider_write_enabled": false,
 		},
-	}, nil
+	}
+	if err != nil {
+		health.Error = err.Error()
+	} else {
+		health.LastEventAt = time.Now().UnixMilli()
+	}
+	return health, nil
 }
 
 func boolPointer(value bool) *bool {
@@ -318,9 +287,12 @@ func sortedMethodNames() []string {
 }
 
 func operationForMethod(name string) (catalog.Operation, bool) {
-	operationID := strings.TrimPrefix(name, "mercury.api.")
+	return findOperation(strings.TrimPrefix(name, "mercury.api."), true)
+}
+
+func findOperation(operationID string, publicOnly bool) (catalog.Operation, bool) {
 	for _, operation := range catalog.MustOperations() {
-		if operation.OperationID == operationID && operation.Visibility == "public" {
+		if operation.OperationID == operationID && (!publicOnly || operation.Visibility == "public") {
 			return operation, true
 		}
 	}

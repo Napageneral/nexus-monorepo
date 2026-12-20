@@ -606,9 +606,23 @@ type factBuilder struct {
 	errors []error
 }
 
+func (builder *factBuilder) value(pointer string) any {
+	value, _ := topLevelValue(builder.record.ProviderPayload, pointer)
+	return value
+}
+
+func factValue[T any](builder *factBuilder, pointer, expected string) (T, bool) {
+	value := builder.value(pointer)
+	typed, ok := value.(T)
+	if !ok && value != nil {
+		builder.errors = append(builder.errors, fmt.Errorf("%s must be %s", pointer, expected))
+	}
+	return typed, ok
+}
+
 func (builder *factBuilder) addMoney(pointer, field, currency string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
+	value := builder.value(pointer)
+	if value == nil {
 		return
 	}
 	minor, err := moneyMinor(value)
@@ -620,13 +634,8 @@ func (builder *factBuilder) addMoney(pointer, field, currency string) {
 }
 
 func (builder *factBuilder) addString(pointer, field string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
-		return
-	}
-	text, ok := value.(string)
+	text, ok := factValue[string](builder, pointer, "a string")
 	if !ok {
-		builder.errors = append(builder.errors, fmt.Errorf("%s must be a string", pointer))
 		return
 	}
 	text = strings.TrimSpace(text)
@@ -637,21 +646,16 @@ func (builder *factBuilder) addString(pointer, field string) {
 }
 
 func (builder *factBuilder) addBool(pointer, field string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
-		return
-	}
-	typed, ok := value.(bool)
+	typed, ok := factValue[bool](builder, pointer, "a boolean")
 	if !ok {
-		builder.errors = append(builder.errors, fmt.Errorf("%s must be a boolean", pointer))
 		return
 	}
 	builder.add(pointer, field, "boolean", typed, nil, nil, "")
 }
 
 func (builder *factBuilder) addInteger(pointer, field string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
+	value := builder.value(pointer)
+	if value == nil {
 		return
 	}
 	typed, err := integerValue(value)
@@ -663,26 +667,16 @@ func (builder *factBuilder) addInteger(pointer, field string) {
 }
 
 func (builder *factBuilder) addIntegerCount(pointer, field string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
-		return
-	}
-	items, ok := value.([]any)
+	items, ok := factValue[[]any](builder, pointer, "an array")
 	if !ok {
-		builder.errors = append(builder.errors, fmt.Errorf("%s must be an array", pointer))
 		return
 	}
 	builder.add(pointer, field, "integer", int64(len(items)), nil, nil, "")
 }
 
 func (builder *factBuilder) addTimestamp(pointer, field string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
-		return
-	}
-	text, ok := value.(string)
+	text, ok := factValue[string](builder, pointer, "a timestamp string")
 	if !ok {
-		builder.errors = append(builder.errors, fmt.Errorf("%s must be a timestamp string", pointer))
 		return
 	}
 	normalized, err := normalizeTimestamp(text)
@@ -694,13 +688,8 @@ func (builder *factBuilder) addTimestamp(pointer, field string) {
 }
 
 func (builder *factBuilder) addDate(pointer, field string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
-		return
-	}
-	text, ok := value.(string)
+	text, ok := factValue[string](builder, pointer, "a date string")
 	if !ok {
-		builder.errors = append(builder.errors, fmt.Errorf("%s must be a date string", pointer))
 		return
 	}
 	parsed, err := time.Parse("2006-01-02", text)
@@ -713,8 +702,8 @@ func (builder *factBuilder) addDate(pointer, field string) {
 }
 
 func (builder *factBuilder) addHashedReference(pointer, field, subjectClass string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
+	value := builder.value(pointer)
+	if value == nil {
 		return
 	}
 	id := optionalID(value)
@@ -727,13 +716,8 @@ func (builder *factBuilder) addHashedReference(pointer, field, subjectClass stri
 }
 
 func (builder *factBuilder) addLastFour(pointer, field string) {
-	value, exists := topLevelValue(builder.record.ProviderPayload, pointer)
-	if !exists || value == nil {
-		return
-	}
-	text, ok := value.(string)
+	text, ok := factValue[string](builder, pointer, "a string")
 	if !ok {
-		builder.errors = append(builder.errors, fmt.Errorf("%s must be a string", pointer))
 		return
 	}
 	digits := strings.Builder{}
