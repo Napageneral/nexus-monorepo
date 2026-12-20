@@ -1428,8 +1428,11 @@ export class FrontdoorStore {
     const addColumn = (statement: string) => {
       try {
         this.db.exec(statement);
-      } catch {
-        // Already exists.
+      } catch (error) {
+        if (!(error instanceof Error && error.message.startsWith("duplicate column name: "))) {
+          this.db.close();
+          throw error;
+        }
       }
     };
     addColumn("ALTER TABLE frontdoor_products ADD COLUMN visibility TEXT NOT NULL DEFAULT 'customer'");
@@ -2838,27 +2841,22 @@ export class FrontdoorStore {
     return entitlements;
   }
 
-  syncEntitlementsFromPlan(accountId: string, appId: string, planId: string): void {
-    const plan = this.getProductPlan(planId);
-    if (!plan?.limitsJson) {
-      return;
-    }
-    let limits: Record<string, unknown> = {};
+  private planEntitlements(planId: string): [string, string][] {
+    const limits = this.getProductPlan(planId)?.limitsJson;
+    if (!limits) return [];
     try {
-      limits = JSON.parse(plan.limitsJson) as Record<string, unknown>;
+      return Object.entries(JSON.parse(limits) as Record<string, unknown>)
+        .filter(([key, value]) => key && value != null)
+        .map(([key, value]) => [key, String(value)]);
     } catch {
-      return;
+      console.warn("[frontdoor] Ignoring malformed plan limits", { planId });
+      return [];
     }
-    for (const [key, value] of Object.entries(limits)) {
-      if (key && value !== undefined && value !== null) {
-        this.setAccountEntitlement({
-          accountId,
-          appId,
-          entitlementKey: key,
-          entitlementValue: String(value),
-          source: "plan",
-        });
-      }
+  }
+
+  syncEntitlementsFromPlan(accountId: string, appId: string, planId: string): void {
+    for (const [entitlementKey, entitlementValue] of this.planEntitlements(planId)) {
+      this.setAccountEntitlement({ accountId, appId, entitlementKey, entitlementValue, source: "plan" });
     }
   }
 
@@ -2870,27 +2868,11 @@ export class FrontdoorStore {
     }
     const planId = sub.planId;
 
-    // Start with plan defaults from the plan's limits_json
-    const entitlements: Record<string, string> = {};
-    const plan = this.getProductPlan(planId);
-    if (plan?.limitsJson) {
-      try {
-        const planLimits = JSON.parse(plan.limitsJson) as Record<string, unknown>;
-        for (const [key, value] of Object.entries(planLimits)) {
-          if (key && value !== undefined && value !== null) {
-            entitlements[key] = String(value);
-          }
-        }
-      } catch {
-        // Ignore malformed JSON.
-      }
-    }
-
-    // Layer on stored entitlements (overrides, trials, comps take precedence)
-    const stored = this.getAccountEntitlements(accountId, normalizedAppId);
-    for (const [key, value] of Object.entries(stored)) {
-      entitlements[key] = value;
-    }
+    // Stored overrides, trials and comps take precedence over plan defaults.
+    const entitlements = {
+      ...Object.fromEntries(this.planEntitlements(planId)),
+      ...this.getAccountEntitlements(accountId, normalizedAppId),
+    };
 
     // Usage placeholder
     const usage: Record<string, string> = {};

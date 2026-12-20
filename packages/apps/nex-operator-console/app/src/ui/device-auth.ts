@@ -55,7 +55,7 @@ function writeStore(store: DeviceAuthStore) {
   try {
     persistStore(store);
   } catch {
-    // best-effort
+    console.warn("[console] Could not save device authentication changes");
   }
 }
 
