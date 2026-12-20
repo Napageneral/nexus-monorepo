@@ -45,15 +45,7 @@ export type RecordsPageProps = {
   // Search
   searchQuery: string;
   searchType: string;
-  searchResults: Array<{
-    id: string;
-    platform: string;
-    channel: string;
-    recordId: string;
-    type: string;
-    preview: string;
-    timestamp: number;
-  }> | null;
+  searchResults: Array<Omit<RecordsPageProps["records"][number], "payload">> | null;
   searchLoading: boolean;
   onSearchQueryChange: (query: string) => void;
   onSearchTypeChange: (type: string) => void;
@@ -98,6 +90,14 @@ const selectStyle = `
 
 // ─── Reusable table renderer ────────────────────────────────────────
 
+function renderNotice(message: string) {
+  return html`
+    <div style="padding: var(--console-space-8); text-align: center;">
+      <span class="console-muted">${message}</span>
+    </div>
+  `;
+}
+
 function renderConsoleTable(opts: {
   headers: string[];
   rows: TemplateResult[];
@@ -105,14 +105,10 @@ function renderConsoleTable(opts: {
   loading: boolean;
 }) {
   if (opts.loading) {
-    return html`<div style="padding: var(--console-space-8); text-align: center;"><span class="console-muted">Loading\u2026</span></div>`;
+    return renderNotice("Loading\u2026");
   }
   if (opts.rows.length === 0) {
-    return html`
-      <div style="padding: var(--console-space-8); text-align: center;">
-        <span class="console-muted">${opts.empty}</span>
-      </div>
-    `;
+    return renderNotice(opts.empty);
   }
   return html`
     <div class="console-table-wrap">
@@ -134,6 +130,24 @@ const SUB_TABS: { key: RecordsSubTab; label: string }[] = [
 
 // ─── Browse sub-tab ─────────────────────────────────────────────────
 
+function renderHeader(title: string, subtitle: string, actions: TemplateResult | typeof nothing = nothing) {
+  return html`
+    <div class="console-page-header">
+      <div class="console-page-header-row">
+        <div>
+          <h1 class="console-page-title">${title}</h1>
+          <p class="console-page-subtitle">${subtitle}</p>
+        </div>
+        ${actions}
+      </div>
+    </div>
+  `;
+}
+
+function renderRefresh(props: RecordsPageProps) {
+  return html`<button class="console-btn console-btn--secondary" @click=${props.onRefresh}>Refresh</button>`;
+}
+
 function renderFilterBar(props: RecordsPageProps) {
   return html`
     <div style="display:flex; gap:8px; align-items:center; margin-bottom: var(--console-space-4); flex-wrap: wrap;">
@@ -147,7 +161,7 @@ function renderFilterBar(props: RecordsPageProps) {
 
       <div style="flex: 1;"></div>
 
-      <button class="console-btn console-btn--secondary" @click=${props.onRefresh}>Refresh</button>
+      ${renderRefresh(props)}
     </div>
   `;
 }
@@ -226,14 +240,7 @@ function renderBrowseTab(props: RecordsPageProps) {
   }
 
   return html`
-    <div class="console-page-header">
-      <div class="console-page-header-row">
-        <div>
-          <h1 class="console-page-title">Records</h1>
-          <p class="console-page-subtitle">Canonical persisted external data \u2014 every observation from adapters and connectors.</p>
-        </div>
-      </div>
-    </div>
+    ${renderHeader("Records", "Canonical persisted external data \u2014 every observation from adapters and connectors.")}
 
     ${renderFilterBar(props)}
 
@@ -272,15 +279,7 @@ function renderChannelsTab(props: RecordsPageProps) {
   );
 
   return html`
-    <div class="console-page-header">
-      <div class="console-page-header-row">
-        <div>
-          <h1 class="console-page-title">Channels</h1>
-          <p class="console-page-subtitle">Distinct channels observed from record ingestion.</p>
-        </div>
-        <button class="console-btn console-btn--secondary" @click=${props.onRefresh}>Refresh</button>
-      </div>
-    </div>
+    ${renderHeader("Channels", "Distinct channels observed from record ingestion.", renderRefresh(props))}
 
     <div class="console-card" style="padding: 0; overflow: hidden;">
       ${renderConsoleTable({
@@ -304,14 +303,7 @@ function renderSearchTab(props: RecordsPageProps) {
   const hasResults = hasSearched && props.searchResults!.length > 0;
 
   return html`
-    <div class="console-page-header">
-      <div class="console-page-header-row">
-        <div>
-          <h1 class="console-page-title">Search</h1>
-          <p class="console-page-subtitle">Full-text search across all ingested records.</p>
-        </div>
-      </div>
-    </div>
+    ${renderHeader("Search", "Full-text search across all ingested records.")}
 
     <div style="display:flex; gap:8px; align-items:center; margin-bottom: var(--console-space-4); flex-wrap: wrap;">
       <div class="console-search-wrap" style="flex: 1; min-width: 240px;">
@@ -342,19 +334,11 @@ function renderSearchTab(props: RecordsPageProps) {
     </div>
 
     ${props.searchLoading
-      ? html`<div style="padding: var(--console-space-8); text-align: center;"><span class="console-muted">Searching\u2026</span></div>`
+      ? renderNotice("Searching\u2026")
       : !hasSearched
-        ? html`
-            <div style="padding: var(--console-space-8); text-align: center;">
-              <span class="console-muted">Search across all ingested records. Use keywords, phrases, or record IDs.</span>
-            </div>
-          `
+        ? renderNotice("Search across all ingested records. Use keywords, phrases, or record IDs.")
         : !hasResults
-          ? html`
-              <div style="padding: var(--console-space-8); text-align: center;">
-                <span class="console-muted">No records match your search.</span>
-              </div>
-            `
+          ? renderNotice("No records match your search.")
           : html`
               <div style="display: flex; flex-direction: column; gap: var(--console-space-3);">
                 ${props.searchResults!.map((r) => html`

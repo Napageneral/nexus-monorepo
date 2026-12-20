@@ -25,25 +25,8 @@ export type IdentityPageProps = {
     updated_at?: number;
   }>;
   selectedEntityId: string | null;
-  selectedEntity: {
-    id: string;
-    name?: string;
-    type?: string;
-    origin?: string;
-    is_user?: boolean;
-    is_agent?: boolean;
-    created_at?: number;
-    updated_at?: number;
-  } | null;
-  selectedEntityContacts: Array<{
-    id: string;
-    contact_name?: string;
-    contact_id?: string;
-    platform?: string;
-    observed_entity_id?: string;
-    canonical_entity_id?: string;
-    origin?: string;
-  }>;
+  selectedEntity: IdentityPageProps["entities"][number] | null;
+  selectedEntityContacts: IdentityPageProps["contacts"];
   entityDetailLoading: boolean;
   onEntitySelect: (id: string) => void;
   onEntityClear: () => void;
@@ -80,15 +63,7 @@ export type IdentityPageProps = {
     updated_at?: number;
   }>;
   selectedGroupId: string | null;
-  selectedGroup: {
-    id: string;
-    name?: string;
-    member_count?: number;
-    parent_group_id?: string;
-    description?: string;
-    created_at?: number;
-    updated_at?: number;
-  } | null;
+  selectedGroup: IdentityPageProps["groups"][number] | null;
   groupMembers: Array<{
     id: string;
     entity_id?: string;

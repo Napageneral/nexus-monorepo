@@ -64,9 +64,6 @@ type MemoryUrlState = {
 };
 
 function parseMemoryBucket(value: string | null): MemoryReviewQualityBucket | null {
-  if (!value) {
-    return null;
-  }
   if (
     value === "unconsolidated_facts" ||
     value === "facts_missing_source_episode_id" ||
@@ -81,36 +78,22 @@ function parseMemoryBucket(value: string | null): MemoryReviewQualityBucket | nu
 }
 
 function parseMemoryDetailKind(value: string | null): "entity" | "fact" | "observation" | null {
-  if (!value) {
-    return null;
-  }
-  if (value === "entity" || value === "fact" || value === "observation") {
-    return value;
-  }
-  return null;
+  return value === "entity" || value === "fact" || value === "observation" ? value : null;
 }
 
 function readMemoryUrlState(): MemoryUrlState {
-  if (typeof window === "undefined") {
-    return {
-      runId: null,
-      episodeId: null,
-      scope: null,
-      bucket: null,
-      detailKind: null,
-      detailId: null,
-    };
-  }
-  const url = new URL(window.location.href);
-  const scopeRaw = url.searchParams.get("memory_scope");
+  const params = typeof window === "undefined"
+    ? new URLSearchParams()
+    : new URL(window.location.href).searchParams;
+  const scopeRaw = params.get("memory_scope");
   const scope = scopeRaw === "run" || scopeRaw === "global" ? scopeRaw : null;
   return {
-    runId: url.searchParams.get("memory_run"),
-    episodeId: url.searchParams.get("memory_episode"),
+    runId: params.get("memory_run"),
+    episodeId: params.get("memory_episode"),
     scope,
-    bucket: parseMemoryBucket(url.searchParams.get("memory_bucket")),
-    detailKind: parseMemoryDetailKind(url.searchParams.get("memory_detail_kind")),
-    detailId: url.searchParams.get("memory_detail_id"),
+    bucket: parseMemoryBucket(params.get("memory_bucket")),
+    detailKind: parseMemoryDetailKind(params.get("memory_detail_kind")),
+    detailId: params.get("memory_detail_id"),
   };
 }
 
@@ -119,31 +102,23 @@ function writeMemoryUrlPatch(patch: Partial<MemoryUrlState>) {
     return;
   }
   const url = new URL(window.location.href);
-  const apply = (key: string, value: string | null | undefined) => {
-    if (!value) {
-      url.searchParams.delete(key);
+  const apply = (field: keyof MemoryUrlState, key: string) => {
+    if (!(field in patch)) {
       return;
     }
-    url.searchParams.set(key, value);
+    const value = patch[field];
+    if (value) {
+      url.searchParams.set(key, value);
+    } else {
+      url.searchParams.delete(key);
+    }
   };
-  if ("runId" in patch) {
-    apply("memory_run", patch.runId);
-  }
-  if ("episodeId" in patch) {
-    apply("memory_episode", patch.episodeId);
-  }
-  if ("scope" in patch) {
-    apply("memory_scope", patch.scope);
-  }
-  if ("bucket" in patch) {
-    apply("memory_bucket", patch.bucket);
-  }
-  if ("detailKind" in patch) {
-    apply("memory_detail_kind", patch.detailKind);
-  }
-  if ("detailId" in patch) {
-    apply("memory_detail_id", patch.detailId);
-  }
+  apply("runId", "memory_run");
+  apply("episodeId", "memory_episode");
+  apply("scope", "memory_scope");
+  apply("bucket", "memory_bucket");
+  apply("detailKind", "memory_detail_kind");
+  apply("detailId", "memory_detail_id");
   window.history.replaceState({}, "", url.toString());
 }
 
@@ -221,13 +196,7 @@ export async function loadMemoryRuns(
 
     if (urlState.detailKind && urlState.detailId) {
       const previousError = state.memoryError;
-      if (urlState.detailKind === "entity") {
-        await loadMemoryEntityDetail(state, urlState.detailId);
-      } else if (urlState.detailKind === "fact") {
-        await loadMemoryFactDetail(state, urlState.detailId);
-      } else if (urlState.detailKind === "observation") {
-        await loadMemoryObservationDetail(state, urlState.detailId);
-      }
+      await loadMemoryDetail(state, urlState.detailKind, urlState.detailId);
       if (state.memoryError && /not found/i.test(state.memoryError)) {
         state.memoryError = previousError;
         clearMemoryDetail(state);
@@ -337,10 +306,7 @@ export async function loadMemoryQualitySummary(
   state: MemoryReviewState,
   opts?: { runId?: string | null; loadItems?: boolean },
 ) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  if (state.memoryQualityLoading) {
+  if (!state.client || !state.connected || state.memoryQualityLoading) {
     return;
   }
   state.memoryQualityLoading = true;
@@ -371,10 +337,7 @@ export async function loadMemoryQualityItems(
   bucket = state.memoryQualityBucket,
   opts?: { runId?: string | null; offset?: number },
 ) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  if (state.memoryQualityItemsLoading) {
+  if (!state.client || !state.connected || state.memoryQualityItemsLoading) {
     return;
   }
   state.memoryQualityItemsLoading = true;
@@ -406,10 +369,7 @@ export async function loadMemoryQualityItems(
 }
 
 export async function runMemorySearch(state: MemoryReviewState) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  if (state.memorySearchLoading) {
+  if (!state.client || !state.connected || state.memorySearchLoading) {
     return;
   }
   state.memorySearchLoading = true;

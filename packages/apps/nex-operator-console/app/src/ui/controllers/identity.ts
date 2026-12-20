@@ -75,8 +75,10 @@ export type IdentityMergeCandidate = {
   created_at?: number | null;
 };
 
+type IdentityClient = { request: <T>(method: string, params?: unknown) => Promise<T> };
+
 type IdentityState = {
-  client: { request: <T>(method: string, params?: unknown) => Promise<T> } | null;
+  client: IdentityClient | null;
   identityLoading: boolean;
   identityError: string | null;
   identityMergeBusyId: string | null;
@@ -97,11 +99,14 @@ type IdentityState = {
   requestUpdate?: () => void;
 };
 
+function hasClient(state: IdentityState): state is IdentityState & { client: IdentityClient } {
+  if (state.client) return true;
+  state.identityError = "Runtime not connected.";
+  return false;
+}
+
 export async function loadIdentitySurface(state: IdentityState) {
-  if (!state.client) {
-    state.identityError = "Runtime not connected.";
-    return;
-  }
+  if (!hasClient(state)) return;
 
   state.identityLoading = true;
   state.identityError = null;
@@ -136,10 +141,7 @@ export async function resolveIdentityMergeCandidate(
   id: string,
   status: "approved" | "rejected",
 ) {
-  if (!state.client) {
-    state.identityError = "Runtime not connected.";
-    return;
-  }
+  if (!hasClient(state)) return;
 
   const trimmed = id.trim();
   if (!trimmed) {
@@ -166,39 +168,8 @@ export function clearIdentityEntityDetail(state: IdentityState) {
   state.requestUpdate?.();
 }
 
-export async function loadIdentityEntityDetail(state: IdentityState, id: string) {
-  if (!state.client) {
-    state.identityError = "Runtime not connected.";
-    return;
-  }
-
-  const trimmed = id.trim();
-  if (!trimmed) {
-    clearIdentityEntityDetail(state);
-    return;
-  }
-
-  state.identitySelectedEntityId = trimmed;
-  state.identityEntityDetailLoading = true;
-  state.identityError = null;
-  state.requestUpdate?.();
-
-  try {
-    const [entityRes, contactsRes] = await Promise.all([
-      state.client.request<{ entity?: IdentityEntity }>("entities.get", { id: trimmed }),
-      state.client.request<{ contacts?: IdentityContact[] }>("contacts.list", {
-        entity_id: trimmed,
-        limit: 200,
-      }),
-    ]);
-    state.identitySelectedEntity = entityRes?.entity ?? null;
-    state.identitySelectedEntityContacts = contactsRes?.contacts ?? [];
-  } catch (error) {
-    state.identityError = error instanceof Error ? error.message : String(error);
-  } finally {
-    state.identityEntityDetailLoading = false;
-    state.requestUpdate?.();
-  }
+export function loadIdentityEntityDetail(state: IdentityState, id: string) {
+  return loadIdentityDetail(state, id, "entity");
 }
 
 export function clearIdentityGroupDetail(state: IdentityState) {
@@ -209,36 +180,50 @@ export function clearIdentityGroupDetail(state: IdentityState) {
   state.requestUpdate?.();
 }
 
-export async function loadIdentityGroupDetail(state: IdentityState, id: string) {
-  if (!state.client) {
-    state.identityError = "Runtime not connected.";
-    return;
-  }
+export function loadIdentityGroupDetail(state: IdentityState, id: string) {
+  return loadIdentityDetail(state, id, "group");
+}
+
+async function loadIdentityDetail(state: IdentityState, id: string, target: "entity" | "group") {
+  if (!hasClient(state)) return;
 
   const trimmed = id.trim();
   if (!trimmed) {
-    clearIdentityGroupDetail(state);
-    return;
+    return target === "entity" ? clearIdentityEntityDetail(state) : clearIdentityGroupDetail(state);
   }
 
-  state.identitySelectedGroupId = trimmed;
-  state.identityGroupDetailLoading = true;
+  const selected = target === "entity" ? "identitySelectedEntityId" : "identitySelectedGroupId";
+  const loading = target === "entity" ? "identityEntityDetailLoading" : "identityGroupDetailLoading";
+  state[selected] = trimmed;
+  state[loading] = true;
   state.identityError = null;
   state.requestUpdate?.();
 
   try {
-    const [groupRes, membersRes] = await Promise.all([
-      state.client.request<{ group?: IdentityGroup }>("groups.get", { id: trimmed }),
-      state.client.request<{ members?: IdentityGroupMember[] }>("groups.members.list", {
-        group_id: trimmed,
-      }),
-    ]);
-    state.identitySelectedGroup = groupRes?.group ?? null;
-    state.identityGroupMembers = membersRes?.members ?? [];
+    if (target === "entity") {
+      const [entityRes, contactsRes] = await Promise.all([
+        state.client.request<{ entity?: IdentityEntity }>("entities.get", { id: trimmed }),
+        state.client.request<{ contacts?: IdentityContact[] }>("contacts.list", {
+          entity_id: trimmed,
+          limit: 200,
+        }),
+      ]);
+      state.identitySelectedEntity = entityRes?.entity ?? null;
+      state.identitySelectedEntityContacts = contactsRes?.contacts ?? [];
+    } else {
+      const [groupRes, membersRes] = await Promise.all([
+        state.client.request<{ group?: IdentityGroup }>("groups.get", { id: trimmed }),
+        state.client.request<{ members?: IdentityGroupMember[] }>("groups.members.list", {
+          group_id: trimmed,
+        }),
+      ]);
+      state.identitySelectedGroup = groupRes?.group ?? null;
+      state.identityGroupMembers = membersRes?.members ?? [];
+    }
   } catch (error) {
     state.identityError = error instanceof Error ? error.message : String(error);
   } finally {
-    state.identityGroupDetailLoading = false;
+    state[loading] = false;
     state.requestUpdate?.();
   }
 }
