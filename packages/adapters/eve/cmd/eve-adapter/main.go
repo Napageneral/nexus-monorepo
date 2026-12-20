@@ -859,52 +859,32 @@ func buildEveSetupResult(ctx context.Context, req nexadapter.AdapterSetupRequest
 	if err != nil {
 		return nil, err
 	}
-	if health.Connected {
-		return &nexadapter.AdapterSetupResult{
-			Status:       nexadapter.SetupStatusCompleted,
-			SessionID:    sessionID,
-			ConnectionID: connectionID,
-			Service:      "eve",
-			Message:      "Eve can access chat.db and is ready.",
-			Metadata: map[string]any{
-				"connected":    true,
-				"health_error": health.Error,
-				"details":      health.Details,
-			},
-		}, nil
-	}
-
-	if requireConfirm && !isEveSetupConfirmed(req.Payload) {
-		return &nexadapter.AdapterSetupResult{
-			Status:       nexadapter.SetupStatusRequiresInput,
-			SessionID:    sessionID,
-			ConnectionID: connectionID,
-			Service:      "eve",
-			Message:      "Confirm Full Disk Access after enabling it in System Settings.",
-			Instructions: "System Settings -> Privacy & Security -> Full Disk Access -> enable access for Eve and your runtime shell, then submit again.",
-			Fields:       eveSetupFields(),
-			Metadata: map[string]any{
-				"connected":    false,
-				"health_error": health.Error,
-				"details":      health.Details,
-			},
-		}, nil
-	}
-
-	return &nexadapter.AdapterSetupResult{
-		Status:       nexadapter.SetupStatusRequiresInput,
+	result := &nexadapter.AdapterSetupResult{
 		SessionID:    sessionID,
 		ConnectionID: connectionID,
 		Service:      "eve",
-		Message:      "Eve still cannot read chat.db.",
-		Instructions: "Grant Full Disk Access to Eve and your runtime shell, then submit again.",
-		Fields:       eveSetupFields(),
 		Metadata: map[string]any{
-			"connected":    false,
+			"connected":    health.Connected,
 			"health_error": health.Error,
 			"details":      health.Details,
 		},
-	}, nil
+	}
+	if health.Connected {
+		result.Status = nexadapter.SetupStatusCompleted
+		result.Message = "Eve can access chat.db and is ready."
+		return result, nil
+	}
+
+	result.Status = nexadapter.SetupStatusRequiresInput
+	result.Fields = eveSetupFields()
+	if requireConfirm && !isEveSetupConfirmed(req.Payload) {
+		result.Message = "Confirm Full Disk Access after enabling it in System Settings."
+		result.Instructions = "System Settings -> Privacy & Security -> Full Disk Access -> enable access for Eve and your runtime shell, then submit again."
+	} else {
+		result.Message = "Eve still cannot read chat.db."
+		result.Instructions = "Grant Full Disk Access to Eve and your runtime shell, then submit again."
+	}
+	return result, nil
 }
 
 func eveSetupStart(ctx context.Context, req nexadapter.AdapterSetupRequest) (*nexadapter.AdapterSetupResult, error) {

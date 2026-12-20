@@ -80,10 +80,6 @@ const MEMORY_SCOPED_QUERY_KEYS = [
   "memory_item",
 ] as const;
 
-function canonicalConsoleTab(tab: Tab, _basePath: string): Tab {
-  return tab;
-}
-
 function isMountedConsoleBasePath(basePath: string): boolean {
   return /(?:^|\/)app\/[^/]+$/i.test(normalizeBasePath(basePath));
 }
@@ -216,26 +212,29 @@ export function applySettingsFromUrl(host: SettingsHost) {
   window.history.replaceState({}, "", url.toString());
 }
 
-export function setTab(host: SettingsHost, next: Tab) {
-  const canonical = canonicalConsoleTab(next, host.basePath);
-  if (host.tab !== canonical) {
-    host.tab = canonical;
+function activateTab(host: SettingsHost, next: Tab) {
+  if (host.tab !== next) {
+    host.tab = next;
   }
-  if (canonical === "console") {
+  if (next === "console") {
     host.chatHasAutoScrolled = false;
   }
-  if (canonical === "system" && (host as unknown as NexusApp).systemSubTab === "logs") {
+  if (next === "system" && (host as unknown as NexusApp).systemSubTab === "logs") {
     startLogsPolling(host as unknown as Parameters<typeof startLogsPolling>[0]);
   } else {
     stopLogsPolling(host as unknown as Parameters<typeof stopLogsPolling>[0]);
   }
-  if (canonical === "system" && (host as unknown as NexusApp).systemSubTab === "debug") {
+  if (next === "system" && (host as unknown as NexusApp).systemSubTab === "debug") {
     startDebugPolling(host as unknown as Parameters<typeof startDebugPolling>[0]);
   } else {
     stopDebugPolling(host as unknown as Parameters<typeof stopDebugPolling>[0]);
   }
+}
+
+export function setTab(host: SettingsHost, next: Tab) {
+  activateTab(host, next);
   void refreshActiveTab(host);
-  syncUrlWithTab(host, canonical, false);
+  syncUrlWithTab(host, next, false);
 }
 
 export function setTheme(host: SettingsHost, next: ThemeMode, context?: ThemeTransitionContext) {
@@ -313,12 +312,7 @@ export async function refreshActiveTab(host: SettingsHost) {
     }
   }
   if (host.tab === "operations") {
-    const operationsSubTab = (host as unknown as NexusApp).operationsSubTab;
-    if (operationsSubTab === "overview") {
-      await loadSchedules(host);
-    } else {
-      await loadSchedules(host);
-    }
+    await loadSchedules(host);
   }
   // ─── System sub-views ────────────────────────────────────────
   if (host.tab === "system") {
@@ -445,23 +439,7 @@ export function onPopState(host: SettingsHost) {
 }
 
 export function setTabFromRoute(host: SettingsHost, next: Tab) {
-  const canonical = next;
-  if (host.tab !== canonical) {
-    host.tab = canonical;
-  }
-  if (canonical === "console") {
-    host.chatHasAutoScrolled = false;
-  }
-  if (canonical === "system" && (host as unknown as NexusApp).systemSubTab === "logs") {
-    startLogsPolling(host as unknown as Parameters<typeof startLogsPolling>[0]);
-  } else {
-    stopLogsPolling(host as unknown as Parameters<typeof stopLogsPolling>[0]);
-  }
-  if (canonical === "system" && (host as unknown as NexusApp).systemSubTab === "debug") {
-    startDebugPolling(host as unknown as Parameters<typeof startDebugPolling>[0]);
-  } else {
-    stopDebugPolling(host as unknown as Parameters<typeof stopDebugPolling>[0]);
-  }
+  activateTab(host, next);
   if (host.connected) {
     void refreshActiveTab(host);
   }

@@ -482,27 +482,38 @@ export async function startIntegrationOAuth(
   }
 }
 
-export async function startIntegrationCustomFlow(
+async function runCustomFlow(
   state: IntegrationsState,
   adapter: string,
+  action: "start" | "submit" | "status" | "cancel",
 ): Promise<void> {
   if (!state.client || !state.connected) {
     return;
   }
   const target = trimOrEmpty(adapter);
+  const sessionId = action === "start" ? "" : trimOrEmpty(state.integrationsSessionId);
   if (!target) {
     state.integrationsError = "Select an adapter first.";
     return;
   }
-  setBusy(state, target, "custom_start");
+  if (action !== "start" && !sessionId) {
+    state.integrationsError = action === "submit"
+      ? "Start setup first to obtain a session ID."
+      : "No active setup session.";
+    return;
+  }
+  setBusy(state, target, `custom_${action}`);
   state.integrationsError = null;
   state.integrationsMessage = null;
   try {
-    const payload = parsePayload(state.integrationsPayloadText);
+    const payload = action === "start" || action === "submit"
+      ? parsePayload(state.integrationsPayloadText)
+      : undefined;
     const result = await state.client.request<AdapterConnectionsCustomResult>(
-      "adapter.connections.custom.start",
+      `adapter.connections.custom.${action}`,
       {
         adapter: target,
+        ...(sessionId ? { sessionId } : {}),
         ...(payload ? { payload } : {}),
       },
     );
@@ -515,117 +526,32 @@ export async function startIntegrationCustomFlow(
   }
 }
 
-export async function submitIntegrationCustomFlow(
+export function startIntegrationCustomFlow(
   state: IntegrationsState,
   adapter: string,
 ): Promise<void> {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  const target = trimOrEmpty(adapter);
-  const sessionId = trimOrEmpty(state.integrationsSessionId);
-  if (!target) {
-    state.integrationsError = "Select an adapter first.";
-    return;
-  }
-  if (!sessionId) {
-    state.integrationsError = "Start setup first to obtain a session ID.";
-    return;
-  }
-  setBusy(state, target, "custom_submit");
-  state.integrationsError = null;
-  state.integrationsMessage = null;
-  try {
-    const payload = parsePayload(state.integrationsPayloadText);
-    const result = await state.client.request<AdapterConnectionsCustomResult>(
-      "adapter.connections.custom.submit",
-      {
-        adapter: target,
-        sessionId,
-        ...(payload ? { payload } : {}),
-      },
-    );
-    applyCustomFlowResult(state, target, result);
-    await loadIntegrations(state);
-  } catch (error) {
-    state.integrationsError = String(error);
-  } finally {
-    clearBusy(state);
-  }
+  return runCustomFlow(state, adapter, "start");
 }
 
-export async function checkIntegrationCustomFlow(
+export function submitIntegrationCustomFlow(
   state: IntegrationsState,
   adapter: string,
 ): Promise<void> {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  const target = trimOrEmpty(adapter);
-  const sessionId = trimOrEmpty(state.integrationsSessionId);
-  if (!target) {
-    state.integrationsError = "Select an adapter first.";
-    return;
-  }
-  if (!sessionId) {
-    state.integrationsError = "No active setup session.";
-    return;
-  }
-  setBusy(state, target, "custom_status");
-  state.integrationsError = null;
-  state.integrationsMessage = null;
-  try {
-    const result = await state.client.request<AdapterConnectionsCustomResult>(
-      "adapter.connections.custom.status",
-      {
-        adapter: target,
-        sessionId,
-      },
-    );
-    applyCustomFlowResult(state, target, result);
-    await loadIntegrations(state);
-  } catch (error) {
-    state.integrationsError = String(error);
-  } finally {
-    clearBusy(state);
-  }
+  return runCustomFlow(state, adapter, "submit");
 }
 
-export async function cancelIntegrationCustomFlow(
+export function checkIntegrationCustomFlow(
   state: IntegrationsState,
   adapter: string,
 ): Promise<void> {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  const target = trimOrEmpty(adapter);
-  const sessionId = trimOrEmpty(state.integrationsSessionId);
-  if (!target) {
-    state.integrationsError = "Select an adapter first.";
-    return;
-  }
-  if (!sessionId) {
-    state.integrationsError = "No active setup session.";
-    return;
-  }
-  setBusy(state, target, "custom_cancel");
-  state.integrationsError = null;
-  state.integrationsMessage = null;
-  try {
-    const result = await state.client.request<AdapterConnectionsCustomResult>(
-      "adapter.connections.custom.cancel",
-      {
-        adapter: target,
-        sessionId,
-      },
-    );
-    applyCustomFlowResult(state, target, result);
-    await loadIntegrations(state);
-  } catch (error) {
-    state.integrationsError = String(error);
-  } finally {
-    clearBusy(state);
-  }
+  return runCustomFlow(state, adapter, "status");
+}
+
+export function cancelIntegrationCustomFlow(
+  state: IntegrationsState,
+  adapter: string,
+): Promise<void> {
+  return runCustomFlow(state, adapter, "cancel");
 }
 
 export async function testIntegrationAdapter(

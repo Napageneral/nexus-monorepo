@@ -22,46 +22,26 @@ export const CONSOLE_TABS: ConsoleTab[] = ["connectors", "agents", "monitor", "j
 export const CONSOLE_PRIMARY_TABS: ConsoleTab[] = ["connectors", "agents", "monitor", "jobs", "records"];
 export const CONSOLE_SECONDARY_TABS: ConsoleTab[] = ["identity", "memory"];
 
+const TAB_DISPLAY: Record<ConsoleTab, { icon: IconName; title: string }> = {
+  connectors: { icon: "plug", title: "Connectors" },
+  agents: { icon: "bot", title: "Agents" },
+  monitor: { icon: "scrollText", title: "Monitor" },
+  jobs: { icon: "fileText", title: "Jobs" },
+  records: { icon: "database", title: "Records" },
+  identity: { icon: "users", title: "Identity" },
+  memory: { icon: "brain", title: "Memory" },
+};
+
+function displayForTab(tab: ConsoleTab) {
+  return typeof tab === "string" && Object.hasOwn(TAB_DISPLAY, tab) ? TAB_DISPLAY[tab] : undefined;
+}
+
 export function consoleIconForTab(tab: ConsoleTab): IconName {
-  switch (tab) {
-    case "connectors":
-      return "plug";
-    case "agents":
-      return "bot";
-    case "monitor":
-      return "scrollText";
-    case "jobs":
-      return "fileText";
-    case "records":
-      return "database";
-    case "identity":
-      return "users";
-    case "memory":
-      return "brain";
-    default:
-      return "folder";
-  }
+  return displayForTab(tab)?.icon ?? "folder";
 }
 
 export function consoleTitleForTab(tab: ConsoleTab): string {
-  switch (tab) {
-    case "connectors":
-      return "Connectors";
-    case "agents":
-      return "Agents";
-    case "monitor":
-      return "Monitor";
-    case "jobs":
-      return "Jobs";
-    case "records":
-      return "Records";
-    case "identity":
-      return "Identity";
-    case "memory":
-      return "Memory";
-    default:
-      return tab;
-  }
+  return displayForTab(tab)?.title ?? tab;
 }
 
 // Map legacy tabs into the canonical console tabs
