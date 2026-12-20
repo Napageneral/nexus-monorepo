@@ -54,23 +54,11 @@ function parseRequiredURL(
   value: unknown,
   protocols: ReadonlySet<string>,
 ): string {
-  const raw = normalizeText(value);
+  const raw = parseOptionalURL(fieldName, value, protocols);
   if (!raw) {
     throw new Error(`autoprovision_${fieldName}_missing`);
   }
-  try {
-    const parsed = new URL(raw);
-    const protocol = parsed.protocol.toLowerCase();
-    if (!protocols.has(protocol)) {
-      throw new Error(`autoprovision_${fieldName}_invalid_scheme`);
-    }
-    return parsed.toString();
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("autoprovision_")) {
-      throw error;
-    }
-    throw new Error(`autoprovision_${fieldName}_invalid`);
-  }
+  return raw;
 }
 
 function parseOptionalURL(
@@ -97,29 +85,20 @@ function parseOptionalURL(
   }
 }
 
+const httpProtocols = new Set(["http:", "https:"]);
+const socketProtocols = new Set(["ws:", "wss:"]);
+
 function validateProvisionCommandResult(
   result: ProvisionCommandResult,
 ): ValidatedProvisionCommandResult {
-  const runtimeUrl = parseRequiredURL(
-    "runtime_url",
-    result.runtime_url,
-    new Set(["http:", "https:"]),
-  );
+  const runtimeUrl = parseRequiredURL("runtime_url", result.runtime_url, httpProtocols);
   const runtimePublicBaseUrl = parseRequiredURL(
     "runtime_public_base_url",
     result.runtime_public_base_url,
-    new Set(["http:", "https:"]),
+    httpProtocols,
   );
-  const runtimeWsUrl = parseOptionalURL(
-    "runtime_ws_url",
-    result.runtime_ws_url,
-    new Set(["ws:", "wss:"]),
-  );
-  const runtimeSseUrl = parseOptionalURL(
-    "runtime_sse_url",
-    result.runtime_sse_url,
-    new Set(["http:", "https:"]),
-  );
+  const runtimeWsUrl = parseOptionalURL("runtime_ws_url", result.runtime_ws_url, socketProtocols);
+  const runtimeSseUrl = parseOptionalURL("runtime_sse_url", result.runtime_sse_url, httpProtocols);
   const configuredApps = Array.isArray(result.configured_apps)
     ? result.configured_apps.filter((a): a is string => typeof a === "string" && a.trim().length > 0).map((a) => a.trim().toLowerCase())
     : [];

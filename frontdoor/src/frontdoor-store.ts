@@ -3532,18 +3532,34 @@ export class FrontdoorStore {
   }
 
   private mapPackageToAppInstall(pkg: ServerPackageInstallRecord): ServerAppInstallRecord {
-    return this.mapServerAppInstallRow({
-      server_id: pkg.serverId,
-      app_id: pkg.packageId,
-      status: pkg.status,
-      version: pkg.activeVersion ?? pkg.desiredVersion ?? null,
-      entry_path: pkg.entryPath ?? null,
-      last_error: pkg.lastError ?? null,
-      installed_at_ms: pkg.installedAtMs ?? null,
-      source: pkg.installReason,
-      created_at_ms: pkg.createdAtMs,
-      updated_at_ms: pkg.updatedAtMs,
-    });
+    const status = pkg.status;
+    const source = pkg.installReason;
+    return {
+      serverId: pkg.serverId,
+      appId: pkg.packageId,
+      status:
+        status === "installed" ||
+        status === "installing" ||
+        status === "failed" ||
+        status === "uninstalling" ||
+        status === "blocked_no_entitlement"
+          ? status
+          : "not_installed",
+      version: pkg.activeVersion ?? pkg.desiredVersion ?? undefined,
+      entryPath: pkg.entryPath ?? undefined,
+      lastError: pkg.lastError ?? undefined,
+      installedAtMs: pkg.installedAtMs ?? undefined,
+      source:
+        source === "onboarding" ||
+        source === "admin" ||
+        source === "system" ||
+        source === "purchase" ||
+        source === "inferred"
+          ? source
+          : "manual",
+      createdAtMs: pkg.createdAtMs,
+      updatedAtMs: pkg.updatedAtMs,
+    };
   }
 
   getServerAppInstalls(serverId: string): ServerAppInstallRecord[] {
@@ -3562,48 +3578,6 @@ export class FrontdoorStore {
       byApp.set(install.appId, install);
     }
     return [...byApp.values()].sort((a, b) => a.appId.localeCompare(b.appId));
-  }
-
-  private mapServerAppInstallRow(row: {
-    server_id: string;
-    app_id: string;
-    status: string;
-    version: string | null;
-    entry_path: string | null;
-    last_error: string | null;
-    installed_at_ms: number | null;
-    source: string;
-    created_at_ms: number;
-    updated_at_ms: number;
-  }): ServerAppInstallRecord {
-    const status = row.status;
-    const source = row.source;
-    return {
-      serverId: row.server_id,
-      appId: row.app_id,
-      status:
-        status === "installed" ||
-        status === "installing" ||
-        status === "failed" ||
-        status === "uninstalling" ||
-        status === "blocked_no_entitlement"
-          ? status
-          : "not_installed",
-      version: row.version ?? undefined,
-      entryPath: row.entry_path ?? undefined,
-      lastError: row.last_error ?? undefined,
-      installedAtMs: row.installed_at_ms ?? undefined,
-      source:
-        source === "onboarding" ||
-        source === "admin" ||
-        source === "system" ||
-        source === "purchase" ||
-        source === "inferred"
-          ? source
-          : "manual",
-      createdAtMs: row.created_at_ms,
-      updatedAtMs: row.updated_at_ms,
-    };
   }
 
   private mapServerPackageInstallRow(row: StoredInstallRow): ServerPackageInstallRecord {
