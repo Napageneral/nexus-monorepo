@@ -9,6 +9,8 @@ FRONTDOOR="http://127.0.0.1:4789"
 PASS=0
 FAIL=0
 
+request() { curl --connect-timeout 5 --max-time 120 "$@"; }
+
 pass() { PASS=$((PASS + 1)); echo "  ✅ $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  ❌ $1"; }
 section() { echo; echo "=== $1 ==="; }
@@ -20,7 +22,7 @@ json_field() {
 # -----------------------------------------------------------
 section "1. Product website landing"
 # -----------------------------------------------------------
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/")
+HTTP_CODE=$(request -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/")
 if [ "$HTTP_CODE" = "200" ]; then
   pass "Product website responds (HTTP 200)"
 else
@@ -30,7 +32,7 @@ fi
 # -----------------------------------------------------------
 section "2. Public product info API"
 # -----------------------------------------------------------
-PROD_INFO=$(curl -s "$FRONTDOOR/api/products/glowbot")
+PROD_INFO=$(request -s "$FRONTDOOR/api/products/glowbot")
 PROD_NAME=$(echo "$PROD_INFO" | json_field '.display_name')
 PROD_COLOR=$(echo "$PROD_INFO" | json_field '.accent_color')
 PROD_TAG=$(echo "$PROD_INFO" | json_field '.tagline')
@@ -43,7 +45,7 @@ fi
 # -----------------------------------------------------------
 section "3. Signup with intent_app (new user → auto-provision → auto-install)"
 # -----------------------------------------------------------
-SIGNUP_RESP=$(curl -s -D- -X POST "$FRONTDOOR/api/auth/signup" \
+SIGNUP_RESP=$(request -s -D- -X POST "$FRONTDOOR/api/auth/signup" \
   -H "Content-Type: application/json" \
   -d '{"email":"testuser@example.com","password":"testpass123","display_name":"Test User","intent_app":"glowbot"}')
 
@@ -76,7 +78,7 @@ SESSION_COOKIE="$SIGNUP_COOKIE"
 # -----------------------------------------------------------
 section "4. Authenticated access after signup"
 # -----------------------------------------------------------
-ME_RESP=$(curl -s "$FRONTDOOR/api/auth/me" -H "Cookie: $SESSION_COOKIE")
+ME_RESP=$(request -s "$FRONTDOOR/api/auth/me" -H "Cookie: $SESSION_COOKIE")
 ME_OK=$(echo "$ME_RESP" | json_field '.ok')
 ME_EMAIL=$(echo "$ME_RESP" | json_field '.email')
 ME_NAME=$(echo "$ME_RESP" | json_field '.display_name')
@@ -90,7 +92,7 @@ fi
 section "5. App UIs accessible (spike, glowbot, control)"
 # -----------------------------------------------------------
 for APP in spike glowbot control; do
-  APP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/app/$APP/" -H "Cookie: $SESSION_COOKIE")
+  APP_STATUS=$(request -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/app/$APP/" -H "Cookie: $SESSION_COOKIE")
   if [ "$APP_STATUS" = "200" ]; then
     pass "$APP UI accessible (HTTP 200)"
   else
@@ -101,7 +103,7 @@ done
 # -----------------------------------------------------------
 section "6. Frontdoor shell render"
 # -----------------------------------------------------------
-GLOWBOT_HTML=$(curl -s "$FRONTDOOR/app/glowbot/" -H "Cookie: $SESSION_COOKIE" -H "Accept: text/html")
+GLOWBOT_HTML=$(request -s "$FRONTDOOR/app/glowbot/" -H "Cookie: $SESSION_COOKIE" -H "Accept: text/html")
 if echo "$GLOWBOT_HTML" | grep -q "nxf-shell-root\|nxf-shell-embed\|nxf-shell-loading"; then
   pass "Frontdoor shell rendered for GlowBot page"
 else
@@ -121,7 +123,7 @@ fi
 # -----------------------------------------------------------
 section "7. App switcher shows installed apps"
 # -----------------------------------------------------------
-APPS_RESP=$(curl -s "$FRONTDOOR/api/servers/tenant-dev/apps" -H "Cookie: $SESSION_COOKIE")
+APPS_RESP=$(request -s "$FRONTDOOR/api/servers/tenant-dev/apps" -H "Cookie: $SESSION_COOKIE")
 APPS_OK=$(echo "$APPS_RESP" | json_field '.ok')
 APP_IDS=$(echo "$APPS_RESP" | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d);console.log((j.items||[]).map(a=>a.app_id).join(','))}catch{}})")
 INSTALLED_COUNT=$(echo "$APPS_RESP" | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d);console.log((j.items||[]).filter(a=>a.install_status==='installed').length)}catch{console.log(0)}})")
@@ -148,7 +150,7 @@ fi
 # -----------------------------------------------------------
 section "8. Dashboard accessible"
 # -----------------------------------------------------------
-DASH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/" -H "Cookie: $SESSION_COOKIE")
+DASH_STATUS=$(request -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/" -H "Cookie: $SESSION_COOKIE")
 if [ "$DASH_STATUS" = "200" ]; then
   pass "Dashboard accessible (HTTP 200)"
 else
@@ -164,7 +166,7 @@ fi
 # -----------------------------------------------------------
 section "9. Duplicate signup rejection"
 # -----------------------------------------------------------
-DUP_RESP=$(curl -s -X POST "$FRONTDOOR/api/auth/signup" \
+DUP_RESP=$(request -s -X POST "$FRONTDOOR/api/auth/signup" \
   -H "Content-Type: application/json" \
   -d '{"email":"testuser@example.com","password":"testpass123","display_name":"Dup User"}')
 DUP_OK=$(echo "$DUP_RESP" | json_field '.ok')
@@ -178,7 +180,7 @@ fi
 # -----------------------------------------------------------
 section "10. Logout"
 # -----------------------------------------------------------
-LOGOUT_RESP=$(curl -s -X POST "$FRONTDOOR/api/auth/logout" -H "Cookie: $SESSION_COOKIE")
+LOGOUT_RESP=$(request -s -X POST "$FRONTDOOR/api/auth/logout" -H "Cookie: $SESSION_COOKIE")
 LOGOUT_OK=$(echo "$LOGOUT_RESP" | json_field '.ok')
 if [ "$LOGOUT_OK" = "true" ]; then
   pass "Logout successful"
@@ -186,7 +188,7 @@ else
   fail "Logout failed: $LOGOUT_RESP"
 fi
 
-ME_AFTER=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/api/auth/me" -H "Cookie: $SESSION_COOKIE")
+ME_AFTER=$(request -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/api/auth/me" -H "Cookie: $SESSION_COOKIE")
 if [ "$ME_AFTER" = "401" ]; then
   pass "Session invalidated after logout"
 else
@@ -196,7 +198,7 @@ fi
 # -----------------------------------------------------------
 section "11. Login (returning user, by email)"
 # -----------------------------------------------------------
-LOGIN_RESP=$(curl -s -D- -X POST "$FRONTDOOR/api/auth/login" \
+LOGIN_RESP=$(request -s -D- -X POST "$FRONTDOOR/api/auth/login" \
   -H "Content-Type: application/json" \
   -d '{"username":"testuser@example.com","password":"testpass123"}')
 LOGIN_COOKIE=$(echo "$LOGIN_RESP" | grep -i 'set-cookie:' | grep -o 'nexus_fd_session=[^;]*' | head -1)
@@ -208,7 +210,7 @@ else
   fail "Re-login by email failed: $LOGIN_BODY"
 fi
 
-RELOGIN_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/app/glowbot/" -H "Cookie: $LOGIN_COOKIE")
+RELOGIN_STATUS=$(request -s -o /dev/null -w "%{http_code}" "$FRONTDOOR/app/glowbot/" -H "Cookie: $LOGIN_COOKIE")
 if [ "$RELOGIN_STATUS" = "200" ]; then
   pass "GlowBot still accessible after re-login (HTTP 200)"
 else
@@ -218,7 +220,7 @@ fi
 # -----------------------------------------------------------
 section "12. Owner login (existing config user)"
 # -----------------------------------------------------------
-OWNER_RESP=$(curl -s -X POST "$FRONTDOOR/api/auth/login" \
+OWNER_RESP=$(request -s -X POST "$FRONTDOOR/api/auth/login" \
   -H "Content-Type: application/json" \
   -d '{"username":"owner","password":"changeme"}')
 OWNER_OK=$(echo "$OWNER_RESP" | json_field '.authenticated')

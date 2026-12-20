@@ -59,8 +59,14 @@ apt-get install -y curl jq rsync ca-certificates gnupg
 
 mkdir -p /etc/apt/keyrings
 if [ ! -f /etc/apt/keyrings/nodesource.gpg ]; then
-  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-    | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+  (
+    key="$(mktemp /etc/apt/keyrings/nodesource.gpg.XXXXXX)"
+    trap 'rm -f "$key"' EXIT
+    curl -fsSL --connect-timeout 10 --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+      | gpg --dearmor > "$key"
+    chmod 0644 "$key"
+    mv "$key" /etc/apt/keyrings/nodesource.gpg
+  )
 fi
 echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
   >/etc/apt/sources.list.d/nodesource.list

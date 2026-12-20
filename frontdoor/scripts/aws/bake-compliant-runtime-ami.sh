@@ -121,17 +121,23 @@ if [ -z "$BASE_AMI_ID" ]; then
     --query 'Parameter.Value' --output text)"
 fi
 
-RUNTIME_BUNDLE="$(mktemp -t nex-runtime-bundle).tgz"
+BUNDLE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nex-runtime-bundle.XXXXXX")"
+RUNTIME_BUNDLE="$BUNDLE_DIR/${BUNDLE_DIR##*/}.tgz"
 INSTANCE_ID=""
 PUBLIC_IP=""
 SSH_READY="false"
 
 cleanup() {
+  if [ "$?" -ne 0 ]; then
+    echo "bake-compliant-runtime-ami failed" >&2
+  fi
+  rm -f -- "$RUNTIME_BUNDLE" || true
+  rmdir -- "$BUNDLE_DIR" || true
   if [ -n "$INSTANCE_ID" ] && [ "$KEEP_BUILDER_ON_FAILURE" != "true" ]; then
     "${AWS[@]}" ec2 terminate-instances --instance-ids "$INSTANCE_ID" >/dev/null 2>&1 || true
   fi
 }
-trap 'rc=$?; if [ $rc -ne 0 ]; then echo "bake-compliant-runtime-ami failed" >&2; fi; cleanup' EXIT
+trap cleanup EXIT
 
 "$BUILD_BUNDLE_SCRIPT" --nex-root "$NEX_ROOT" --output "$RUNTIME_BUNDLE"
 
