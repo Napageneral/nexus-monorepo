@@ -1,6 +1,8 @@
 import { html, nothing } from "lit";
 import {
-  resolveLivesyncEnabled,
+  liveSyncLabel,
+  selectionKey,
+  type SetupMethod,
   type AdapterAuthField,
   type AdapterConnectionEntry,
 } from "../controllers/integrations.ts";
@@ -21,8 +23,8 @@ export type IntegrationsProps = {
   onRefresh: () => void;
   onSelectAdapter: (adapter: string) => void;
   onPayloadChange: (payloadText: string) => void;
-  onOAuthStart: (adapter: string) => void;
-  onCustomStart: (adapter: string) => void;
+  onOAuthStart: (setup: SetupMethod) => void;
+  onCustomStart: (setup: SetupMethod) => void;
   onCustomSubmit: (adapter: string) => void;
   onCustomStatus: (adapter: string) => void;
   onCustomCancel: (adapter: string) => void;
@@ -111,17 +113,17 @@ function renderPendingField(field: AdapterAuthField) {
 // ─── Main render ────────────────────────────────────────────────────────
 
 export function renderIntegrations(props: IntegrationsProps) {
-  const selected = props.adapters.find((entry) => entry.adapter === props.selectedAdapter) ?? null;
+  const selected = props.adapters.find((entry) => selectionKey(entry) === props.selectedAdapter) ?? null;
 
   return html`
     <!-- Adapter selector grid -->
     <section class="card">
       <div class="row" style="justify-content: space-between; align-items: center;">
         <div>
-          <div class="card-title">Select Adapter</div>
-          <div class="card-sub">Choose an adapter to configure credentials and connections.</div>
+          <div class="card-title">Select a connection</div>
+          <div class="card-sub">Choose an account to manage setup and sync.</div>
         </div>
-        <button class="btn btn--sm" ?disabled=${props.loading || !props.connected} @click=${props.onRefresh}>
+        <button class="btn btn--sm" ?disabled=${props.loading || !!props.busyAdapter || !props.connected} @click=${props.onRefresh}>
           ${props.loading ? "Refreshing…" : "Refresh"}
         </button>
       </div>
@@ -144,7 +146,7 @@ export function renderIntegrations(props: IntegrationsProps) {
           : html`
               <div class="connect-adapter-grid" style="margin-top: 14px;">
                 ${props.adapters.map((entry) => {
-                  const isSelected = props.selectedAdapter === entry.adapter;
+                  const isSelected = props.selectedAdapter === selectionKey(entry);
                   const rowMethods = authMethodTypes(entry);
                   const borderClass =
                     entry.status === "connected"
@@ -153,9 +155,10 @@ export function renderIntegrations(props: IntegrationsProps) {
                         ? "adapter-card--error"
                         : "adapter-card--disconnected";
                   return html`
-                    <div
+                    <button type="button" aria-pressed=${isSelected} ?disabled=${!!props.busyAdapter}
+                      style="text-align: left; color: inherit; font: inherit; overflow-wrap: anywhere;"
                       class="card connect-adapter-card ${borderClass} ${isSelected ? "connect-adapter-card--selected" : ""}"
-                      @click=${() => props.onSelectAdapter(entry.adapter)}
+                      @click=${() => props.onSelectAdapter(selectionKey(entry))}
                     >
                       <div class="row" style="justify-content: space-between; align-items: center;">
                         <div class="connect-adapter-card__name">${entry.name}</div>
@@ -164,12 +167,13 @@ export function renderIntegrations(props: IntegrationsProps) {
                       <div class="connect-adapter-card__meta">
                         <span class="mono">${entry.adapter}</span>
                         ${entry.account ? html`<span class="muted">· ${entry.account}</span>` : nothing}
+                        ${entry.connectionId ? html`<div class="mono">${entry.connectionId}</div>` : nothing}
                       </div>
                       <div class="chip-row" style="margin-top: 6px;">
                         ${Array.from(rowMethods).map((type) => html`<span class="chip">${methodChipLabel(type)}</span>`)}
                       </div>
                       ${entry.error ? html`<div class="muted" style="margin-top: 6px; font-size: 12px; color: var(--danger);">${entry.error}</div>` : nothing}
-                    </div>
+                    </button>
                   `;
                 })}
               </div>
@@ -185,19 +189,23 @@ export function renderIntegrations(props: IntegrationsProps) {
 // ─── Selected adapter detail ────────────────────────────────────────────
 
 function renderSelectedAdapter(props: IntegrationsProps, selected: AdapterConnectionEntry) {
-  const methods = authMethodTypes(selected);
-  const hasOAuth = methods.has("oauth2");
-  const hasCustomFlow = methods.has("custom_flow");
-  const isBusy = props.busyAdapter === selected.adapter;
-  const currentBusyLabel = isBusy ? busyLabel(props.busyAction ?? "") : null;
-  const livesyncEnabled = resolveLivesyncEnabled(selected);
+  const methods = (selected.auth?.methods ?? []).filter((method) =>
+    method.id?.trim() && (method.type === "oauth2" || method.type === "custom_flow"),
+  );
+  const isBusy = !!props.busyAdapter || props.loading || !props.connected;
+  const currentBusyLabel = props.busyAdapter === selected.adapter ? busyLabel(props.busyAction ?? "") : null;
+  const configured = selected.live_sync?.configured;
 
   return html`
     <section class="card" style="margin-top: 12px;">
       <div class="row" style="justify-content: space-between; align-items: flex-start;">
         <div>
           <div class="card-title">${selected.name}</div>
-          <div class="card-sub mono">${selected.adapter}</div>
+          <div class="card-sub mono">${selected.account ?? selected.adapter}</div>
+          <div class="card-sub">
+            Auth method · ${selected.authMethodId ?? "None"} · Last sync ·
+            ${selected.lastSync == null ? "Never" : new Date(selected.lastSync).toLocaleString()}
+          </div>
         </div>
         ${currentBusyLabel ? html`<span class="pill">${currentBusyLabel}</span>` : nothing}
       </div>
@@ -219,8 +227,8 @@ function renderSelectedAdapter(props: IntegrationsProps, selected: AdapterConnec
           <input .value=${selected.connectionId} readonly />
         </label>
         <label class="field">
-          <span>Livesync</span>
-          <input .value=${livesyncEnabled ? "on" : "off"} readonly />
+          <span>Live sync</span>
+          <input .value=${liveSyncLabel(selected.live_sync)} title=${selected.live_sync?.state ?? "Unknown"} readonly />
         </label>
       </div>
 
@@ -248,26 +256,19 @@ function renderSelectedAdapter(props: IntegrationsProps, selected: AdapterConnec
       <!-- Primary actions -->
       <div class="connect-actions" style="margin-top: 14px;">
         <div class="connect-actions__primary">
-          ${
-            hasCustomFlow
-              ? html`
-                  <button class="btn primary" ?disabled=${isBusy} @click=${() => props.onCustomStart(selected.adapter)}>
-                    Start Setup
-                  </button>
-                  ${props.sessionId ? html`<button class="btn" ?disabled=${isBusy} @click=${() => props.onCustomSubmit(selected.adapter)}>Submit</button>` : nothing}
-                  ${props.sessionId ? html`<button class="btn" ?disabled=${isBusy} @click=${() => props.onCustomStatus(selected.adapter)}>Check Status</button>` : nothing}
-                `
-              : nothing
-          }
-          ${
-            hasOAuth
-              ? html`
-                  <button class="btn primary" ?disabled=${isBusy} @click=${() => props.onOAuthStart(selected.adapter)}>
-                    Start OAuth
-                  </button>
-                `
-              : nothing
-          }
+          ${methods.map((method) => {
+            const start = method.type === "oauth2" ? props.onOAuthStart : props.onCustomStart;
+            return html`
+              <button class="btn primary" ?disabled=${isBusy || !!props.sessionId}
+                @click=${() => start({ adapter: selected.adapter, authMethodId: method.id })}>
+                ${method.type === "oauth2" ? "Start OAuth" : "Start setup"} · ${method.label || method.id}
+              </button>
+            `;
+          })}
+          ${props.sessionId ? html`
+            <button class="btn" ?disabled=${isBusy} @click=${() => props.onCustomSubmit(selected.adapter)}>Submit</button>
+            <button class="btn" ?disabled=${isBusy} @click=${() => props.onCustomStatus(selected.adapter)}>Check status</button>
+          ` : nothing}
         </div>
         <div class="connect-actions__secondary">
           <button class="btn btn--sm" ?disabled=${isBusy || !selected.connectionId} @click=${() => props.onTest(selected.adapter)}>
@@ -278,13 +279,13 @@ function renderSelectedAdapter(props: IntegrationsProps, selected: AdapterConnec
           </button>
           <button
             class="btn btn--sm"
-            ?disabled=${isBusy || !selected.connectionId}
-            @click=${() => props.onLivesyncToggle(selected.adapter, !livesyncEnabled)}
+            ?disabled=${isBusy || !selected.connectionId || configured == null}
+            @click=${() => props.onLivesyncToggle(selected.adapter, !configured)}
           >
-            ${livesyncEnabled ? "Livesync off" : "Livesync on"}
+            ${configured ? "Disable live sync" : "Enable live sync"}
           </button>
           ${
-            hasCustomFlow && props.sessionId
+            props.sessionId
               ? html`
                   <button class="btn btn--sm danger" ?disabled=${isBusy} @click=${() => props.onCustomCancel(selected.adapter)}>
                     Cancel Setup
@@ -292,7 +293,7 @@ function renderSelectedAdapter(props: IntegrationsProps, selected: AdapterConnec
                 `
               : nothing
           }
-          <button class="btn btn--sm danger" ?disabled=${isBusy} @click=${() => props.onDisconnect(selected.adapter)}>
+          <button class="btn btn--sm danger" ?disabled=${isBusy || !selected.connectionId} @click=${() => props.onDisconnect(selected.adapter)}>
             Disconnect
           </button>
         </div>
