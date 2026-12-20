@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	nexadapter "github.com/nexus-project/adapter-sdk-go"
 )
 
 const (
@@ -47,19 +49,14 @@ func (lease *shopifyGovernorLease) release() {
 	}
 }
 
-var shopifyLocalGovernor = struct {
-	sync.Mutex
-	slots map[string]chan struct{}
-}{slots: map[string]chan struct{}{}}
+var shopifyLocalGovernor sync.Map // directory -> chan struct{}
 
 func acquireShopifyLocalGovernorSlot(ctx context.Context, dir string) (func(), error) {
-	shopifyLocalGovernor.Lock()
-	slots := shopifyLocalGovernor.slots[dir]
-	if slots == nil {
-		slots = make(chan struct{}, shopifyGovernorSlots)
-		shopifyLocalGovernor.slots[dir] = slots
+	value, ok := shopifyLocalGovernor.Load(dir)
+	if !ok {
+		value, _ = shopifyLocalGovernor.LoadOrStore(dir, make(chan struct{}, shopifyGovernorSlots))
 	}
-	shopifyLocalGovernor.Unlock()
+	slots := value.(chan struct{})
 	select {
 	case slots <- struct{}{}:
 		return func() { <-slots }, nil
@@ -109,110 +106,100 @@ func acquireShopifyGovernorSlot(ctx context.Context, dir string) (*shopifyGovern
 			}
 			_ = file.Close()
 		}
-		timer := time.NewTimer(shopifyGovernorPollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if err := nexadapter.SleepContext(ctx, shopifyGovernorPollInterval); err != nil {
 			localRelease()
-			return nil, ctx.Err()
-		case <-timer.C:
+			return nil, err
 		}
 	}
 }
 
 func parseGovernorTime(value string) time.Time {
-	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
-	if err != nil {
-		return time.Time{}
-	}
+	parsed, _ := time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
 	return parsed
 }
 
+func lockShopifyState(path, label string) (*shopifyGovernorLease, error) {
+	file, err := openShopifyPrivateFile(path, syscall.O_RDWR, true)
+	if err != nil {
+		if label != "" {
+			err = fmt.Errorf("open Shopify %s lock: %w", label, err)
+		}
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		_ = file.Close()
+		if label != "" {
+			err = fmt.Errorf("lock Shopify %s: %w", label, err)
+		}
+		return nil, err
+	}
+	return &shopifyGovernorLease{file: file}, nil
+}
+
+func writeShopifyStateJSON(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return writeShopifyPrivateFileAtomic(path, append(raw, '\n'))
+}
+
+func editGovernorState(dir, label string, update func(*shopifyGovernorState) time.Duration) (time.Duration, error) {
+	lock, err := lockShopifyState(filepath.Join(dir, "state.lock"), label)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.release()
+	path := filepath.Join(dir, "state.json")
+	state := shopifyGovernorState{Version: 1}
+	if raw, readErr := readShopifyPrivateFile(path); readErr == nil {
+		if err := json.Unmarshal(raw, &state); err != nil || state.Version != 1 {
+			return 0, errors.New("Shopify request governor state is invalid")
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return 0, fmt.Errorf("read Shopify request governor state: %w", readErr)
+	}
+	if wait := update(&state); wait > 0 {
+		return wait, nil
+	}
+	err = writeShopifyStateJSON(path, state)
+	if err != nil && label != "" {
+		return 0, fmt.Errorf("persist Shopify request governor reservation: %w", err)
+	}
+	return 0, err
+}
+
 func reserveShopifyRequest(ctx context.Context, dir string, now func() time.Time) error {
-	lockPath := filepath.Join(dir, "state.lock")
-	statePath := filepath.Join(dir, "state.json")
 	for {
-		lock, err := openShopifyPrivateFile(lockPath, syscall.O_RDWR, true)
-		if err != nil {
-			return fmt.Errorf("open Shopify request governor lock: %w", err)
-		}
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-			_ = lock.Close()
-			return fmt.Errorf("lock Shopify request governor: %w", err)
-		}
-		state := shopifyGovernorState{Version: 1}
-		if raw, readErr := readShopifyPrivateFile(statePath); readErr == nil {
-			if err := json.Unmarshal(raw, &state); err != nil || state.Version != 1 {
-				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-				_ = lock.Close()
-				return errors.New("Shopify request governor state is invalid")
+		wait, err := editGovernorState(dir, "request governor", func(state *shopifyGovernorState) time.Duration {
+			current := now().UTC()
+			readyAt := parseGovernorTime(state.NextRequestAt)
+			if backoff := parseGovernorTime(state.BackoffUntil); backoff.After(readyAt) {
+				readyAt = backoff
 			}
-		} else if !errors.Is(readErr, os.ErrNotExist) {
-			_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-			_ = lock.Close()
-			return fmt.Errorf("read Shopify request governor state: %w", readErr)
-		}
-
-		current := now().UTC()
-		readyAt := parseGovernorTime(state.NextRequestAt)
-		if backoff := parseGovernorTime(state.BackoffUntil); backoff.After(readyAt) {
-			readyAt = backoff
-		}
-		if readyAt.After(current) {
-			_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-			_ = lock.Close()
-			timer := time.NewTimer(readyAt.Sub(current))
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
+			if readyAt.After(current) {
+				return readyAt.Sub(current)
 			}
-			continue
+			state.NextRequestAt = current.Add(shopifyGovernorRequestSpacing).Format(time.RFC3339Nano)
+			return 0
+		})
+		if err != nil || wait == 0 {
+			return err
 		}
-
-		state.NextRequestAt = current.Add(shopifyGovernorRequestSpacing).Format(time.RFC3339Nano)
-		encoded, err := json.Marshal(state)
-		if err == nil {
-			err = writeShopifyPrivateFileAtomic(statePath, append(encoded, '\n'))
+		if err := nexadapter.SleepContext(ctx, wait); err != nil {
+			return err
 		}
-		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-		_ = lock.Close()
-		if err != nil {
-			return fmt.Errorf("persist Shopify request governor reservation: %w", err)
-		}
-		return nil
 	}
 }
 
 func updateShopifyGovernorBackoff(dir string, until time.Time) error {
-	lockPath := filepath.Join(dir, "state.lock")
-	statePath := filepath.Join(dir, "state.json")
-	lock, err := openShopifyPrivateFile(lockPath, syscall.O_RDWR, true)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) //nolint:errcheck
-	state := shopifyGovernorState{Version: 1}
-	if raw, readErr := readShopifyPrivateFile(statePath); readErr == nil {
-		if err := json.Unmarshal(raw, &state); err != nil || state.Version != 1 {
-			return errors.New("Shopify request governor state is invalid")
+	_, err := editGovernorState(dir, "", func(state *shopifyGovernorState) time.Duration {
+		if until.After(parseGovernorTime(state.BackoffUntil)) {
+			state.BackoffUntil = until.UTC().Format(time.RFC3339Nano)
 		}
-	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return fmt.Errorf("read Shopify request governor state: %w", readErr)
-	}
-	if until.After(parseGovernorTime(state.BackoffUntil)) {
-		state.BackoffUntil = until.UTC().Format(time.RFC3339Nano)
-	}
-	encoded, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	return writeShopifyPrivateFileAtomic(statePath, append(encoded, '\n'))
+		return 0
+	})
+	return err
 }
 
 func shopifyRetryAfter(response *http.Response, now time.Time) time.Time {
@@ -268,28 +255,27 @@ func doShopifyRequest(ctx context.Context, state *shopifyState, request *http.Re
 		lease.release()
 		return nil, err
 	}
+	response.Body = &shopifyGovernedBody{ReadCloser: response.Body, lease: lease}
 	now := time.Now().UTC()
 	if response.StatusCode == http.StatusUnauthorized && strings.TrimSpace(request.Header.Get("X-Shopify-Access-Token")) != "" {
 		if err := invalidateShopifyAccessToken(state); err != nil {
 			_ = response.Body.Close()
-			lease.release()
 			return nil, fmt.Errorf("invalidate rejected Shopify token: %w", err)
 		}
 	}
+	var until time.Time
+	var reason string
 	if response.StatusCode == http.StatusTooManyRequests {
-		if err := updateShopifyGovernorBackoff(dir, shopifyRetryAfter(response, now)); err != nil {
-			_ = response.Body.Close()
-			lease.release()
-			return nil, fmt.Errorf("persist Shopify 429 backoff: %w", err)
-		}
+		until, reason = shopifyRetryAfter(response, now), "429 backoff"
 	} else if delay := shopifyRESTPressureDelay(response); delay > 0 {
-		if err := updateShopifyGovernorBackoff(dir, now.Add(delay)); err != nil {
+		until, reason = now.Add(delay), "request pressure delay"
+	}
+	if reason != "" {
+		if err := updateShopifyGovernorBackoff(dir, until); err != nil {
 			_ = response.Body.Close()
-			lease.release()
-			return nil, fmt.Errorf("persist Shopify request pressure delay: %w", err)
+			return nil, fmt.Errorf("persist Shopify %s: %w", reason, err)
 		}
 	}
-	response.Body = &shopifyGovernedBody{ReadCloser: response.Body, lease: lease}
 	return response, nil
 }
 

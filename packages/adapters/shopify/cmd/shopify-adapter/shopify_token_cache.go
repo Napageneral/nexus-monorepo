@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -58,14 +57,6 @@ func readSharedShopifyTokenCache(path string) (shopifySharedTokenCache, error) {
 	return cache, nil
 }
 
-func writeSharedShopifyTokenCache(path string, cache shopifySharedTokenCache) error {
-	raw, err := json.Marshal(cache)
-	if err != nil {
-		return err
-	}
-	return writeShopifyPrivateFileAtomic(path, append(raw, '\n'))
-}
-
 func sharedShopifyAccessToken(
 	ctx context.Context,
 	state *shopifyState,
@@ -82,15 +73,11 @@ func sharedShopifyAccessToken(
 	if err != nil {
 		return "", err
 	}
-	lock, err := openShopifyPrivateFile(lockPath, syscall.O_RDWR, true)
+	lock, err := lockShopifyState(lockPath, "token cache")
 	if err != nil {
-		return "", fmt.Errorf("open Shopify token cache lock: %w", err)
+		return "", err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return "", fmt.Errorf("lock Shopify token cache: %w", err)
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) //nolint:errcheck
+	defer lock.release()
 
 	fingerprint := shopifyCredentialFingerprint(state)
 	cache, err := readSharedShopifyTokenCache(cachePath)
@@ -123,7 +110,7 @@ func sharedShopifyAccessToken(
 		AccessToken:           fresh.Value,
 		ExpiresAt:             expiresAt.Format(time.RFC3339Nano),
 	}
-	if err := writeSharedShopifyTokenCache(cachePath, cache); err != nil {
+	if err := writeShopifyStateJSON(cachePath, cache); err != nil {
 		return "", fmt.Errorf("persist Shopify token cache: %w", err)
 	}
 	recordShopifyHealthTokenSource(ctx, "oauth_exchange")
@@ -139,15 +126,11 @@ func invalidateSharedShopifyAccessToken(state *shopifyState) error {
 	if err != nil {
 		return err
 	}
-	lock, err := openShopifyPrivateFile(lockPath, syscall.O_RDWR, true)
+	lock, err := lockShopifyState(lockPath, "token cache")
 	if err != nil {
-		return fmt.Errorf("open Shopify token cache lock: %w", err)
+		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("lock Shopify token cache: %w", err)
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) //nolint:errcheck
+	defer lock.release()
 	if err := os.Remove(cachePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove Shopify token cache: %w", err)
 	}

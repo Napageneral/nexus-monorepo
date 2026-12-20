@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -47,26 +46,17 @@ type capturedPageProjectionResult struct {
 	CursorAdvanced         bool                              `json:"cursor_advanced"`
 }
 
-func capturedPageInteger(
-	payload map[string]any,
-	field string,
-	fallback int,
-	minimum int,
-	maximum int,
-) (int, error) {
+func capturedPageInteger(payload map[string]any, field string, fallback, minimum, maximum int) (int, error) {
 	raw, present := payload[field]
 	if !present {
 		return fallback, nil
 	}
-	var value int
+	var value int64
 	switch typed := raw.(type) {
 	case int:
-		value = typed
+		value = int64(typed)
 	case int64:
-		if typed < int64(minimum) || typed > int64(maximum) {
-			return 0, fmt.Errorf("captured Shopify page %s is outside its bound", field)
-		}
-		value = int(typed)
+		value = typed
 	case float64:
 		if math.IsNaN(typed) || math.IsInf(typed, 0) || math.Trunc(typed) != typed {
 			return 0, fmt.Errorf("captured Shopify page %s must be an integer", field)
@@ -74,41 +64,34 @@ func capturedPageInteger(
 		if typed < float64(minimum) || typed > float64(maximum) {
 			return 0, fmt.Errorf("captured Shopify page %s is outside its bound", field)
 		}
-		value = int(typed)
+		value = int64(typed)
 	case json.Number:
 		parsed, err := typed.Int64()
 		if err != nil || parsed < int64(minimum) || parsed > int64(maximum) {
 			return 0, fmt.Errorf("captured Shopify page %s must be a bounded integer", field)
 		}
-		value = int(parsed)
+		return int(parsed), nil
 	default:
 		return 0, fmt.Errorf("captured Shopify page %s must be an integer", field)
 	}
-	if value < minimum || value > maximum {
+	if value < int64(minimum) || value > int64(maximum) {
 		return 0, fmt.Errorf("captured Shopify page %s is outside its bound", field)
 	}
-	return value, nil
+	return int(value), nil
 }
 
 func capturedPageResponseBytes(payload map[string]any) ([]byte, error) {
-	responseText, hasText := payload["provider_response_json"].(string)
-	encodedGzip, hasGzip := payload["provider_response_gzip_base64"].(string)
-	hasText = hasText && responseText != ""
-	hasGzip = hasGzip && encodedGzip != ""
+	responseText, _ := payload["provider_response_json"].(string)
+	encodedGzip, _ := payload["provider_response_gzip_base64"].(string)
+	hasText, hasGzip := responseText != "", encodedGzip != ""
 	if hasText == hasGzip {
-		return nil, errors.New(
-			"captured Shopify page requires exactly one provider response encoding",
-		)
+		return nil, errors.New("captured Shopify page requires exactly one provider response encoding")
 	}
 	if hasText {
-		responseBytes := []byte(responseText)
-		if len(responseBytes) > capturedPageMaxBytes {
-			return nil, fmt.Errorf(
-				"captured Shopify page exceeds %d bytes",
-				capturedPageMaxBytes,
-			)
+		if len(responseText) > capturedPageMaxBytes {
+			return nil, fmt.Errorf("captured Shopify page exceeds %d bytes", capturedPageMaxBytes)
 		}
-		return responseBytes, nil
+		return []byte(responseText), nil
 	}
 	if len(encodedGzip) > capturedPageMaxBase64Bytes {
 		return nil, errors.New("captured Shopify page gzip envelope exceeds its byte limit")
@@ -168,8 +151,7 @@ func validateCapturedOrdersRequestURL(state *shopifyState, requestURL string) (s
 			return "", errors.New("captured Shopify request URL contains credential material")
 		}
 	}
-	digest := sha256.Sum256([]byte(requestURL))
-	return hex.EncodeToString(digest[:]), nil
+	return hex.EncodeToString(sha256Sum([]byte(requestURL))), nil
 }
 
 func projectCapturedOrdersPage(
@@ -194,8 +176,7 @@ func projectCapturedOrdersPage(
 	}
 	expectedSHA, _ := payload["provider_response_sha256"].(string)
 	expectedSHA = strings.TrimSpace(expectedSHA)
-	digest := sha256.Sum256(responseBytes)
-	actualSHA := hex.EncodeToString(digest[:])
+	actualSHA := hex.EncodeToString(sha256Sum(responseBytes))
 	if expectedSHA == "" || expectedSHA != actualSHA {
 		return capturedPageProjectionResult{}, errors.New("captured Shopify page SHA-256 mismatch")
 	}
@@ -228,11 +209,7 @@ func projectCapturedOrdersPage(
 		return capturedPageProjectionResult{}, err
 	}
 	recordLimit, err := capturedPageInteger(
-		payload,
-		"record_limit",
-		shopifySourceMaxRecords,
-		1,
-		shopifySourceMaxRecords,
+		payload, "record_limit", shopifySourceMaxRecords, 1, shopifySourceMaxRecords,
 	)
 	if err != nil {
 		return capturedPageProjectionResult{}, err
