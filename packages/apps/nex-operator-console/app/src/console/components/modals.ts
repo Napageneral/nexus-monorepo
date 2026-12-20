@@ -7,6 +7,18 @@ function stopPropagation(e: Event) {
   e.stopPropagation();
 }
 
+function renderModalHeader(title: string, subtitle: string, onClose: () => void) {
+  return html`
+    <div class="console-modal-header">
+      <div>
+        <div class="console-modal-title">${title}</div>
+        <div class="console-modal-subtitle">${subtitle}</div>
+      </div>
+      <button class="console-btn console-btn--ghost" style="padding: 4px;" @click=${onClose}>${icons.x}</button>
+    </div>
+  `;
+}
+
 function renderCheckboxRow(
   eventId: string,
   label: string,
@@ -52,13 +64,7 @@ export function renderScheduleTemplatesModal(props: ScheduleTemplatesModalProps)
   return html`
     <div class="console-modal-backdrop" @click=${props.onClose}>
       <div class="console-modal console-modal--lg" @click=${stopPropagation}>
-        <div class="console-modal-header">
-          <div>
-            <div class="console-modal-title">New Schedule</div>
-            <div class="console-modal-subtitle">Pick a template or start from scratch</div>
-          </div>
-          <button class="console-btn console-btn--ghost" style="padding: 4px;" @click=${props.onClose}>${icons.x}</button>
-        </div>
+        ${renderModalHeader("New Schedule", "Pick a template or start from scratch", props.onClose)}
         <div class="console-modal-body">
           <div class="console-grid-2" style="gap: var(--console-space-2);">
             ${SCHEDULE_TEMPLATES.map((t) => html`
@@ -96,13 +102,7 @@ export function renderManageToolsModal(props: ManageToolsModalProps) {
   return html`
     <div class="console-modal-backdrop" @click=${props.onClose}>
       <div class="console-modal console-modal--lg" @click=${stopPropagation}>
-        <div class="console-modal-header">
-          <div>
-            <div class="console-modal-title">Manage Tools</div>
-            <div class="console-modal-subtitle">Configure connections, custom tools, and MCP servers.</div>
-          </div>
-          <button class="console-btn console-btn--ghost" style="padding: 4px;" @click=${props.onClose}>${icons.x}</button>
-        </div>
+        ${renderModalHeader("Manage Tools", "Configure connections, custom tools, and MCP servers.", props.onClose)}
         <div class="console-modal-body">
           <!-- Connections Section -->
           <div class="console-row-between" style="margin-bottom: var(--console-space-2);">
@@ -169,13 +169,7 @@ export function renderEditGuardrailsModal(props: EditGuardrailsModalProps) {
   return html`
     <div class="console-modal-backdrop" @click=${props.onClose}>
       <div class="console-modal" @click=${stopPropagation}>
-        <div class="console-modal-header">
-          <div>
-            <div class="console-modal-title">Edit Guardrails</div>
-            <div class="console-modal-subtitle">Configure action policy, budget, and step limits.</div>
-          </div>
-          <button class="console-btn console-btn--ghost" style="padding: 4px;" @click=${props.onClose}>${icons.x}</button>
-        </div>
+        ${renderModalHeader("Edit Guardrails", "Configure action policy, budget, and step limits.", props.onClose)}
         <div class="console-modal-body">
           <!-- Action Policy -->
           <span class="console-section-label">ACTION POLICY</span>
@@ -226,13 +220,7 @@ export function renderManageMemoryModal(props: ManageMemoryModalProps) {
   return html`
     <div class="console-modal-backdrop" @click=${props.onClose}>
       <div class="console-modal" @click=${stopPropagation}>
-        <div class="console-modal-header">
-          <div>
-            <div class="console-modal-title">Manage Memory</div>
-            <div class="console-modal-subtitle">Choose how the agent remembers conversations.</div>
-          </div>
-          <button class="console-btn console-btn--ghost" style="padding: 4px;" @click=${props.onClose}>${icons.x}</button>
-        </div>
+        ${renderModalHeader("Manage Memory", "Choose how the agent remembers conversations.", props.onClose)}
         <div class="console-modal-body">
           <div class="console-grid-2" style="gap: var(--console-space-2);">
             <div class="console-selectable ${props.mode === "stateless" ? "console-selectable--active" : ""}"
@@ -298,13 +286,7 @@ export function renderCreateWebhookModal(props: CreateWebhookModalProps) {
   return html`
     <div class="console-modal-backdrop" @click=${props.onClose}>
       <div class="console-modal console-modal--lg" @click=${stopPropagation}>
-        <div class="console-modal-header">
-          <div>
-            <div class="console-modal-title">Create webhook subscription</div>
-            <div class="console-modal-subtitle">Subscribe to real-time events and deliver them to your endpoint.</div>
-          </div>
-          <button class="console-btn console-btn--ghost" style="padding: 4px;" @click=${props.onClose}>${icons.x}</button>
-        </div>
+        ${renderModalHeader("Create webhook subscription", "Subscribe to real-time events and deliver them to your endpoint.", props.onClose)}
         <div class="console-modal-body">
           <!-- Webhook URL -->
           <div class="console-col" style="gap: 6px; margin-bottom: var(--console-space-4);">

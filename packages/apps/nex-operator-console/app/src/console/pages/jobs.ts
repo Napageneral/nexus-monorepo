@@ -56,6 +56,16 @@ export type JobsPageProps = {
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
+function renderTableHead(...labels: string[]) {
+  return html`
+    <thead>
+      <tr>
+        ${labels.map((label) => html`<th>${label}</th>`)}
+      </tr>
+    </thead>
+  `;
+}
+
 function fmtTimestamp(ms: number | undefined | null): string {
   if (ms == null) return "—";
   return new Date(ms).toLocaleString();
@@ -165,16 +175,7 @@ function renderOverview(props: JobsPageProps) {
     <div class="console-section-label" style="margin-bottom: var(--console-space-3);">Recent Runs</div>
     <div class="console-card" style="padding: 0; overflow: hidden; margin-bottom: var(--console-space-6);">
       <table class="console-table">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Job</th>
-            <th>Status</th>
-            <th>Trigger</th>
-            <th>Started</th>
-            <th>Duration</th>
-          </tr>
-        </thead>
+        ${renderTableHead("ID", "Job", "Status", "Trigger", "Started", "Duration")}
         <tbody>
           ${recentRuns.length === 0
             ? html`
@@ -205,14 +206,7 @@ function renderOverview(props: JobsPageProps) {
     <div class="console-section-label" style="margin-bottom: var(--console-space-3);">Active Schedules</div>
     <div class="console-card" style="padding: 0; overflow: hidden;">
       <table class="console-table">
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Job</th>
-            <th>Cron</th>
-            <th>Next Run</th>
-          </tr>
-        </thead>
+        ${renderTableHead("Name", "Job", "Cron", "Next Run")}
         <tbody>
           ${upcomingSchedules.length === 0
             ? html`
@@ -267,14 +261,7 @@ function renderDefinitions(props: JobsPageProps) {
         : html`
             <div class="console-card" style="padding: 0; overflow: hidden;">
               <table class="console-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Description</th>
-                    <th>Created</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
+                ${renderTableHead("Name", "Description", "Created", "Actions")}
                 <tbody>
                   ${props.definitions.map(
                     (d) => html`
@@ -335,17 +322,7 @@ function renderQueue(props: JobsPageProps) {
         : html`
             <div class="console-card" style="padding: 0; overflow: hidden;">
               <table class="console-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Job</th>
-                    <th>State</th>
-                    <th>Priority</th>
-                    <th>Queued At</th>
-                    <th>Leased Until</th>
-                    <th>Attempts</th>
-                  </tr>
-                </thead>
+                ${renderTableHead("ID", "Job", "State", "Priority", "Queued At", "Leased Until", "Attempts")}
                 <tbody>
                   ${filtered.map(
                     (q) => html`
@@ -397,17 +374,7 @@ function renderRuns(props: JobsPageProps) {
         : html`
             <div class="console-card" style="padding: 0; overflow: hidden;">
               <table class="console-table">
-                <thead>
-                  <tr>
-                    <th>Run ID</th>
-                    <th>Job</th>
-                    <th>Trigger</th>
-                    <th>Status</th>
-                    <th>Started</th>
-                    <th>Duration</th>
-                    <th>Output</th>
-                  </tr>
-                </thead>
+                ${renderTableHead("Run ID", "Job", "Trigger", "Status", "Started", "Duration", "Output")}
                 <tbody>
                   ${sortedRuns.map(
                     (r) => html`
@@ -458,17 +425,7 @@ function renderSchedules(props: JobsPageProps) {
         : html`
             <div class="console-card" style="padding: 0; overflow: hidden;">
               <table class="console-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Job</th>
-                    <th>Cron</th>
-                    <th>Next Run</th>
-                    <th>Last Run</th>
-                    <th>Enabled</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
+                ${renderTableHead("Name", "Job", "Cron", "Next Run", "Last Run", "Enabled", "Actions")}
                 <tbody>
                   ${props.schedules.map(
                     (s) => html`

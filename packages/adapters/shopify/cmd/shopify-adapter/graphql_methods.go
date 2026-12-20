@@ -23,14 +23,11 @@ primaryDomain {
   url
 }
 `
-	defaultOrdersSelection = `
+	connectionStart = `
 edges {
   cursor
-  node {
-    id
-    name
-    createdAt
-    updatedAt
+  node {`
+	connectionEnd = `
   }
 }
 pageInfo {
@@ -40,6 +37,11 @@ pageInfo {
   endCursor
 }
 `
+	defaultOrdersSelection = connectionStart + `
+    id
+    name
+    createdAt
+    updatedAt` + connectionEnd
 	defaultOrderSelection = `
 id
 name
@@ -61,23 +63,11 @@ lineItems(first: 25) {
   }
 }
 `
-	defaultProductsSelection = `
-edges {
-  cursor
-  node {
+	defaultProductsSelection = connectionStart + `
     id
     title
     handle
-    updatedAt
-  }
-}
-pageInfo {
-  hasNextPage
-  hasPreviousPage
-  startCursor
-  endCursor
-}
-`
+    updatedAt` + connectionEnd
 	defaultProductSelection = `
 id
 title
@@ -93,23 +83,11 @@ variants(first: 25) {
   }
 }
 `
-	defaultCustomersSelection = `
-edges {
-  cursor
-  node {
+	defaultCustomersSelection = connectionStart + `
     id
     displayName
     email
-    updatedAt
-  }
-}
-pageInfo {
-  hasNextPage
-  hasPreviousPage
-  startCursor
-  endCursor
-}
-`
+    updatedAt` + connectionEnd
 	defaultCustomerSelection = `
 id
 displayName
