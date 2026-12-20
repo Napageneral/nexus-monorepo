@@ -14,16 +14,17 @@ shared SDK updates, before changes are propagated into individual adapter packag
 
 Canonical references:
 
-- [Package Author Experience](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/package-author-experience.md)
-- [Hosted Package Ownership and Validation Model](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/hosted-package-ownership-and-validation-model.md)
-- [Adapter Package Distribution and Install](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/adapter-package-distribution-and-install.md)
+- [Package Author Experience](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/package-author-experience.md)
+- [Hosted Package Ownership and Validation Model](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/hosted-package-ownership-and-validation-model.md)
+- [Adapter Package Distribution and Install](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/adapter-package-distribution-and-install.md)
 
 ## Usage
 
-From an adapter repo root with `adapter.nexus.json`:
+Run these examples from an adapter directory directly under
+`packages/adapters/` that contains `adapter.nexus.json`.
 
 ```bash
-/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/adapter-package-kit/package-release.sh .
+../nexus-adapter-sdks/adapter-package-kit/package-release.sh .
 ```
 
 The helper:
@@ -41,7 +42,7 @@ The helper:
 Default runtime:
 
 ```bash
-/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/adapter-package-kit/package-release.sh .
+../nexus-adapter-sdks/adapter-package-kit/package-release.sh .
 ```
 
 If an adapter needs a non-standard build target, set `ADAPTER_BUILD_TARGET`
@@ -53,7 +54,7 @@ For TS/Node adapters:
 
 ```bash
 ADAPTER_PACKAGE_RUNTIME=node \
-/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/adapter-package-kit/package-release.sh .
+../nexus-adapter-sdks/adapter-package-kit/package-release.sh .
 ```
 
 The helper will:

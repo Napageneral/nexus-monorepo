@@ -1,8 +1,8 @@
 # Canonical Projected Objects
 
 **Status:** CANONICAL
-**Last Updated:** 2026-08-23
-**Related:** [Nex Core Real-World Graph and Domain Facets](core-real-world-graph-and-domain-facets.md), [Continuous Evidence, Late-Arriving Evidence, and Review](continuous-evidence-late-arriving-evidence-and-review.md), [Canonical Projected Object Foundation Board](../workplans/canonical-projected-object-migration-board/README.md)
+**Last Updated:** 2026-12-20
+**Related:** [Nex Core Real-World Graph and Domain Properties](core-real-world-graph-and-domain-facets.md), [Continuous Evidence, Late-Arriving Evidence, and Review](continuous-evidence-late-arriving-evidence-and-review.md), [Canonical Projected Object Foundation Board](../workplans/canonical-projected-object-migration-board/README.md)
 
 ---
 
@@ -107,17 +107,20 @@ all projected MoonSleep object types.
 
 ### Native Nex Object
 
-A Native Nex Object is a universal Nex subject, such as Entity, Place, Channel,
-Loop, Commitment, or Facet Attachment, whose identity is maintained by its
-native Nex domain. Native objects resolve through small owner adapters at the
-same resolution seam. They are not copied into MoonSleep projected-object
-storage.
+A Native Nex Object is a universal subject whose native Nex domain maintains
+its identity. Examples include Entity, Place, Conversation, Task, Commitment,
+and Property value. Small owner adapters resolve these objects without
+copying them into MoonSleep projected-object storage.
+
+The display names Conversation, Task, Property definition, and Property value
+refer to `nex.channel`, `nex.loop`, `nex.facet_definition`, and
+`nex.facet_attachment`, respectively.
 
 ### Read View
 
-A Read View is a query or workspace over canonical objects, Facets, evidence,
-or other views. It does not acquire canonical identity merely because it is
-useful to display or query.
+A Read View is a query or workspace over canonical objects, Property values,
+evidence, or other views. Being useful to display or query does not give a
+view canonical identity.
 
 ## System model
 
@@ -176,8 +179,9 @@ Native Nex declarations are imports, not copies. A native declaration names the
 stable native subject class, identity-address contract, and owner resolution
 binding required by the shared resolver. The native domain remains the sole
 owner of its attributes, revisions, relationships, and storage. The Canonical
-Object Kernel never republishes a native Entity, Place, Contact, Channel, Loop,
-Commitment, Facet Definition, or Facet Attachment into projected-object tables.
+Object Kernel never republishes a native Entity, Place, Contact, Conversation,
+Task, Commitment, Property definition, or Property value into projected-object
+tables.
 
 The same no-copy rule applies during migration to an existing owner-backed
 MoonSleep projection. Its v2 declaration imports its canonical address and
@@ -228,7 +232,7 @@ reuse | alias | create
 ```
 
 - **Reuse** an existing Nex or MoonSleep object when identity and lifecycle are
-  the same. Domain-specific data may live in a Facet.
+  the same. Domain-specific data may live in a Property value.
 - **Alias** another term when it names an existing concept.
 - **Create** a new canonical type only when it passes the eligibility test.
 
@@ -465,9 +469,9 @@ needed only where native storage actually varies from the generic projected
 store.
 
 For `nex.channel`, the native owner adapter preserves the supplied immutable
-Channel row ID as canonical, resolves deleted rows, binds the complete row
+Conversation row ID as canonical, resolves deleted rows, binds the complete row
 including `deleted_at` into the read digest, and never infers a successor from
-route fields. Communication Stream data is not a Channel resolver.
+route fields. Communication Stream data is not a Conversation resolver.
 
 Binding `nex.channel` is a contained part of the generic resolution operation,
 not a prerequisite for declaring projected MoonSleep objects.

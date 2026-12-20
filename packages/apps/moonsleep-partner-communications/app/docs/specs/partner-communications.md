@@ -1,9 +1,9 @@
 ---
-summary: "Partner Desk domain design for source-linked partner identity, communication facts, reviewed open loops, and evidence-backed operational projections."
+summary: "Partner Desk domain design for source-linked partner identity, communication facts, reviewed Tasks, and evidence-backed operational projections."
 read_when:
   - You are changing Partner Desk ingestion, extraction, resolution, review, or projection behavior
   - You are adding Gmail, Alibaba, or iMessage evidence to Partner Desk
-  - You are designing or validating partner open-loop lifecycle behavior
+  - You are designing or validating partner Task lifecycle behavior
   - You are planning a Partner Desk backfill, profile migration, activation, or rollback
 title: "MoonSleep Partner Desk Domain Design"
 ---
@@ -14,7 +14,7 @@ title: "MoonSleep Partner Desk Domain Design"
 
 **Owner:** MoonSleep Partner Desk
 
-**Last updated:** 2026-07-29
+**Last updated:** 2026-12-20
 
 ## Governing Nex Contract
 
@@ -36,7 +36,7 @@ The Partner Desk flow is:
 immutable Gmail, Alibaba, or iMessage record revision
   -> immutable Partner fact elements
   -> versioned Partner observation elements
-  -> Partner-owned open-loop and relationship projections
+  -> Partner-owned Task and relationship projections
   -> reviewed queue, conversation, context, and audit views
 ```
 
@@ -50,12 +50,15 @@ Partner Desk gives MoonSleep one evidence-backed workspace for relationships
 and independently closable work with suppliers, factories, fulfillment nodes,
 logistics providers, marketplaces, professional-service firms, and creators.
 
-Provider-native conversations are evidence containers. They are not task
-containers. One Alibaba thread with Surewal can simultaneously contain
-independent work about production timing, samples, materials, defects,
-packaging, freight, payments, and future product design. Each independently
-closable question, commitment, decision, or blocker is tracked as its own
-partner open loop.
+A provider-native Conversation holds evidence. One Alibaba thread with
+Surewal can cover timing, samples, materials, defects, packaging, freight,
+payments, and design. Partner Desk tracks each independently closable
+contribution as a **Task**. Keep the waiting party, the expected response,
+predecessor references, and exact closure evidence with that Task. A reply
+can resolve a Task while a related Commitment remains due.
+
+The Partner contract uses `open_loop_id` for Task identity. The signal and
+state profiles below retain their own names and lifecycle rules.
 
 The initial product is read, classify, review, and project. It helps Tyler
 understand:
@@ -74,7 +77,7 @@ The initial Partner Desk authority ceiling permits:
 - reading already admitted immutable source records and attachments;
 - observing exact provider-native accounts, contacts, and participants;
 - creating immutable facts and shadow observation candidates;
-- presenting identity, classification, coverage, and open-loop proposals;
+- presenting identity, classification, coverage, and Task proposals;
 - promoting reviewed Partner observations;
 - rebuilding Partner-owned read projections;
 - recording internal review, queue, assignment, and follow-up workflow;
@@ -89,7 +92,7 @@ It does not permit:
 - merging canonical entities from name, email, phone, or model similarity;
 - converting a partner statement into Finance, Supply, Dispatch, or Control
   Tower truth;
-- closing a loop without exact evidence or reviewed operator disposition;
+- closing a Task without exact evidence or reviewed operator disposition;
 - promoting unreviewed model output into canonical Partner state;
 - acquiring provider credentials outside the owning adapter connection;
 - granting reply or operational execution authority through identity,
@@ -130,7 +133,7 @@ Each source adapter owns:
 - provider read and write authority declarations;
 - continuous-source run receipts and source-health checkpoints.
 
-The adapter never decides Partner identity, open-loop lifecycle, or operational
+The adapter never decides Partner identity, Task lifecycle, or operational
 truth.
 
 ### Partner Desk Owns
@@ -140,9 +143,9 @@ Partner Desk owns:
 - Partner admission rules;
 - Partner fact and observation profiles;
 - Partner resolver policies and evidence precedence;
-- partner workspace and open-loop subject references;
+- partner workspace and Task subject references;
 - model proposal and operator-review boundaries;
-- open-loop semantic lifecycle;
+- Task semantic lifecycle;
 - source-coverage requirements;
 - Partner queue and review workflow;
 - Partner read projections and UI;
@@ -243,8 +246,8 @@ It preserves:
 
 Phone numbers, email handles, and Apple identifiers are provider contacts.
 They do not automatically merge with Gmail or Alibaba contacts. Provider
-native chats remain separate evidence containers after reviewed cross-channel
-identity binding.
+native chats remain separate evidence containers after reviewers link identities
+across Conversations.
 
 ## Shared Communication Normalization
 
@@ -267,14 +270,14 @@ materializes:
 Deterministic awaiting-response state answers only whether a newer inbound
 message lacks a later outbound response, or vice versa. It does not decide
 whether a partner commitment is fulfilled, whether a business question is
-closed, or whether an open loop is resolved.
+closed, or whether a Task is resolved.
 
 Provider-native conversations remain distinct. A Partner entity timeline may
 compose normalized messages from several providers after reviewed identity
 binding, but it never creates a synthetic universal thread.
 
 Generic communication classification may emit reusable relationship and topic
-facts. Partner admission, Partner topic vocabulary, open-loop association, and
+facts. Partner admission, Partner topic vocabulary, Task association, and
 semantic lifecycle remain Partner-owned resolver policy.
 
 ## Identity And Subject Resolution
@@ -359,7 +362,7 @@ Required Partner subject families are:
 - partner workspace: canonical partner entity ID;
 - source message: logical source-record identity plus exact revision;
 - native conversation: provider, connection, and provider thread identity;
-- open loop: immutable Partner-generated open-loop ID;
+- Task: immutable Partner-generated Task ID;
 - external operational object: owning domain plus stable external subject ID.
 
 Examples of external operational subjects include a purchase order, invoice,
@@ -421,12 +424,12 @@ Initial Partner topic vocabulary:
 - `document_attachment`
 - `general_relationship`
 
-This fact never establishes identity or open-loop state.
+This fact never establishes identity or Task state.
 
 ### `moonsleep.partner.open-loop-signal.v1`
 
 Purpose: preserve one atomic source-grounded signal that may create, update, or
-close an open loop.
+close a Task.
 
 Typed payload:
 
@@ -435,7 +438,7 @@ Typed payload:
 - `responsible_side`: `moonsleep`, `partner`, `shared`, or `unclear`;
 - `statement_summary`: bounded source-grounded summary;
 - `explicitness`: `explicit`, `strongly_implied`, or `ambiguous`;
-- `candidate_open_loop_id`: optional existing loop subject;
+- `candidate_open_loop_id`: optional existing Task subject;
 - `candidate_title`: optional concise title;
 - `candidate_action`: `create`, `attach`, `transition`,
   `propose_resolution`, `informational_only`, or `needs_review`;
@@ -445,7 +448,7 @@ Typed payload:
 - `review_reason`: optional explicit reason.
 
 One message may produce several atomic signal facts. One signal fact cannot
-silently update several open loops.
+silently update several Tasks.
 
 ### `moonsleep.partner.structured-claim.v1`
 
@@ -490,8 +493,8 @@ Typed payload:
 - `coverage_policy_version`
 - `requires_human_review`
 
-`open_loop_evidence` requires at least one candidate or reviewed open-loop
-reference. Other dispositions cannot carry open-loop references.
+`open_loop_evidence` requires at least one candidate or reviewed Task
+reference. Other dispositions cannot carry Task references.
 
 ### `moonsleep.partner.workspace-admission.v1`
 
@@ -538,7 +541,7 @@ Typed payload:
 - current native-conversation references;
 - unresolved identity and admission counts;
 - source freshness by provider;
-- current open-loop IDs;
+- current Task IDs;
 - exact source-coverage summary.
 
 This observation does not own canonical identity. It references reviewed Nex
@@ -557,7 +560,7 @@ workspace_id
 
 Typed payload:
 
-- immutable open-loop ID;
+- immutable Task ID;
 - canonical partner entity ID;
 - concise title and operational summary;
 - topic labels;
@@ -570,7 +573,7 @@ Typed payload:
 - closure evidence revisions when resolved;
 - related external subject references;
 - explicit deadline or partner-promised date when supported;
-- superseding open-loop ID when superseded;
+- superseding Task ID when superseded;
 - exact conflicting or rejected fact dispositions;
 - review and promotion receipt references.
 
@@ -591,7 +594,7 @@ Typed payload:
 
 - current source revision identity;
 - current explicit coverage disposition;
-- reviewed open-loop references;
+- reviewed Task references;
 - superseded source revision references;
 - proposal conflicts;
 - review receipt;
@@ -601,11 +604,11 @@ When a provider message receives a new revision, the prior coverage observation
 remains historical. The resolver evaluates the new revision and advances the
 head only through expected-head comparison.
 
-## Open-Loop And Workflow Boundary
+## Task and workflow boundary
 
-The open-loop observation owns source-derived and reviewed semantic state:
+The Task observation owns source-derived and reviewed semantic state:
 
-- what the loop is about;
+- what the Task is about;
 - which partner it belongs to;
 - what evidence supports it;
 - who appears to owe the next substantive response;
@@ -623,8 +626,8 @@ The Partner-owned workflow store owns operator activity:
 - provider send attempts and receipts;
 - collision and single-writer controls.
 
-Workflow state never changes an observation's evidence meaning. A snooze does
-not make a loop resolved. A draft does not count as outbound evidence. A sent
+Workflow state never changes an observation's evidence meaning. Snoozing a
+Task leaves it unresolved. A draft does not count as outbound evidence. A sent
 message can become evidence only after the provider adapter observes and
 ingests the provider-confirmed result.
 
@@ -658,30 +661,30 @@ It selects exactly one current coverage disposition. Competing proposal
 batches, ambiguous revision heads, cross-thread lineage, or missing current
 revision evidence fail closed into review.
 
-### Open-Loop Association Resolver
+### Task Association Resolver
 
 Subject: one canonical partner workspace and bounded communication cohort.
 
 For each signal fact it returns exactly one disposition:
 
-- supports an existing loop;
-- proposes a new loop;
+- supports an existing Task;
+- proposes a new Task;
 - proposes a lifecycle transition;
 - proposes resolution;
 - informational only;
 - blocked pending review.
 
-It may use exact subject references and reviewed prior open-loop evidence.
-Text similarity alone cannot merge two loops.
+It may use exact subject references and reviewed prior Task evidence.
+Text similarity alone cannot merge two Tasks.
 
-### Open-Loop State Resolver
+### Task State Resolver
 
-Subject: one open-loop ID.
+Subject: one Task ID.
 
 Inputs:
 
 - sealed eligible fact set;
-- current expected open-loop head;
+- current expected Task head;
 - active observation profile and resolver policy;
 - operator review receipt when required.
 
@@ -932,7 +935,7 @@ Displays:
 - reviewed contacts and provider accounts;
 - partner categories and relationships;
 - source freshness by provider;
-- active, waiting, blocked, and recently resolved loops;
+- active, waiting, blocked, and recently resolved Tasks;
 - referenced purchase orders, invoices, payments, shipments, samples,
   products, documents, and attachments.
 
@@ -942,7 +945,7 @@ Provider-native Gmail, Alibaba, and iMessage conversations remain distinct.
 Partner Desk may render a unified entity timeline, but it never fabricates one
 cross-provider thread.
 
-### Open-Loop Queue
+### Task Queue
 
 Queue views include:
 
@@ -954,7 +957,7 @@ Queue views include:
 - needs review;
 - recently resolved.
 
-Semantic loop state comes from the active observation head. Assignment,
+Semantic Task state comes from the active observation head. Assignment,
 snooze, internal priority, and drafting come from the Partner workflow store.
 
 ### Review Surfaces
@@ -965,7 +968,7 @@ Review surfaces include:
 - Partner admission;
 - unclassified source revisions;
 - competing coverage proposals;
-- proposed open-loop creation, attachment, split, merge, transition, or
+- proposed Task creation, attachment, split, merge, transition, or
   resolution;
 - stale-head conflicts;
 - missing or contradictory evidence;
@@ -1021,7 +1024,7 @@ evidence:
 1. select exact proposal and review record revisions;
 2. seal the migration cohort;
 3. create equivalent typed Partner facts;
-4. create shadow workspace, coverage, and open-loop observations;
+4. create shadow workspace, coverage, and Task observations;
 5. compare the existing deterministic projection with the candidate
    observation-driven projection;
 6. classify every difference;
@@ -1052,8 +1055,8 @@ The backfill:
 
 Partner Desk consumes existing Gmail records and generic classifier facts.
 It selects partner-relevant records without duplicating Gmail ingestion.
-Reviewed contacts associate channels to the same partner entity while native
-threads remain separate.
+Reviewed contacts link Conversations to the same partner Entity while
+preserving each native thread.
 
 ### Profile Evolution
 
@@ -1080,12 +1083,12 @@ Tests must prove:
 - unsafe numeric values are rejected or represented as exact strings;
 - identity uses exact anchors and reviewed links only;
 - no provider or operational write methods are exposed;
-- one message may support several independent loops;
-- one loop may span native channels for one reviewed partner;
+- one message may support several independent Tasks;
+- one Task may span native Conversations for one reviewed partner;
 - native provider threads remain separate;
 - every current source revision receives one explicit coverage disposition;
-- resolved loops require closure evidence;
-- superseded loops require an existing successor;
+- resolved Tasks require closure evidence;
+- superseded Tasks require an existing successor;
 - workflow state cannot fabricate evidence state;
 - displayed values preserve complete provenance.
 
@@ -1126,7 +1129,7 @@ Hostile tests include:
 - concurrent successor attempts;
 - competing proposal batches;
 - model proposal presented as reviewed truth;
-- coverage and loop evidence disagreement;
+- coverage and Task evidence disagreement;
 - closure without exact evidence;
 - supersession without a valid successor;
 - source checkpoint advancement after partial failure;
@@ -1160,17 +1163,17 @@ The initial golden journey uses a reviewed Surewal cohort containing:
 3. an Alibaba response or MoonSleep outbound follow-up;
 4. a Gmail continuation from a reviewed Surewal contact;
 5. a separate unrelated product or payment question in the same native thread;
-6. explicit resolution evidence for one loop while the other remains open.
+6. explicit resolution evidence for one Task while the other remains open.
 
 The proof must show:
 
 - Surewal organization and Rebecca person/contact identity;
 - distinct Alibaba and Gmail native conversations;
-- one cross-channel reviewed open loop;
-- one separate loop from the same Alibaba thread;
+- one reviewed Task spanning both Conversations;
+- one separate Task from the same Alibaba thread;
 - exact facts, source fragments, sealed sets, observations, and receipts;
 - correct waiting side and lifecycle;
-- source-linked closure for only the resolved loop;
+- source-linked closure for only the resolved Task;
 - complete source coverage;
 - identical replay with zero duplicate durable state.
 
@@ -1202,7 +1205,7 @@ Activation proceeds in stages:
 1. verify Gmail, Alibaba, and Nex source health read-only;
 2. run the reviewed Surewal golden cohort;
 3. run a bounded historical shadow cohort;
-4. review identity, coverage, loop, and provenance output;
+4. review identity, coverage, Task, and provenance output;
 5. backfill the complete Alibaba corpus twice;
 6. add partner-relevant Gmail shadow facts and observations;
 7. compare old and candidate projections;
@@ -1242,7 +1245,7 @@ Production health reports:
 - fact extraction coverage;
 - sealed-set count and digest;
 - shadow, review, promotion, and stale-head counts;
-- active open loops by lifecycle;
+- active Tasks by lifecycle;
 - unclassified and conflicting source revisions;
 - projection head-set digest and last rebuild;
 - queue and dead-letter depth;
@@ -1269,12 +1272,12 @@ The existing Partner Desk 0.2.x implementation already preserves several
 domain invariants:
 
 - provider-native conversations remain evidence boundaries;
-- one conversation may contain several open loops;
-- one message may support several loops;
+- one Conversation may contain several Tasks;
+- one message may support several Tasks;
 - identity and workspace admission require exact anchor or operator review;
 - model proposals remain outside the operational queue;
 - source coverage is explicit;
-- resolved loops require closure evidence;
+- resolved Tasks require closure evidence;
 - native threads can span one reviewed partner without being merged together;
 - provider and operational write authority are absent.
 

@@ -39,13 +39,13 @@ Operations: Adapters, Access, Work, Memory, Automations
 
 **Future tabs (not in this PR):**
 
-- **Conversations** — Channel directory (sendable targets across platforms). Needs `channel_directory.list` runtime API. Placeholder only if time permits.
+- **Conversations** — List conversations by platform and show where you can reply. Needs `channel_directory.list` runtime API. Placeholder only if time permits.
 
 ### Files Modified
 
-- `navigation.ts` — Tab type, paths, groups, legacy redirect
+- `app/src/ui/navigation.ts` — Tab type, paths, groups, legacy redirect
 - `app-settings.ts` — `refreshActiveTab` references
-- `app-render.ts` — Template `directory` → `entities` guard
+- `app/src/console/render-app.ts` — Identity subtab selection for `entities`
 - `app-view-state.ts` — State field references
 - `navigation.test.ts` — Update assertions
 - `navigation.browser.test.ts` — No changes needed (doesn't test directory directly)

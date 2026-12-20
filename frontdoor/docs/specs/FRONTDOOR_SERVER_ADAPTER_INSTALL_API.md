@@ -109,10 +109,10 @@ Connection health remains a runtime adapter concern after installation.
 
 ## Relationship To Existing Canonical Specs
 
-- [Frontdoor Architecture](/Users/tyler/nexus/home/projects/nexus/frontdoor/docs/specs/FRONTDOOR_ARCHITECTURE.md)
-- [Frontdoor Package Registry And Lifecycle](/Users/tyler/nexus/home/projects/nexus/frontdoor/docs/specs/FRONTDOOR_PACKAGE_REGISTRY_AND_LIFECYCLE.md)
-- [Frontdoor Hosted Package Install Policy And Deployment Classes](/Users/tyler/nexus/home/projects/nexus/frontdoor/docs/specs/FRONTDOOR_HOSTED_PACKAGE_INSTALL_POLICY_AND_DEPLOYMENT_CLASSES.md)
-- [Adapter Package Distribution and Install](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/adapter-package-distribution-and-install.md)
+- [Frontdoor Architecture](./FRONTDOOR_ARCHITECTURE.md)
+- [Frontdoor Package Registry And Lifecycle](./FRONTDOOR_PACKAGE_REGISTRY_AND_LIFECYCLE.md)
+- [Frontdoor Hosted Package Install Policy And Deployment Classes](./FRONTDOOR_HOSTED_PACKAGE_INSTALL_POLICY_AND_DEPLOYMENT_CLASSES.md)
+- [Adapter Package Distribution and Install](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/adapter-package-distribution-and-install.md)
 
 ## Validation Target
 
@@ -122,7 +122,7 @@ The stepping-stone green bar is:
 2. local Frontdoor installs `confluence` through the public server adapter route
 3. the runtime activates the adapter package
 4. a live Confluence connection is created against that installed adapter
-5. records, contacts, and channels ingest correctly
+5. records, contacts, and conversations ingest correctly
 6. truthful adapter methods like `confluence.pages.create` and `confluence.pages.move_to_trash` work through that server/runtime
 
 ## Current Implementation State
@@ -147,6 +147,6 @@ end-to-end proof that:
 
 1. Frontdoor server creation/select and adapter install work together
 2. the installed Confluence adapter can complete the canonical custom setup flow
-3. backfill and monitor ingest materialize records, channels, and contacts
+3. backfill and monitor ingest materialize records, conversations, and contacts
 4. adapter package upgrade/uninstall behave cleanly on real hosted servers
 5. truthful adapter methods preserve write-read coherence

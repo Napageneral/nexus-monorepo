@@ -2,7 +2,7 @@
 
 **Status:** CANONICAL
 **Last Updated:** 2026-07-22
-**Related:** [Nex Adapter Protocol](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/adapters/adapter-protocol.md), [Jobs, Schedules, and DAGs](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/work/jobs-schedules-and-dags.md)
+**Related:** [Nex Adapter Protocol](https://github.com/Napageneral/nex/blob/main/docs/specs/adapters/adapter-protocol.md), [Jobs, Schedules, and DAGs](https://github.com/Napageneral/nex/blob/main/docs/specs/work/jobs-schedules-and-dags.md)
 
 ---
 
@@ -87,4 +87,4 @@ The adapter exposes no remote mutation methods. It cannot:
 - alter shipping, routing, inventory, or customer promises
 - promote model interpretations into canonical MoonSleep business truth
 
-Downstream Partner Desk projection may propose independent open loops with explicit source coverage. Model output cannot create, resolve, merge, supersede, dismiss, or mutate a canonical loop without the reviewed operation contract.
+Downstream Partner Desk projection may propose independent Tasks with explicit source coverage. Model output cannot create, resolve, merge, supersede, dismiss, or mutate a reviewed Task without the reviewed operation contract.

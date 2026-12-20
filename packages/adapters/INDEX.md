@@ -30,7 +30,7 @@ mounted into the umbrella repo as a submodule.
 Typical package shape:
 
 ```text
-adapters/<adapter-id>/
+packages/adapters/<adapter-id>/
   adapter.nexus.json
   docs/
     specs/
@@ -41,11 +41,11 @@ adapters/<adapter-id>/
 
 This directory also contains shared SDKs and packaging helpers:
 
-- [nexus-adapter-sdks](/Users/tyler/nexus/home/projects/nexus/packages/adapters/nexus-adapter-sdks)
+- [nexus-adapter-sdks](./nexus-adapter-sdks/)
 
 Repo-boundary reference:
 
-- [Package Standalone Repo Model](/Users/tyler/nexus/home/projects/nexus/packages/docs/PACKAGE_STANDALONE_REPO_MODEL.md)
+- [Package Standalone Repo Model](../docs/PACKAGE_STANDALONE_REPO_MODEL.md)
 
 ## Important Distinction
 
@@ -61,29 +61,29 @@ that carries:
 - package code
 - local docs
 - release scripts
-- package-local `SKILL.md`
+- package-local skill guide, such as [Alibaba’s `SKILL.md`](./alibaba/SKILL.md)
 
 ## Canonical References
 
 Start here for package-author rules:
 
-- [Package Author Experience](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/package-author-experience.md)
-- [Generated SDKs and Shared Package Kit](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/generated-sdks-and-shared-package-kit.md)
-- [Hosted Package Ownership and Validation Model](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/hosted-package-ownership-and-validation-model.md)
-- [Adapter Package Distribution and Install](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/adapter-package-distribution-and-install.md)
-- [Apps, Adapters, and Method Surfaces](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/apps-adapters-and-method-surfaces.md)
-- [Package Method Catalog and IAM](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/package-method-catalog-and-iam.md)
-- [Authorization Compiler](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/identity/authorization-compiler.md)
+- [Package Author Experience](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/package-author-experience.md)
+- [Generated SDKs and Shared Package Kit](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/generated-sdks-and-shared-package-kit.md)
+- [Hosted Package Ownership and Validation Model](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/hosted-package-ownership-and-validation-model.md)
+- [Adapter Package Distribution and Install](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/adapter-package-distribution-and-install.md)
+- [Apps, Adapters, and Method Surfaces](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/apps-adapters-and-method-surfaces.md)
+- [Package Method Catalog and IAM](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/package-method-catalog-and-iam.md)
+- [Authorization Compiler](https://github.com/Napageneral/nex/blob/main/docs/specs/identity/authorization-compiler.md)
 
 Adapter-specific canonical references:
 
-- [Adapters Index](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/adapters/index.md)
-- [Adapter Protocol](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/adapters/adapter-protocol.md)
-- [Adapter Connections](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/adapters/adapter-connections.md)
+- [Adapters Index](https://github.com/Napageneral/nex/blob/main/docs/specs/adapters/index.md)
+- [Adapter Protocol](https://github.com/Napageneral/nex/blob/main/docs/specs/adapters/adapter-protocol.md)
+- [Adapter Connections](https://github.com/Napageneral/nex/blob/main/docs/specs/adapters/adapter-connections.md)
 
 For hosted validation:
 
-- [Frontdoor Hosted Package Live Testing](/Users/tyler/nexus/home/projects/nexus/nexus-frontdoor/docs/validation/FRONTDOOR_HOSTED_PACKAGE_LIVE_TESTING.md)
+- [Frontdoor Hosted Package Live Testing](../../frontdoor/docs/validation/FRONTDOOR_HOSTED_PACKAGE_LIVE_TESTING.md)
 
 ## SDK Flow
 
@@ -105,7 +105,7 @@ At minimum:
 - local workplan
 - local validation ladder
 - `adapter.nexus.json`
-- package-local `SKILL.md`
+- package-local skill guide, such as [Alibaba’s `SKILL.md`](./alibaba/SKILL.md)
 - repeatable package-release flow
 
 ## Validation Path
@@ -129,7 +129,7 @@ The adapter-specific ladder should prove the correct surface for that adapter:
 
 The shared SDK and packaging workspace is:
 
-- [nexus-adapter-sdks](/Users/tyler/nexus/home/projects/nexus/packages/adapters/nexus-adapter-sdks)
+- [nexus-adapter-sdks](./nexus-adapter-sdks/)
 
 Use it when:
 

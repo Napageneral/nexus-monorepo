@@ -2,19 +2,21 @@
 
 This package defines the deterministic projection for MoonSleep's supplier and
 partner communications workspace. Its primary work object is an independently
-tracked **partner open loop**. A long Alibaba or Gmail conversation can contain
-many open loops, and one source message can update several loops.
+tracked **Task**. A Task records the contribution still needed and who owes
+it. One Alibaba or Gmail Conversation can contain many Tasks, and one source
+message can update several Tasks. The contract identifies each Task by
+`open_loop_id`.
 
 The projection proves that:
 
-- provider-native conversations remain immutable evidence boundaries;
-- reviewed open loops can span several native conversations or channels without
+- provider-native Conversations remain immutable evidence boundaries;
+- reviewed Tasks can span several Conversations without
   inventing a cross-provider thread;
-- categories and labels describe loops but never determine their lifecycle;
-- only operator-reviewed identity, partner classification, coverage, and loop
+- categories and labels describe Tasks but never determine their lifecycle;
+- only operator-reviewed identity, partner classification, coverage, and Task
   assertions enter the operational queue;
 - every source record receives an explicit coverage disposition;
-- resolved loops cite exact closure evidence;
+- resolved Tasks cite exact closure evidence;
 - model proposals remain in review;
 - no partner, purchasing, payment, inventory, shipment, or identity mutation is
   implied by the read projection.

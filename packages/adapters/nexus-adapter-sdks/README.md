@@ -10,15 +10,15 @@ This folder contains the SDK monorepo for the Nexus external adapter CLI protoco
 
 ## Local Docs
 
-- [Adapter SDK Workspace](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/specs/ADAPTER_SDK_WORKSPACE.md)
-- [Unified Adapter SDK API](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/specs/UNIFIED_ADAPTER_SDK_API.md)
-- [Unified Go Adapter SDK API](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/specs/UNIFIED_GO_ADAPTER_SDK_API.md)
-- [Adapter SDK Workplan](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/workplans/ADAPTER_SDK_WORKPLAN.md)
-- [Go Unified Adapter SDK Migration Workplan](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/workplans/GO_UNIFIED_ADAPTER_SDK_MIGRATION_WORKPLAN.md)
-- [Adapter Package SDK Gap Analysis](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/specs/ADAPTER_PACKAGE_SDK_GAP_ANALYSIS.md)
-- [Adapter Package SDK Propagation Workplan](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/workplans/ADAPTER_PACKAGE_SDK_PROPAGATION_WORKPLAN.md)
-- [Adapter Package Readiness Audit](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/specs/ADAPTER_PACKAGE_READINESS_AUDIT.md)
-- [Adapter Package Hosted Readiness Workplan](/Users/tyler/nexus/home/projects/nexus/adapters/nexus-adapter-sdks/docs/workplans/ADAPTER_PACKAGE_HOSTED_READINESS_WORKPLAN.md)
+- [Adapter SDK Workspace](./docs/specs/ADAPTER_SDK_WORKSPACE.md)
+- [Unified Adapter SDK API](./docs/specs/UNIFIED_ADAPTER_SDK_API.md)
+- [Unified Go Adapter SDK API](./docs/specs/UNIFIED_GO_ADAPTER_SDK_API.md)
+- [Adapter SDK Workplan](./docs/workplans/ADAPTER_SDK_WORKPLAN.md)
+- [Go Unified Adapter SDK Migration Workplan](./docs/workplans/GO_UNIFIED_ADAPTER_SDK_MIGRATION_WORKPLAN.md)
+- [Adapter Package SDK Gap Analysis](./docs/specs/ADAPTER_PACKAGE_SDK_GAP_ANALYSIS.md)
+- [Adapter Package SDK Propagation Workplan](./docs/workplans/ADAPTER_PACKAGE_SDK_PROPAGATION_WORKPLAN.md)
+- [Adapter Package Readiness Audit](./docs/specs/ADAPTER_PACKAGE_READINESS_AUDIT.md)
+- [Adapter Package Hosted Readiness Workplan](./docs/workplans/ADAPTER_PACKAGE_HOSTED_READINESS_WORKPLAN.md)
 
 ## Role In The Authoring Flow
 
@@ -46,18 +46,16 @@ contract change really belongs in the shared SDK.
 
 Start here before changing the SDK:
 
-- [Package Author Experience](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/package-author-experience.md)
-- [Hosted Package Ownership and Validation Model](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/hosted-package-ownership-and-validation-model.md)
-- [Apps, Adapters, and Method Surfaces](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/apps-adapters-and-method-surfaces.md)
-- [Package Method Catalog and IAM](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/platform/package-method-catalog-and-iam.md)
-- [Adapter Protocol](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/adapters/adapter-protocol.md)
-- [Adapter Connections](/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/adapters/adapter-connections.md)
+- [Package Author Experience](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/package-author-experience.md)
+- [Hosted Package Ownership and Validation Model](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/hosted-package-ownership-and-validation-model.md)
+- [Apps, Adapters, and Method Surfaces](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/apps-adapters-and-method-surfaces.md)
+- [Package Method Catalog and IAM](https://github.com/Napageneral/nex/blob/main/docs/specs/platform/package-method-catalog-and-iam.md)
+- [Adapter Protocol](https://github.com/Napageneral/nex/blob/main/docs/specs/adapters/adapter-protocol.md)
+- [Adapter Connections](https://github.com/Napageneral/nex/blob/main/docs/specs/adapters/adapter-connections.md)
 
 ## Contract
 
-The canonical machine-readable adapter protocol contract (JSON Schema + fixtures) lives in:
-
-- `/Users/tyler/nexus/home/projects/nexus/nex/docs/specs/adapters/contract/`
+The [adapter protocol contract](https://github.com/Napageneral/nex/tree/main/docs/specs/adapters/contract) contains the JSON Schema and fixtures.
 
 Both SDKs validate against that contract via conformance tests.
 

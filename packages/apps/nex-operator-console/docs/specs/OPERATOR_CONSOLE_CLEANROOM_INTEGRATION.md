@@ -38,7 +38,7 @@ Current execution note:
   runtime-backed data journey rather than a broad synthetic page sweep
 - chat and Dispatch may later appear in the same recorded VM session, but the
   immediate product proof target is adapter setup plus runtime-backed records,
-  contacts, and channels
+  contacts, and conversations
 
 ---
 
@@ -73,7 +73,7 @@ Each test:
 | **Post-Connect Controls** | Connected adapters expose `Test connection`, `Backfill now`, `Livesync`, and `Disconnect` |
 | **Runtime-Backed Records** | Records surface shows data loaded through the runtime after connect or backfill |
 | **Runtime-Backed Contacts** | Identity contacts surface shows data derived from connected adapters |
-| **Runtime-Backed Channels** | Identity channels surface shows data derived from connected adapters |
+| **Runtime-Backed Conversations** | The Identity tab labeled `Channels` shows conversations from connected adapters |
 
 The broader page-by-page Playwright suite remains useful as coverage, but it is
 secondary to the primary onboarding and runtime-backed data journey above.
@@ -252,14 +252,14 @@ canonical bundle locations.
 | Shared substrate image resolution | `nex/src/support/infra/validation-substrate-images.ts` | Reusable content-addressed image ensure path |
 | Boot + init + onboard pattern | `nex/scripts/e2e/operator-console-browser-proof.sh` | Same sequence for the representative lane |
 | `callRuntime()` | `nex/src/api/call.ts` | Test data seeding only |
-| Proof capture | `capture-cleanroom-proof.sh` | Shared cleanroom wrapper that owns bundle root files |
+| Proof capture | `nex/scripts/e2e/capture-cleanroom-proof.sh` | Shared cleanroom wrapper that owns bundle root files |
 
 ### New
 
 | Component | Location | Purpose |
 |-----------|----------|---------|
 | Playwright test suite | `packages/apps/nex-operator-console/e2e/` | First browser proof producer implementation |
-| Playwright config | `packages/apps/nex-operator-console/e2e/playwright.config.ts` | Producer-local video + trace + screenshot config |
+| Proposed Playwright config | In the test suite directory above | Producer-local video + trace + screenshot config |
 | Runtime-managed proof script | `nex/scripts/e2e/operator-console-browser-proof.sh` | Boot + serve + test inside the sandbox |
 | Capture wrapper | `nex/scripts/e2e/operator-console-cleanroom-capture.sh` | Shared bundle wrapper around this producer |
 
@@ -276,6 +276,6 @@ The work is complete when:
 5. Screenshots are captured at every key moment listed in the proof bundle spec
 6. The proof bundle is self-contained and reviewable offline
 7. A reviewer can watch the video and confirm the UI matches the reference design
-8. The test can be wrapped with `capture-cleanroom-proof.sh` for durable proof
+8. The test can be wrapped with `nex/scripts/e2e/capture-cleanroom-proof.sh` for durable proof
 9. Playwright-specific logs and structured results do not overwrite the
    generic cleanroom bundle root files
