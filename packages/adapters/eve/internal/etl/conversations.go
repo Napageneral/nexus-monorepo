@@ -87,51 +87,22 @@ type conversationGroup struct {
 
 // groupMessagesIntoConversations splits messages into conversations based on time gap
 func groupMessagesIntoConversations(messages []MessageForConversation, gapThresholdSeconds int) []conversationGroup {
-	if len(messages) == 0 {
-		return nil
-	}
-
 	var conversations []conversationGroup
 	gapThreshold := time.Duration(gapThresholdSeconds) * time.Second
-
-	// Start first conversation
-	currentConv := conversationGroup{
-		ChatID:       messages[0].ChatID,
-		InitiatorID:  messages[0].SenderID,
-		StartTime:    messages[0].Timestamp,
-		EndTime:      messages[0].Timestamp,
-		MessageCount: 1,
-		MessageIDs:   []int64{messages[0].ID},
-	}
-
-	// Process remaining messages
-	for i := 1; i < len(messages); i++ {
-		msg := messages[i]
-		timeSinceLast := msg.Timestamp.Sub(currentConv.EndTime)
-
-		if timeSinceLast > gapThreshold {
-			// Gap is too large, finalize current conversation and start new one
-			conversations = append(conversations, currentConv)
-
-			currentConv = conversationGroup{
-				ChatID:       msg.ChatID,
-				InitiatorID:  msg.SenderID,
-				StartTime:    msg.Timestamp,
-				EndTime:      msg.Timestamp,
-				MessageCount: 1,
-				MessageIDs:   []int64{msg.ID},
-			}
-		} else {
-			// Continue current conversation
-			currentConv.EndTime = msg.Timestamp
-			currentConv.MessageCount++
-			currentConv.MessageIDs = append(currentConv.MessageIDs, msg.ID)
+	var current *conversationGroup
+	for _, msg := range messages {
+		if current == nil || msg.Timestamp.Sub(current.EndTime) > gapThreshold {
+			conversations = append(conversations, conversationGroup{
+				ChatID:      msg.ChatID,
+				InitiatorID: msg.SenderID,
+				StartTime:   msg.Timestamp,
+			})
+			current = &conversations[len(conversations)-1]
 		}
+		current.EndTime = msg.Timestamp
+		current.MessageCount++
+		current.MessageIDs = append(current.MessageIDs, msg.ID)
 	}
-
-	// Don't forget the last conversation
-	conversations = append(conversations, currentConv)
-
 	return conversations
 }
 

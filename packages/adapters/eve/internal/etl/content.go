@@ -1,24 +1,21 @@
 package etl
 
 import (
-	"bytes"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // normalizePhoneNumber mirrors ChatStats' normalize_phone_number():
 // - remove all non-digit chars
 // - if 11 digits starting with 1, drop the leading 1 (US numbers)
 func normalizePhoneNumber(phone string) string {
-	// Remove all non-digit characters
-	var b strings.Builder
-	b.Grow(len(phone))
-	for _, r := range phone {
+	digits := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
-			b.WriteRune(r)
+			return r
 		}
-	}
-	digits := b.String()
+		return -1
+	}, phone)
 
 	// If it's a US number (11 digits starting with 1), remove the leading 1
 	if len(digits) == 11 && strings.HasPrefix(digits, "1") {
@@ -78,44 +75,22 @@ func decodeAttributedBody(attributedBody []byte) string {
 
 // cleanMessageContent mirrors ChatStats _clean_message_content().
 func cleanMessageContent(content string) string {
-	if content == "" {
-		return ""
-	}
-
-	// Keep printable chars plus whitespace.
-	var b strings.Builder
-	b.Grow(len(content))
-	for _, r := range content {
-		if unicode.IsPrint(r) || r == ' ' || r == '\n' || r == '\t' {
-			b.WriteRune(r)
+	// Keep printable characters, tabs and newlines, excluding object and
+	// replacement characters. The printable check also drops NUL and U+0001.
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\uFFFC' || r == utf8.RuneError {
+			return -1
 		}
-	}
-	cleaned := b.String()
-
-	// Remove problematic characters
-	// - U+FFFC object replacement char
-	// - \x01
-	// - U+FFFD replacement char
-	cleaned = strings.ReplaceAll(cleaned, "\uFFFC", "")
-	cleaned = strings.ReplaceAll(cleaned, "\x01", "")
-	cleaned = strings.ReplaceAll(cleaned, "\uFFFD", "")
-
-	// Trim space and also trim stray null bytes if any made it through
+		if unicode.IsPrint(r) || r == '\n' || r == '\t' {
+			return r
+		}
+		return -1
+	}, content)
 	cleaned = strings.TrimSpace(cleaned)
-	cleaned = string(bytes.Trim(cleanedAsBytes(cleaned), "\x00"))
-	if strings.HasPrefix(cleaned, "=") && len(cleaned) > 1 {
-		next := []rune(cleaned[1:])
-		if len(next) > 0 && unicode.IsLetter(next[0]) {
-			cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, "="))
+	if rest, ok := strings.CutPrefix(cleaned, "="); ok {
+		if next, _ := utf8.DecodeRuneInString(rest); unicode.IsLetter(next) {
+			return strings.TrimSpace(rest)
 		}
 	}
 	return cleaned
-}
-
-func cleanedAsBytes(s string) []byte {
-	// Helper to avoid allocations in the common case.
-	if s == "" {
-		return nil
-	}
-	return []byte(s)
 }

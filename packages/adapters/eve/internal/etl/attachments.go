@@ -3,7 +3,6 @@ package etl
 import (
 	"database/sql"
 	"fmt"
-	"time"
 )
 
 // Attachment represents an attachment from chat.db
@@ -35,7 +34,7 @@ func SyncAttachments(chatDB *ChatDB, warehouseDB *sql.DB) (int, error) {
 
 	return writeBatch(warehouseDB, func(tx *sql.Tx) (int, error) {
 		// Build message guid -> message id mapping
-		messageMap, err := buildMessageMap(tx)
+		messageMap, err := readIdentifierMap(tx, "SELECT guid, id FROM messages", "messages", "message mapping")
 		if err != nil {
 			return 0, fmt.Errorf("failed to build message map: %w", err)
 		}
@@ -43,16 +42,13 @@ func SyncAttachments(chatDB *ChatDB, warehouseDB *sql.DB) (int, error) {
 		// Insert attachments
 		syncedCount := 0
 		for _, att := range attachments {
-			messageID, ok := messageMap[att.MessageGUID]
-			if !ok {
-				// Skip if message not found (message may not have been synced yet)
-				continue
+			// The parent message may not have been synced yet.
+			if messageID, ok := messageMap[att.MessageGUID]; ok {
+				if err := insertAttachment(tx, &att, messageID); err != nil {
+					return 0, fmt.Errorf("failed to insert attachment %d: %w", att.ROWID, err)
+				}
+				syncedCount++
 			}
-
-			if err := insertAttachment(tx, &att, messageID); err != nil {
-				return 0, fmt.Errorf("failed to insert attachment %d: %w", att.ROWID, err)
-			}
-			syncedCount++
 		}
 		return syncedCount, nil
 	})
@@ -93,11 +89,6 @@ func (c *ChatDB) GetAttachments() ([]Attachment, error) {
 	})
 }
 
-// buildMessageMap creates a mapping from message guid to message id
-func buildMessageMap(tx *sql.Tx) (map[string]int64, error) {
-	return readIdentifierMap(tx, "SELECT guid, id FROM messages", "messages", "message mapping")
-}
-
 func readIdentifierMap(tx *sql.Tx, query, source, label string) (map[string]int64, error) {
 	rows, err := tx.Query(query)
 	if err != nil {
@@ -123,23 +114,6 @@ func readIdentifierMap(tx *sql.Tx, query, source, label string) (map[string]int6
 // insertAttachment inserts an attachment into the attachments table
 // Converts Apple timestamp to Unix timestamp
 func insertAttachment(tx *sql.Tx, att *Attachment, messageID int64) error {
-	// Convert Apple timestamp to Go time
-	// Apple epoch: 2001-01-01 00:00:00 UTC
-	appleEpoch := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
-	createdDate := appleEpoch.Add(time.Duration(att.CreatedDate) * time.Nanosecond)
-
-	// Extract nullable fields
-	filename := stringOrEmpty(att.Filename)
-
-	uti := stringOrEmpty(att.UTI)
-
-	mimeType := stringOrEmpty(att.MimeType)
-
-	var size *int64
-	if att.TotalBytes.Valid {
-		size = &att.TotalBytes.Int64
-	}
-
 	// Insert into attachments table
 	// Idempotent via guid UNIQUE constraint
 	query := `
@@ -165,13 +139,13 @@ func insertAttachment(tx *sql.Tx, att *Attachment, messageID int64) error {
 
 	if _, err := tx.Exec(query,
 		messageID,
-		filename,
-		mimeType,
-		size,
-		createdDate,
+		stringOrEmpty(att.Filename),
+		stringOrEmpty(att.MimeType),
+		att.TotalBytes,
+		appleTime(att.CreatedDate),
 		att.IsSticker,
 		att.GUID,
-		uti,
+		stringOrEmpty(att.UTI),
 	); err != nil {
 		return fmt.Errorf("failed to insert attachment: %w", err)
 	}

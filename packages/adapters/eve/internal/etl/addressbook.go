@@ -24,24 +24,12 @@ func findLiveAddressBooks() ([]string, error) {
 	root := filepath.Join(home, "Library", "Application Support", "AddressBook")
 
 	var dbs []string
-	seen := map[string]struct{}{}
 
 	// Walk the AddressBook directory and pick up all AddressBook-v22.abcddb files.
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
+		if walkErr == nil && !d.IsDir() && d.Name() == "AddressBook-v22.abcddb" {
+			dbs = append(dbs, path)
 		}
-		if d == nil || d.IsDir() {
-			return nil
-		}
-		if d.Name() != "AddressBook-v22.abcddb" {
-			return nil
-		}
-		if _, ok := seen[path]; ok {
-			return nil
-		}
-		seen[path] = struct{}{}
-		dbs = append(dbs, path)
 		return nil
 	})
 
@@ -56,13 +44,9 @@ func extractContactsFromAddressBook(dbPath string) ([]addressBookContact, error)
 	defer conn.Close()
 
 	// Minimal table existence check (matches ChatStats requirements).
-	tableExists := func(name string) bool {
-		var n string
-		err := conn.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name = ? LIMIT 1", name).Scan(&n)
-		return err == nil && n == name
-	}
-
-	if !tableExists("ZABCDRECORD") {
+	var table string
+	err = conn.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name = ? LIMIT 1", "ZABCDRECORD").Scan(&table)
+	if err != nil || table != "ZABCDRECORD" {
 		return nil, nil
 	}
 
@@ -89,21 +73,12 @@ func extractContactsFromAddressBook(dbPath string) ([]addressBookContact, error)
 
 	var out []addressBookContact
 	for rows.Next() {
-		var first sql.NullString
-		var last sql.NullString
-		var ident sql.NullString
+		var first, last, ident sql.NullString
 		if err := rows.Scan(&first, &last, &ident); err != nil {
 			return nil, err
 		}
-		if !ident.Valid {
-			continue
-		}
-
-		name := cleanContactName(strings.TrimSpace(strings.TrimSpace(first.String) + " " + strings.TrimSpace(last.String)))
+		name := cleanContactName(first.String + " " + last.String)
 		identifier := strings.TrimSpace(ident.String)
-		if identifier == "" {
-			continue
-		}
 
 		// Skip system/carrier contacts (ChatStats heuristic)
 		if strings.HasPrefix(name, "#") ||
@@ -186,10 +161,7 @@ func hydrateContactNamesFromAddressBooks(warehouseDB *sql.DB, dbPaths []string) 
 				continue
 			}
 
-			if !nameNeedsUpdate(existingName, c.Identifier) {
-				continue
-			}
-			if c.Name == "" || c.Name == existingName {
+			if c.Name == "" || c.Name == existingName || !nameNeedsUpdate(existingName, c.Identifier) {
 				continue
 			}
 
@@ -205,10 +177,7 @@ func hydrateContactNamesFromAddressBooks(warehouseDB *sql.DB, dbPaths []string) 
 
 func nameNeedsUpdate(existingName string, identifier string) bool {
 	existingName = strings.TrimSpace(existingName)
-	if existingName == "" {
-		return true
-	}
-	if existingName == identifier {
+	if existingName == "" || existingName == identifier {
 		return true
 	}
 	// Looks like a phone number? (strip punctuation and check digits)
