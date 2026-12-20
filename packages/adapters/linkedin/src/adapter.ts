@@ -573,6 +573,33 @@ async function health(ctx: AdapterContext, client: LinkedInClient): Promise<{
   }
 }
 
+function readMethod(
+  description: string,
+  params: UnknownRecord,
+  response: UnknownRecord,
+  read: (ctx: AdapterContext, client: LinkedInClient, payload: UnknownRecord) => Promise<unknown>,
+) {
+  return method<LinkedInClient>({
+    description,
+    action: "read",
+    params,
+    response,
+    handler: (ctx, req) => read(ctx, ctx.client!, req.payload ?? {}),
+  });
+}
+
+function pageParams() {
+  return { count: "Optional page size", start: "Optional pagination offset" };
+}
+
+function pageQuery(payload: UnknownRecord) {
+  return { count: asPositiveInt(payload.count) ?? 25, start: asPositiveInt(payload.start) ?? 0 };
+}
+
+function entityUrn(payload: UnknownRecord, field: "postUrn" | "entityUrn") {
+  return normalizeEntityUrn(String(payload[field] ?? ""), field);
+}
+
 export const linkedinAdapter = defineAdapter<LinkedInClient>({
   platform: "linkedin",
   name: "nexus-linkedin-adapter",
@@ -628,58 +655,30 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
       },
       handler: async (ctx) => ({ organizations: await listAdministeredOrganizations(ctx.client!) }),
     }),
-    "linkedin.posts.list": method({
-      description: "List LinkedIn posts for an organization author.",
-      action: "read",
-      params: {
-        organizationUrn: "Optional LinkedIn organization URN",
-        count: "Optional page size",
-        start: "Optional pagination offset",
-      },
-      response: {
-        elements: "LinkedIn posts",
-      },
-      handler: async (ctx, req) => {
-        const payload = req.payload ?? {};
+    "linkedin.posts.list": readMethod(
+      "List LinkedIn posts for an organization author.",
+      { organizationUrn: "Optional LinkedIn organization URN", ...pageParams() },
+      { elements: "LinkedIn posts" },
+      async (ctx, client, payload) => {
         const organizationUrn = resolveOrganizationUrn(ctx, payload);
-        const count = asPositiveInt(payload.count) ?? 25;
-        const start = asPositiveInt(payload.start) ?? 0;
-        const { data } = await requestLinkedIn(ctx.client!, "/posts", {
-          query: {
-            q: "author",
-            author: organizationUrn,
-            count,
-            start,
-            viewContext: "AUTHOR",
-          },
+        const { data } = await requestLinkedIn(client, "/posts", {
+          query: { q: "author", author: organizationUrn, ...pageQuery(payload), viewContext: "AUTHOR" },
         });
         return { organizationUrn, ...summarizePage(data, summarizePost) };
       },
-    }),
-    "linkedin.posts.get": method({
-      description: "Fetch one LinkedIn post by URN.",
-      action: "read",
-      params: {
-        postUrn: "LinkedIn post URN",
+    ),
+    "linkedin.posts.get": readMethod(
+      "Fetch one LinkedIn post by URN.",
+      { postUrn: "LinkedIn post URN" },
+      { post: "LinkedIn post" },
+      async (_, client, payload) => {
+        const postUrn = entityUrn(payload, "postUrn");
+        const { data } = await requestLinkedIn(client, `/posts/${encodeURIComponent(postUrn)}`, {
+          query: { viewContext: "AUTHOR" },
+        });
+        return { postUrn, post: summarizePost(asRecord(data) ?? {}), raw: data };
       },
-      response: {
-        post: "LinkedIn post",
-      },
-      handler: async (ctx, req) => {
-        const payload = req.payload ?? {};
-        const postUrn = normalizeEntityUrn(String(payload.postUrn ?? ""), "postUrn");
-        const { data } = await requestLinkedIn(
-          ctx.client!,
-          `/posts/${encodeURIComponent(postUrn)}`,
-          { query: { viewContext: "AUTHOR" } },
-        );
-        return {
-          postUrn,
-          post: summarizePost(asRecord(data) ?? {}),
-          raw: data,
-        };
-      },
-    }),
+    ),
     "linkedin.posts.create": method({
       description: "Create an organization-authored LinkedIn post.",
       action: "write",
@@ -712,54 +711,27 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
         });
       },
     }),
-    "linkedin.comments.list": method({
-      description: "List comments for a LinkedIn post.",
-      action: "read",
-      params: {
-        postUrn: "LinkedIn post URN",
-        count: "Optional page size",
-        start: "Optional pagination offset",
-      },
-      response: {
-        elements: "LinkedIn comments",
-      },
-      handler: async (ctx, req) => {
-        const payload = req.payload ?? {};
-        const postUrn = normalizeEntityUrn(String(payload.postUrn ?? ""), "postUrn");
-        const count = asPositiveInt(payload.count) ?? 25;
-        const start = asPositiveInt(payload.start) ?? 0;
-        const { data } = await requestLinkedIn(
-          ctx.client!,
-          `/socialActions/${encodeURIComponent(postUrn)}/comments`,
-          {
-            query: { count, start },
-          },
-        );
+    "linkedin.comments.list": readMethod(
+      "List comments for a LinkedIn post.",
+      { postUrn: "LinkedIn post URN", ...pageParams() },
+      { elements: "LinkedIn comments" },
+      async (_, client, payload) => {
+        const postUrn = entityUrn(payload, "postUrn");
+        const { data } = await requestLinkedIn(client, `/socialActions/${encodeURIComponent(postUrn)}/comments`, {
+          query: pageQuery(payload),
+        });
         return { postUrn, ...summarizePage(data, summarizeComment) };
       },
-    }),
-    "linkedin.socialMetadata.get": method({
-      description: "Fetch aggregate LinkedIn social metadata for a post or comment URN.",
-      action: "read",
-      params: {
-        entityUrn: "LinkedIn post or comment URN",
+    ),
+    "linkedin.socialMetadata.get": readMethod(
+      "Fetch aggregate LinkedIn social metadata for a post or comment URN.",
+      { entityUrn: "LinkedIn post or comment URN" },
+      { socialMetadata: "LinkedIn social metadata" },
+      async (_, client, payload) => {
+        const urn = entityUrn(payload, "entityUrn");
+        const { data } = await requestLinkedIn(client, `/socialMetadata/${encodeURIComponent(urn)}`);
+        return { entityUrn: urn, socialMetadata: asRecord(data) ?? {}, raw: data };
       },
-      response: {
-        socialMetadata: "LinkedIn social metadata",
-      },
-      handler: async (ctx, req) => {
-        const payload = req.payload ?? {};
-        const entityUrn = normalizeEntityUrn(String(payload.entityUrn ?? ""), "entityUrn");
-        const { data } = await requestLinkedIn(
-          ctx.client!,
-          `/socialMetadata/${encodeURIComponent(entityUrn)}`,
-        );
-        return {
-          entityUrn,
-          socialMetadata: asRecord(data) ?? {},
-          raw: data,
-        };
-      },
-    }),
+    ),
   },
 });

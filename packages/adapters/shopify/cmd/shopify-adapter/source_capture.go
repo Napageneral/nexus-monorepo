@@ -450,6 +450,16 @@ func recoverExpiredSourceLease(familyState shopifySourceFamilyState) shopifySour
 	return familyState
 }
 
+func (family shopifySourceFamilyState) newLease(captureID string, now time.Time) shopifySourceLease {
+	return shopifySourceLease{
+		CaptureID:      captureID,
+		StartedAt:      now.UTC().Format(time.RFC3339Nano),
+		ExpiresAt:      now.UTC().Add(shopifySourceLeaseTTL).Format(time.RFC3339Nano),
+		ProviderCursor: family.ProviderCursor,
+		PageCursor:     family.PageCursor,
+	}
+}
+
 func beginObservationSourceCapture(connectionID string, spec shopifySourceFamilySpec, observation shopifyImmutableObservation, now time.Time) (shopifySourceLease, error) {
 	return withLockedSourceState(connectionID, func(state *shopifySourceState) (shopifySourceLease, error) {
 		familyState := state.Families[spec.Name]
@@ -464,18 +474,11 @@ func beginObservationSourceCapture(connectionID string, spec shopifySourceFamily
 			}
 			familyState = recoverExpiredSourceLease(familyState)
 		}
-		startedAt := now.UTC().Format(time.RFC3339Nano)
-		lease := shopifySourceLease{
-			CaptureID:            captureID,
-			StartedAt:            startedAt,
-			ExpiresAt:            now.UTC().Add(shopifySourceLeaseTTL).Format(time.RFC3339Nano),
-			RequestSince:         startedAt,
-			WindowThrough:        startedAt,
-			ProviderCursor:       familyState.ProviderCursor,
-			PageCursor:           familyState.PageCursor,
-			Complete:             true,
-			ObservationReceiptID: observation.ObservationReceiptID,
-		}
+		lease := familyState.newLease(captureID, now)
+		lease.RequestSince = lease.StartedAt
+		lease.WindowThrough = lease.StartedAt
+		lease.Complete = true
+		lease.ObservationReceiptID = observation.ObservationReceiptID
 		familyState.Lease = &lease
 		state.Families[spec.Name] = familyState
 		return lease, nil
@@ -545,16 +548,10 @@ func beginSourceCapture(connectionID string, spec shopifySourceFamilySpec, now t
 		if err != nil {
 			return shopifySourceLease{}, err
 		}
-		lease := shopifySourceLease{
-			CaptureID:          captureID,
-			StartedAt:          now.UTC().Format(time.RFC3339Nano),
-			ExpiresAt:          now.UTC().Add(shopifySourceLeaseTTL).Format(time.RFC3339Nano),
-			RequestSince:       requestSince.UTC().Format(time.RFC3339Nano),
-			WindowThrough:      through.Format(time.RFC3339Nano),
-			ProviderCursor:     familyState.ProviderCursor,
-			PageCursor:         familyState.PageCursor,
-			NextProviderCursor: familyState.WindowProviderCursor,
-		}
+		lease := familyState.newLease(captureID, now)
+		lease.RequestSince = requestSince.UTC().Format(time.RFC3339Nano)
+		lease.WindowThrough = through.Format(time.RFC3339Nano)
+		lease.NextProviderCursor = familyState.WindowProviderCursor
 		familyState.WindowSince = lease.RequestSince
 		familyState.WindowThrough = lease.WindowThrough
 		familyState.Lease = &lease
@@ -663,16 +660,7 @@ func captureShopifySource(ctx context.Context, state *shopifyState, spec shopify
 			return nil, "", false, err
 		}
 		records := make([]nexadapter.AdapterInboundRecord, 0, len(page.Orders)*2)
-		for _, order := range page.Orders {
-			if record := buildOrderRecord(state, order, sourceRequest); record.Operation != "" {
-				records = append(records, record)
-			}
-			for _, lineItem := range order.LineItems {
-				if record := buildLineItemRecord(state, order, lineItem, sourceRequest); record.Operation != "" {
-					records = append(records, record)
-				}
-			}
-		}
+		records = appendOrderRecords(records, state, page.Orders, sourceRequest)
 		if len(records) > shopifySourceMaxRecords {
 			return nil, "", false, fmt.Errorf("Shopify order page expanded beyond %d source records", shopifySourceMaxRecords)
 		}
@@ -923,14 +911,7 @@ func captureShopifyImmutableObservation(state *shopifyState, spec shopifySourceF
 			return nil, errors.New("Shopify order observation omitted facts id")
 		}
 		records := make([]nexadapter.AdapterInboundRecord, 0, 1+len(order.LineItems))
-		if record := buildOrderRecord(state, order, sourceRequest); record.Operation != "" {
-			records = append(records, record)
-		}
-		for _, lineItem := range order.LineItems {
-			if record := buildLineItemRecord(state, order, lineItem, sourceRequest); record.Operation != "" {
-				records = append(records, record)
-			}
-		}
+		records = appendOrderRecords(records, state, []shopifyOrder{order}, sourceRequest)
 		if len(records) == 0 || len(records) > shopifySourceMaxRecords {
 			return nil, fmt.Errorf("Shopify order observation expanded to %d records", len(records))
 		}
@@ -1005,19 +986,7 @@ func handleShopifySourceCaptureLocked(ctx nexadapter.AdapterContext[struct{}], s
 		if err := finishSourceCapture(state.ConnectionID, spec.Name, lease.CaptureID, "", lease.NextProviderCursor, true); err != nil {
 			return nil, err
 		}
-		return shopifySourceCaptureResult{
-			Version:        shopifySourceStateVersion,
-			Family:         spec.Name,
-			ConnectionID:   state.ConnectionID,
-			ShopDomain:     state.ShopDomain,
-			CaptureID:      lease.CaptureID,
-			RequestSince:   lease.RequestSince,
-			WindowThrough:  lease.WindowThrough,
-			ProviderCursor: lease.ProviderCursor,
-			PageCursor:     lease.PageCursor,
-			Complete:       true,
-			Records:        records,
-		}, nil
+		return lease.result(state, spec.Name, records, true), nil
 	}
 	lease, err := beginSourceCapture(state.ConnectionID, spec, time.Now().UTC())
 	if err != nil {
@@ -1051,21 +1020,26 @@ func handleShopifySourceCaptureLocked(ctx nexadapter.AdapterContext[struct{}], s
 	if err := finishSourceCapture(state.ConnectionID, spec.Name, lease.CaptureID, nextCursor, nextProviderCursor, complete); err != nil {
 		return nil, err
 	}
+	result := lease.result(state, spec.Name, records, complete)
+	result.NextCursor = nextCursor
+	result.NextProviderCursor = nextProviderCursor
+	return result, nil
+}
+
+func (lease shopifySourceLease) result(state *shopifyState, family string, records []nexadapter.AdapterInboundRecord, complete bool) shopifySourceCaptureResult {
 	return shopifySourceCaptureResult{
-		Version:            shopifySourceStateVersion,
-		Family:             spec.Name,
-		ConnectionID:       state.ConnectionID,
-		ShopDomain:         state.ShopDomain,
-		CaptureID:          lease.CaptureID,
-		RequestSince:       lease.RequestSince,
-		WindowThrough:      lease.WindowThrough,
-		ProviderCursor:     lease.ProviderCursor,
-		PageCursor:         lease.PageCursor,
-		NextCursor:         nextCursor,
-		NextProviderCursor: nextProviderCursor,
-		Complete:           complete,
-		Records:            records,
-	}, nil
+		Version:        shopifySourceStateVersion,
+		Family:         family,
+		ConnectionID:   state.ConnectionID,
+		ShopDomain:     state.ShopDomain,
+		CaptureID:      lease.CaptureID,
+		RequestSince:   lease.RequestSince,
+		WindowThrough:  lease.WindowThrough,
+		ProviderCursor: lease.ProviderCursor,
+		PageCursor:     lease.PageCursor,
+		Complete:       complete,
+		Records:        records,
+	}
 }
 
 func handleShopifySourceCommit(ctx nexadapter.AdapterContext[struct{}], payload map[string]any) (any, error) {

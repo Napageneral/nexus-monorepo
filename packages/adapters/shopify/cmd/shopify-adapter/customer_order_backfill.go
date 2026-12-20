@@ -114,71 +114,58 @@ func stageCustomerOrderBackfill(ctx nexadapter.AdapterContext[struct{}], payload
 		return nil, errors.New("customer pages exist before the order page chain completed")
 	}
 
+	runPages := func(family string, limit int, receipts []customerOrderBackfillPageReceipt, cursor string,
+		fetch func(int, string) (customerOrderBackfillPage, error),
+	) ([]customerOrderBackfillPageReceipt, error) {
+		for len(receipts) < limit {
+			page, err := fetch(len(receipts), cursor)
+			if err != nil {
+				return nil, err
+			}
+			receipt, err := persistCustomerOrderPage(stageDir, page)
+			if err != nil {
+				return nil, err
+			}
+			receipts = append(receipts, receipt)
+			if page.Complete {
+				return receipts, nil
+			}
+			cursor = page.NextCursor
+		}
+		return nil, fmt.Errorf("exceeded Shopify %s pagination guard (%d pages)", family, limit)
+	}
+
 	if !ordersComplete {
-		accessToken, err := fetchShopifyAccessToken(customerOrderBackfillContext(ctx), state)
+		token, err := fetchShopifyAccessToken(customerOrderBackfillContext(ctx), state)
 		if err != nil {
 			return nil, err
 		}
-		for pageIndex := len(orderReceipts); pageIndex < maxOrdersPages; pageIndex++ {
-			page, err := fetchOrderPage(customerOrderBackfillContext(ctx), state, accessToken, orderCursor)
+		orderReceipts, err = runPages("order", maxOrdersPages, orderReceipts, orderCursor, func(index int, cursor string) (customerOrderBackfillPage, error) {
+			page, err := fetchOrderPage(customerOrderBackfillContext(ctx), state, token, cursor)
 			if err != nil {
-				return nil, err
+				return customerOrderBackfillPage{}, err
 			}
 			records := make([]nexadapter.AdapterInboundRecord, 0, len(page.Orders)*2)
-			for _, order := range page.Orders {
-				if record := buildOrderRecord(state, order, orderSource); record.Operation != "" {
-					records = append(records, record)
-				}
-				for _, lineItem := range order.LineItems {
-					if record := buildLineItemRecord(state, order, lineItem, orderSource); record.Operation != "" {
-						records = append(records, record)
-					}
-				}
-			}
-			artifact := newCustomerOrderBackfillPage("orders", pageIndex, since, through, page.RequestCursor, page.NextCursor, page.Complete, len(page.Orders), records)
-			receipt, err := persistCustomerOrderPage(stageDir, artifact)
-			if err != nil {
-				return nil, err
-			}
-			orderReceipts = append(orderReceipts, receipt)
-			orderCursor = page.NextCursor
-			if page.Complete {
-				ordersComplete = true
-				break
-			}
-		}
-		if !ordersComplete {
-			return nil, fmt.Errorf("exceeded Shopify order pagination guard (%d pages)", maxOrdersPages)
+			records = appendOrderRecords(records, state, page.Orders, orderSource)
+			return newCustomerOrderBackfillPage("orders", index, since, through, page.RequestCursor, page.NextCursor, page.Complete, len(page.Orders), records), nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
-
-	customerQuery := shopifyUpdatedWindowFilter(since, through)
 	if !customersComplete {
-		for pageIndex := len(customerReceipts); pageIndex < customerOrderBackfillMaxCustomers; pageIndex++ {
-			page, err := fetchCustomerPage(customerOrderBackfillContext(ctx), state, customerQuery, customerCursor)
+		query := shopifyUpdatedWindowFilter(since, through)
+		customerReceipts, err = runPages("customer", customerOrderBackfillMaxCustomers, customerReceipts, customerCursor, func(index int, cursor string) (customerOrderBackfillPage, error) {
+			page, err := fetchCustomerPage(customerOrderBackfillContext(ctx), state, query, cursor)
 			if err != nil {
-				return nil, err
+				return customerOrderBackfillPage{}, err
 			}
 			records := make([]nexadapter.AdapterInboundRecord, 0, len(page.Customers))
-			for _, customer := range page.Customers {
-				if record := buildCustomerRecord(state, customer, shopifyCustomerSourceRequest(state, since, through)); record.Operation != "" {
-					records = append(records, record)
-				}
-			}
-			artifact := newCustomerOrderBackfillPage("customers", pageIndex, since, through, page.RequestCursor, page.NextCursor, page.Complete, len(page.Customers), records)
-			receipt, err := persistCustomerOrderPage(stageDir, artifact)
-			if err != nil {
-				return nil, err
-			}
-			customerReceipts = append(customerReceipts, receipt)
-			customerCursor = page.NextCursor
-			if page.Complete {
-				customersComplete = true
-				break
-			}
-		}
-		if !customersComplete {
-			return nil, fmt.Errorf("exceeded Shopify customer pagination guard (%d pages)", customerOrderBackfillMaxCustomers)
+			records = appendProjectionRecords(records, state, page.Customers, shopifyCustomerSourceRequest(state, since, through), buildCustomerRecord)
+			return newCustomerOrderBackfillPage("customers", index, since, through, page.RequestCursor, page.NextCursor, page.Complete, len(page.Customers), records), nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -378,23 +365,13 @@ func ensureCustomerOrderBackfillBinding(stageDir string, state *shopifyState, si
 		Since:        since.UTC().Format(time.RFC3339),
 		Through:      through.UTC().Format(time.RFC3339),
 	}
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return persistImmutableJSON(path, want)
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return errors.New("unsafe customer/order backfill binding metadata")
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
 	var got customerOrderBackfillBinding
-	if err := json.Unmarshal(raw, &got); err != nil {
+	found, err := readBackfillJSON(path, "binding", &got)
+	if err != nil {
 		return err
+	}
+	if !found {
+		return persistImmutableJSON(path, want)
 	}
 	if got != want {
 		return errors.New("customer/order backfill binding mismatch")
@@ -499,23 +476,27 @@ func writeImmutableBackfillBytes(path string, raw []byte) error {
 	return directory.Sync()
 }
 
-func loadCompletedCustomerOrderManifest(path string, state *shopifyState, since time.Time, through time.Time, stageDir string) (*customerOrderBackfillManifest, error) {
+func readBackfillJSON(path, label string, target any) (bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return nil, errors.New("unsafe customer/order backfill manifest metadata")
+		return false, fmt.Errorf("unsafe customer/order backfill %s metadata", label)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
+	return true, json.Unmarshal(raw, target)
+}
+
+func loadCompletedCustomerOrderManifest(path string, state *shopifyState, since time.Time, through time.Time, stageDir string) (*customerOrderBackfillManifest, error) {
 	var manifest customerOrderBackfillManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
+	if found, err := readBackfillJSON(path, "manifest", &manifest); err != nil || !found {
 		return nil, err
 	}
 	if manifest.Version != customerOrderBackfillVersion || manifest.State != "succeeded" || manifest.ConnectionID != state.ConnectionID || manifest.ShopDomain != state.ShopDomain || manifest.Since != since.UTC().Format(time.RFC3339) || manifest.Through != through.UTC().Format(time.RFC3339) || manifest.StageDir != stageDir || manifest.ManifestPath != path {

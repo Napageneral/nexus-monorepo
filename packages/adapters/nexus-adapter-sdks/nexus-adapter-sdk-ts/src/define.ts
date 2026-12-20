@@ -41,6 +41,8 @@ export type DeclaredAdapterMethod<TClient> = {
   ) => MaybePromise<unknown>;
 };
 
+const setupSteps = ["start", "submit", "status", "cancel"] as const;
+
 export type DefineAdapterConfig<TClient> = {
   platform: string;
   name: string;
@@ -75,19 +77,7 @@ export type DefineAdapterConfig<TClient> = {
     ) => MaybePromise<void>;
   };
   setup?: {
-    start?: (
-      ctx: DefinedAdapterContext<TClient>,
-      req: AdapterSetupRequest,
-    ) => MaybePromise<AdapterSetupResult>;
-    submit?: (
-      ctx: DefinedAdapterContext<TClient>,
-      req: AdapterSetupRequest,
-    ) => MaybePromise<AdapterSetupResult>;
-    status?: (
-      ctx: DefinedAdapterContext<TClient>,
-      req: AdapterSetupRequest,
-    ) => MaybePromise<AdapterSetupResult>;
-    cancel?: (
+    [Step in typeof setupSteps[number]]?: (
       ctx: DefinedAdapterContext<TClient>,
       req: AdapterSetupRequest,
     ) => MaybePromise<AdapterSetupResult>;
@@ -107,17 +97,22 @@ export function defineAdapter<TClient = unknown>(
 ): AdapterDefinition {
   const methodDefinitions = config.methods ?? {};
 
+  async function contextFor(ctx: AdapterContext, { connection_id: connectionId }: { connection_id?: string }) {
+    const client = config.client?.create ? await config.client.create({ ctx, connectionId }) : undefined;
+    return { ...ctx, connectionId, client };
+  }
+
   const operations: AdapterOperations = {
     "adapter.info": async () => buildAdapterInfo(config, methodDefinitions),
     "adapter.connections.list": async (ctx) => {
-      const definedCtx = await createDefinedContext(config, ctx, ctx.runtime?.connection_id);
+      const definedCtx = await contextFor(ctx, ctx.runtime ?? {});
       if (config.connection?.connections) {
         return await config.connection.connections(definedCtx);
       }
       return defaultConnections(ctx);
     },
     "adapter.health": async (ctx, args) => {
-      const definedCtx = await createDefinedContext(config, ctx, args.connection_id);
+      const definedCtx = await contextFor(ctx, args);
       const result = config.connection?.health
         ? await config.connection.health(definedCtx)
         : { connected: true };
@@ -127,7 +122,7 @@ export function defineAdapter<TClient = unknown>(
       Object.entries(methodDefinitions).map(([name, declaration]) => [
         name,
         async (ctx: AdapterContext, req: AdapterMethodInvokeRequest) => {
-          const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
+          const definedCtx = await contextFor(ctx, req);
           return await declaration.handler(definedCtx, req);
         },
       ]),
@@ -136,14 +131,14 @@ export function defineAdapter<TClient = unknown>(
 
   if (config.ingest?.monitor) {
     operations["adapter.monitor.start"] = async (ctx, args, emit) => {
-      const definedCtx = await createDefinedContext(config, ctx, args.connection_id);
+      const definedCtx = await contextFor(ctx, args);
       await config.ingest!.monitor!(definedCtx, emit);
     };
   }
 
   if (config.ingest?.backfill) {
     operations["records.backfill"] = async (ctx, args, emit) => {
-      const definedCtx = await createDefinedContext(config, ctx, args.connection_id);
+      const definedCtx = await contextFor(ctx, args);
       await config.ingest!.backfill!(definedCtx, {
         since: args.since,
         ...(args.to ? { to: args.to } : {}),
@@ -151,10 +146,10 @@ export function defineAdapter<TClient = unknown>(
     };
   }
 
-  for (const step of ["start", "submit", "status", "cancel"] as const) {
+  for (const step of setupSteps) {
     if (config.setup?.[step]) {
       operations[`adapter.setup.${step}`] = async (ctx, req) => {
-        const definedCtx = await createDefinedContext(config, ctx, req.connection_id);
+        const definedCtx = await contextFor(ctx, req);
         return await config.setup![step]!(definedCtx, req);
       };
     }
@@ -167,27 +162,14 @@ export function defineAdapter<TClient = unknown>(
   return { operations };
 }
 
-async function createDefinedContext<TClient>(
-  config: DefineAdapterConfig<TClient>,
-  ctx: AdapterContext,
-  connectionId?: string,
-): Promise<DefinedAdapterContext<TClient>> {
-  const client = config.client?.create ? await config.client.create({ ctx, connectionId }) : undefined;
-  return { ...ctx, connectionId, client };
-}
-
 function defaultConnections(ctx: AdapterContext): AdapterConnectionIdentity[] {
   const connectionId = ctx.runtime?.connection_id?.trim();
-  if (!connectionId) {
-    return [];
-  }
-  return [
-    {
-      id: connectionId,
-      status: "ready",
-      ...(ctx.runtime?.credential?.ref ? { credential_ref: ctx.runtime.credential.ref } : {}),
-    },
-  ];
+  if (!connectionId) return [];
+  return [{
+    id: connectionId,
+    status: "ready",
+    ...(ctx.runtime?.credential?.ref ? { credential_ref: ctx.runtime.credential.ref } : {}),
+  }];
 }
 
 function buildAdapterInfo<TClient>(
@@ -200,10 +182,7 @@ function buildAdapterInfo<TClient>(
     "adapter.health",
     ...(config.ingest?.monitor ? (["adapter.monitor.start"] as const) : []),
     ...(config.ingest?.backfill ? (["records.backfill"] as const) : []),
-    ...(config.setup?.start ? (["adapter.setup.start"] as const) : []),
-    ...(config.setup?.submit ? (["adapter.setup.submit"] as const) : []),
-    ...(config.setup?.status ? (["adapter.setup.status"] as const) : []),
-    ...(config.setup?.cancel ? (["adapter.setup.cancel"] as const) : []),
+    ...setupSteps.filter((step) => config.setup?.[step]).map((step) => `adapter.setup.${step}` as const),
     ...(config.serve ? (["adapter.serve.start"] as const) : []),
   ];
 

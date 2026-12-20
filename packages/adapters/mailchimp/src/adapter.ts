@@ -309,10 +309,6 @@ function connectionIdentity(client: MailchimpClient) {
   };
 }
 
-function payloadRecord(value: { payload?: UnknownRecord }): UnknownRecord {
-  return value.payload ?? {};
-}
-
 function campaignTimestamp(campaign: UnknownRecord): number {
   const source = textValue(campaign.send_time) ?? textValue(campaign.create_time);
   const parsed = source ? Date.parse(source) : NaN;
@@ -377,6 +373,41 @@ function marketingCampaignRecord(
   };
 }
 
+function recipientRecord(
+  client: MailchimpClient,
+  channel: "marketing" | "transactional",
+  containerId: string,
+  threadId: string,
+  subject: string,
+  recipientHash: string | undefined,
+  timestamp: number,
+  payload: UnknownRecord,
+  metadata: UnknownRecord,
+): AdapterInboundRecord {
+  const source_channel = `mailchimp_${channel}`;
+  const recipient_email_sha256 = recipientHash ?? null;
+  return {
+    operation: "record.ingest",
+    routing: {
+      ...accountRouting(client),
+      container_kind: channel === "marketing" ? "group" : "direct",
+      container_id: containerId,
+      container_name: subject,
+      thread_id: threadId,
+      metadata: { source_channel, recipient_email_sha256 },
+    },
+    payload: {
+      external_record_id: `mailchimp:${client.connectionId}:${threadId}`,
+      timestamp,
+      content: subject,
+      content_type: "text",
+      recipients: recipientHash ? [`email-sha256:${recipientHash}`] : [],
+      payload,
+      metadata: { source_channel, ...metadata, read_only_source: true },
+    },
+  };
+}
+
 function marketingRecipientRecord(
   client: MailchimpClient,
   campaign: UnknownRecord,
@@ -391,40 +422,17 @@ function marketingRecipientRecord(
     campaign,
     activity: withoutFields(activity, ["email_address"]),
   };
-  const revisionHash = sha256(stableJson(providerPayload));
-  return {
-    operation: "record.ingest",
-    routing: {
-      ...accountRouting(client),
-      container_kind: "group",
-      container_id: `marketing:${campaignId}`,
-      container_name: subject,
-      thread_id: `marketing:${campaignId}:${emailId}`,
-      metadata: {
-        source_channel: "mailchimp_marketing",
-        recipient_email_sha256: recipientHash ?? null,
-      },
-    },
-    payload: {
-      external_record_id: `mailchimp:${client.connectionId}:marketing:${campaignId}:${emailId}`,
-      timestamp,
-      content: subject,
-      content_type: "text",
-      recipients: recipientHash ? [`email-sha256:${recipientHash}`] : [],
-      payload: providerPayload,
-      metadata: {
-        source_channel: "mailchimp_marketing",
-        provider_campaign_id: campaignId,
-        provider_recipient_id: emailId,
-        campaign_record_ref: `mailchimp:${client.connectionId}:marketing-campaign:${campaignId}`,
-        recipient_email_sha256: recipientHash ?? null,
-        delivery_state: marketingDeliveryState(activity),
-        direction: "moonsleep_to_customer",
-        revision_hash: revisionHash,
-        read_only_source: true,
-      },
-    },
-  };
+  const container = `marketing:${campaignId}`;
+  return recipientRecord(client, "marketing", container, `${container}:${emailId}`, subject, recipientHash,
+    timestamp, providerPayload, {
+      provider_campaign_id: campaignId,
+      provider_recipient_id: emailId,
+      campaign_record_ref: `mailchimp:${client.connectionId}:marketing-campaign:${campaignId}`,
+      recipient_email_sha256: recipientHash ?? null,
+      delivery_state: marketingDeliveryState(activity),
+      direction: "moonsleep_to_customer",
+      revision_hash: sha256(stableJson(providerPayload)),
+    });
 }
 
 // Neither campaign activity nor Transactional status supplies an independent
@@ -461,37 +469,16 @@ function transactionalEnvelope(
   const recipientHash = exported ? exportRowRecipientHash(row) : normalizedEmailHash(row.email);
   const subject = (exported ? exportRowSubject(row) : textValue(row.subject)) ?? "Mailchimp Transactional message";
   const provider = withoutFields(row, exported ? ["Email Address", "email"] : ["email"]);
-  return {
-    operation: "record.ingest",
-    routing: {
-      ...accountRouting(client),
-      container_kind: "direct",
-      container_id: `transactional:${messageId}`,
-      container_name: subject,
-      thread_id: `transactional:${messageId}`,
-      metadata: {
-        source_channel: "mailchimp_transactional",
-        recipient_email_sha256: recipientHash ?? null,
-      },
-    },
-    payload: {
-      external_record_id: `mailchimp:${client.connectionId}:transactional:${messageId}`,
-      timestamp: exported ? exportTimestamp(row) : messageTimestamp(row),
-      content: subject,
-      content_type: "text",
-      recipients: recipientHash ? [`email-sha256:${recipientHash}`] : [],
-      payload: exported ? { provider_export_row: provider } : { provider_message: provider },
-      metadata: {
-        source_channel: "mailchimp_transactional",
-        provider_message_id: messageId,
-        recipient_email_sha256: recipientHash ?? null,
-        delivery_state: transactionalDeliveryState(exported ? row.Status ?? row.status : row.state),
-        direction: "moonsleep_to_customer",
-        revision_hash: sha256(stableJson(provider)),
-        read_only_source: true,
-      },
-    },
-  };
+  const thread = `transactional:${messageId}`;
+  return recipientRecord(client, "transactional", thread, thread, subject, recipientHash,
+    exported ? exportTimestamp(row) : messageTimestamp(row),
+    exported ? { provider_export_row: provider } : { provider_message: provider }, {
+      provider_message_id: messageId,
+      recipient_email_sha256: recipientHash ?? null,
+      delivery_state: transactionalDeliveryState(exported ? row.Status ?? row.status : row.state),
+      direction: "moonsleep_to_customer",
+      revision_hash: sha256(stableJson(provider)),
+    });
 }
 
 function transactionalDeliveryState(value: unknown): string {
@@ -1458,11 +1445,35 @@ export const __test__ = {
   health,
 };
 
-const readPolicy = {
-  action: "read",
-  connection_required: true,
-  mutates_remote: false,
-} as const;
+function readMethod(
+  description: string,
+  params: UnknownRecord,
+  response: UnknownRecord,
+  read: (ctx: DefinedAdapterContext<MailchimpClient>, payload: UnknownRecord) => Promise<unknown>,
+) {
+  return method<MailchimpClient>({
+    description,
+    action: "read",
+    connection_required: true,
+    mutates_remote: false,
+    params,
+    response,
+    handler: async (ctx, req) => await read(ctx, req.payload ?? {}),
+  });
+}
+
+function requiredId(payload: UnknownRecord, field: string): string {
+  const id = textValue(payload[field]);
+  if (!id) throw new Error(`${field} is required`);
+  return id;
+}
+
+function marketingPage(payload: UnknownRecord) {
+  return {
+    count: integerValue(payload.count, DEFAULT_PAGE_SIZE),
+    offset: Math.max(0, Number(payload.offset) || 0),
+  };
+}
 
 export const mailchimpAdapter = defineAdapter<MailchimpClient>({
   platform: PLATFORM,
@@ -1517,123 +1528,95 @@ export const mailchimpAdapter = defineAdapter<MailchimpClient>({
     monitor,
   },
   methods: {
-    "records.backfill.stage": method({
-      description: "Stage an explicit backfill window for the runtime's worker-side historical import: the records records.backfill would stream, written as JSONL chunk files with a manifest under stage_dir. Same reads, identities and receipt; creates the Transactional export when the window needs it.",
-      ...readPolicy,
-      params: {
+    "records.backfill.stage": readMethod(
+      "Stage an explicit backfill window for the runtime's worker-side historical import: the records records.backfill would stream, written as JSONL chunk files with a manifest under stage_dir. Same reads, identities and receipt; creates the Transactional export when the window needs it.",
+      {
         since: "ISO lower bound (campaign send time)",
         to: "ISO upper bound; defaults to now",
         stage_dir: "Empty directory for the chunk files and manifest.json; a temporary directory when omitted",
       },
-      response: { manifest: "The staged backfill manifest (version 1, jsonl_files): chunks, totals, and the mailchimp progress cursor" },
-      handler: async (ctx, req) => await stageBackfillWindow(requireClient(ctx), payloadRecord(req)),
-    }),
-    "mailchimp.backfill.plan": method({
-      description: "Plan an explicit backfill window without pulling records: the sent campaigns, the record and read-call estimates, and whether Transactional history would come from the recent search or the activity export.",
-      ...readPolicy,
-      params: { since: "ISO lower bound (campaign send time)", to: "ISO upper bound; defaults to now" },
-      response: { campaigns: "Sent campaigns in the window", transactional: "Transactional path decision" },
-      handler: async (ctx, req) => await planBackfillWindow(requireClient(ctx), payloadRecord(req)),
-    }),
-    "mailchimp.marketing.campaigns.list": method({
-      description: "List sent Mailchimp Marketing campaigns without mutating provider state.",
-      ...readPolicy,
-      params: { count: "Page size", offset: "Page offset", since_send_time: "ISO lower bound" },
-      response: { campaigns: "Provider campaign response" },
-      handler: async (ctx, req) => {
-        const payload = payloadRecord(req);
-        return await marketingGet(requireClient(ctx), "/campaigns", {
-          count: integerValue(payload.count, DEFAULT_PAGE_SIZE),
-          offset: Math.max(0, Number(payload.offset) || 0),
-          since_send_time: textValue(payload.since_send_time),
-          status: "sent",
-        });
-      },
-    }),
-    "mailchimp.marketing.campaign.content.get": method({
-      description: "Read the exact stored content for one Marketing campaign.",
-      ...readPolicy,
-      params: { campaign_id: "Mailchimp campaign id" },
-      response: { content: "Provider campaign content" },
-      handler: async (ctx, req) => {
-        const campaignId = textValue(payloadRecord(req).campaign_id);
-        if (!campaignId) throw new Error("campaign_id is required");
-        return await marketingGet(requireClient(ctx), `/campaigns/${encodeURIComponent(campaignId)}/content`);
-      },
-    }),
-    "mailchimp.marketing.campaign.recipients.list": method({
-      description: "List recipient activity for one Marketing campaign.",
-      ...readPolicy,
-      params: { campaign_id: "Mailchimp campaign id", count: "Page size", offset: "Page offset" },
-      response: { emails: "Recipient activity rows" },
-      handler: async (ctx, req) => {
-        const payload = payloadRecord(req);
-        const campaignId = textValue(payload.campaign_id);
-        if (!campaignId) throw new Error("campaign_id is required");
-        return await marketingGet(
-          requireClient(ctx),
-          `/reports/${encodeURIComponent(campaignId)}/email-activity`,
-          { count: integerValue(payload.count, DEFAULT_PAGE_SIZE), offset: Math.max(0, Number(payload.offset) || 0) },
-        );
-      },
-    }),
-    "mailchimp.transactional.messages.search": method({
-      description: "Search Mailchimp Transactional delivery history in a bounded date window.",
-      ...readPolicy,
-      params: { date_from: "YYYY-MM-DD", date_to: "YYYY-MM-DD", limit: "Maximum results" },
-      response: { messages: "Provider message rows" },
-      handler: async (ctx, req) => {
-        const payload = payloadRecord(req);
-        return {
-          messages: await transactionalPost(requireClient(ctx), "/messages/search.json", {
-            date_from: textValue(payload.date_from),
-            date_to: textValue(payload.date_to),
-            limit: integerValue(payload.limit, 100, 1000),
-          }),
-        };
-      },
-    }),
-    "mailchimp.transactional.message.info": method({
-      description: "Read provider delivery metadata for one Transactional message.",
-      ...readPolicy,
-      params: { message_id: "Transactional message id" },
-      response: { message: "Provider message metadata" },
-      handler: async (ctx, req) => {
-        const messageId = textValue(payloadRecord(req).message_id);
-        if (!messageId) throw new Error("message_id is required");
-        return { message: await transactionalPost(requireClient(ctx), "/messages/info.json", { id: messageId }) };
-      },
-    }),
-    "mailchimp.transactional.exports.list": method({
-      description: "List read-side Mailchimp Transactional activity exports.",
-      ...readPolicy,
-      params: {},
-      response: { exports: "Provider export jobs" },
-      handler: async (ctx) => ({
-        exports: await transactionalPost(requireClient(ctx), "/exports/list.json"),
+      { manifest: "The staged backfill manifest (version 1, jsonl_files): chunks, totals, and the mailchimp progress cursor" },
+      (ctx, payload) => stageBackfillWindow(requireClient(ctx), payload),
+    ),
+    "mailchimp.backfill.plan": readMethod(
+      "Plan an explicit backfill window without pulling records: the sent campaigns, the record and read-call estimates, and whether Transactional history would come from the recent search or the activity export.",
+      { since: "ISO lower bound (campaign send time)", to: "ISO upper bound; defaults to now" },
+      { campaigns: "Sent campaigns in the window", transactional: "Transactional path decision" },
+      (ctx, payload) => planBackfillWindow(requireClient(ctx), payload),
+    ),
+    "mailchimp.marketing.campaigns.list": readMethod(
+      "List sent Mailchimp Marketing campaigns without mutating provider state.",
+      { count: "Page size", offset: "Page offset", since_send_time: "ISO lower bound" },
+      { campaigns: "Provider campaign response" },
+      (ctx, payload) => marketingGet(requireClient(ctx), "/campaigns", {
+        ...marketingPage(payload),
+        since_send_time: textValue(payload.since_send_time),
+        status: "sent",
       }),
-    }),
-    "mailchimp.transactional.export.info": method({
-      description: "Read the status of one Mailchimp Transactional activity export.",
-      ...readPolicy,
-      params: { export_id: "Transactional export id" },
-      response: { export: "Provider export job" },
-      handler: async (ctx, req) => {
-        const exportId = textValue(payloadRecord(req).export_id);
-        if (!exportId) throw new Error("export_id is required");
-        return { export: await transactionalPost(requireClient(ctx), "/exports/info.json", { id: exportId }) };
+    ),
+    "mailchimp.marketing.campaign.content.get": readMethod(
+      "Read the exact stored content for one Marketing campaign.",
+      { campaign_id: "Mailchimp campaign id" },
+      { content: "Provider campaign content" },
+      (ctx, payload) => {
+        const id = requiredId(payload, "campaign_id");
+        return marketingGet(requireClient(ctx), `/campaigns/${encodeURIComponent(id)}/content`);
       },
-    }),
-    "mailchimp.transactional.templates.list": method({
-      description: "List Mailchimp Transactional templates without changing them.",
-      ...readPolicy,
-      params: { label: "Optional template label" },
-      response: { templates: "Provider template rows" },
-      handler: async (ctx, req) => ({
-        templates: await transactionalPost(requireClient(ctx), "/templates/list.json", {
-          label: textValue(payloadRecord(req).label),
+    ),
+    "mailchimp.marketing.campaign.recipients.list": readMethod(
+      "List recipient activity for one Marketing campaign.",
+      { campaign_id: "Mailchimp campaign id", count: "Page size", offset: "Page offset" },
+      { emails: "Recipient activity rows" },
+      (ctx, payload) => {
+        const id = requiredId(payload, "campaign_id");
+        return marketingGet(requireClient(ctx), `/reports/${encodeURIComponent(id)}/email-activity`, marketingPage(payload));
+      },
+    ),
+    "mailchimp.transactional.messages.search": readMethod(
+      "Search Mailchimp Transactional delivery history in a bounded date window.",
+      { date_from: "YYYY-MM-DD", date_to: "YYYY-MM-DD", limit: "Maximum results" },
+      { messages: "Provider message rows" },
+      async (ctx, payload) => ({
+        messages: await transactionalPost(requireClient(ctx), "/messages/search.json", {
+          date_from: textValue(payload.date_from),
+          date_to: textValue(payload.date_to),
+          limit: integerValue(payload.limit, 100, 1000),
         }),
       }),
-    }),
+    ),
+    "mailchimp.transactional.message.info": readMethod(
+      "Read provider delivery metadata for one Transactional message.",
+      { message_id: "Transactional message id" },
+      { message: "Provider message metadata" },
+      async (ctx, payload) => {
+        const id = requiredId(payload, "message_id");
+        return { message: await transactionalPost(requireClient(ctx), "/messages/info.json", { id }) };
+      },
+    ),
+    "mailchimp.transactional.exports.list": readMethod(
+      "List read-side Mailchimp Transactional activity exports.",
+      {},
+      { exports: "Provider export jobs" },
+      async (ctx) => ({ exports: await transactionalPost(requireClient(ctx), "/exports/list.json") }),
+    ),
+    "mailchimp.transactional.export.info": readMethod(
+      "Read the status of one Mailchimp Transactional activity export.",
+      { export_id: "Transactional export id" },
+      { export: "Provider export job" },
+      async (ctx, payload) => {
+        const id = requiredId(payload, "export_id");
+        return { export: await transactionalPost(requireClient(ctx), "/exports/info.json", { id }) };
+      },
+    ),
+    "mailchimp.transactional.templates.list": readMethod(
+      "List Mailchimp Transactional templates without changing them.",
+      { label: "Optional template label" },
+      { templates: "Provider template rows" },
+      async (ctx, payload) => ({
+        templates: await transactionalPost(requireClient(ctx), "/templates/list.json", {
+          label: textValue(payload.label),
+        }),
+      }),
+    ),
   },
 });

@@ -33,37 +33,29 @@ func adapterConfig() nexadapter.DefineAdapterConfig[*provider.Client] {
 			ConnectionRequired: &connectionOptional,
 			Params:             institutionCoverageParamsSchema(),
 			Response:           objectResponseSchema("credential_bindings", "institutions"),
-			Handler:            institutionCoverage,
+			Handler:            decodedRead(institutionCoverage),
 		},
-		"plaid.item.get": {
-			Description: "Read the Plaid Item and transaction update status for the bound connection.",
-			Params:      emptyParamsSchema(),
-			Response:    objectResponseSchema("evidence", "credential_bindings", "item", "raw"),
-			Handler:     getItem,
-		},
-		"plaid.accounts.list": {
-			Description: "Read accounts and provider-reported balances for the bound Plaid Item.",
-			Params:      emptyParamsSchema(),
-			Response:    objectResponseSchema("evidence", "credential_bindings", "accounts", "raw"),
-			Handler:     getAccounts,
-		},
-		"plaid.accounts.balance.get": {
-			Description: "Request a real-time balance snapshot for all or selected provider accounts.",
-			Params:      accountFilterParamsSchema(),
-			Response:    objectResponseSchema("evidence", "credential_bindings", "accounts", "raw"),
-			Handler:     getBalance,
-		},
-		"plaid.liabilities.get": {
-			Description: "Read credit-card liability facts for all or selected provider accounts.",
-			Params:      accountFilterParamsSchema(),
-			Response:    objectResponseSchema("evidence", "credential_bindings", "credit", "raw"),
-			Handler:     getLiabilities,
-		},
+		"plaid.item.get": itemRead(
+			"Read the Plaid Item and transaction update status for the bound connection.",
+			emptyParamsSchema(), "item", getItem,
+		),
+		"plaid.accounts.list": itemRead(
+			"Read accounts and provider-reported balances for the bound Plaid Item.",
+			emptyParamsSchema(), "accounts", getAccounts,
+		),
+		"plaid.accounts.balance.get": itemRead(
+			"Request a real-time balance snapshot for all or selected provider accounts.",
+			accountFilterParamsSchema(), "accounts", getBalance,
+		),
+		"plaid.liabilities.get": itemRead(
+			"Read credit-card liability facts for all or selected provider accounts.",
+			accountFilterParamsSchema(), "credit", getLiabilities,
+		),
 		"plaid.transactions.sync": {
 			Description: "Read transaction changes after a cursor, restart concurrent provider mutations, and return explicit non-committable terminal evidence on any fetched-page failure.",
 			Params:      transactionSyncParamsSchema(),
 			Response:    objectResponseSchema("credential_bindings", "completion_state", "cursor_commit_allowed", "next_cursor", "pages", "restarts", "added", "modified", "removed", "changes", "page_evidence", "raw_pages", "restart_evidence", "terminal_error"),
-			Handler:     syncTransactions,
+			Handler:     decodedRead(syncTransactions),
 		},
 	}
 	for name, method := range methods {
@@ -349,25 +341,36 @@ type institutionCoverageInput struct {
 	Count             int      `json:"count"`
 }
 
-func institutionCoverage(ctx nexadapter.AdapterContext[*provider.Client], request nexadapter.AdapterMethodRequest) (any, error) {
-	var input institutionCoverageInput
-	if err := decodePayload(request.Payload, &input); err != nil {
-		return nil, err
+type plaidContext = nexadapter.AdapterContext[*provider.Client]
+
+func decodedRead[T any](read func(plaidContext, T) (any, error)) func(plaidContext, nexadapter.AdapterMethodRequest) (any, error) {
+	return func(ctx plaidContext, request nexadapter.AdapterMethodRequest) (any, error) {
+		var input T
+		if err := decodePayload(request.Payload, &input); err != nil {
+			return nil, err
+		}
+		return read(ctx, input)
 	}
+}
+
+func itemRead[T any](description string, params map[string]any, field string, read func(plaidContext, T) (any, error)) nexadapter.DeclaredMethod[*provider.Client] {
+	return nexadapter.DeclaredMethod[*provider.Client]{
+		Description: description,
+		Params:      params,
+		Response:    objectResponseSchema("evidence", "credential_bindings", field, "raw"),
+		Handler:     decodedRead(read),
+	}
+}
+
+func institutionCoverage(ctx plaidContext, input institutionCoverageInput) (any, error) {
 	return ctx.Client.ProbeInstitutionCoverage(ctx.Context, provider.InstitutionCoverageRequest(input))
 }
 
-func getItem(ctx nexadapter.AdapterContext[*provider.Client], request nexadapter.AdapterMethodRequest) (any, error) {
-	if err := decodePayload(request.Payload, &struct{}{}); err != nil {
-		return nil, err
-	}
+func getItem(ctx plaidContext, _ struct{}) (any, error) {
 	return ctx.Client.GetItem(ctx.Context)
 }
 
-func getAccounts(ctx nexadapter.AdapterContext[*provider.Client], request nexadapter.AdapterMethodRequest) (any, error) {
-	if err := decodePayload(request.Payload, &struct{}{}); err != nil {
-		return nil, err
-	}
+func getAccounts(ctx plaidContext, _ struct{}) (any, error) {
 	return ctx.Client.GetAccounts(ctx.Context)
 }
 
@@ -375,19 +378,11 @@ type accountFilterInput struct {
 	ProviderAccountIDs []string `json:"provider_account_ids"`
 }
 
-func getBalance(ctx nexadapter.AdapterContext[*provider.Client], request nexadapter.AdapterMethodRequest) (any, error) {
-	var input accountFilterInput
-	if err := decodePayload(request.Payload, &input); err != nil {
-		return nil, err
-	}
+func getBalance(ctx plaidContext, input accountFilterInput) (any, error) {
 	return ctx.Client.GetBalance(ctx.Context, input.ProviderAccountIDs)
 }
 
-func getLiabilities(ctx nexadapter.AdapterContext[*provider.Client], request nexadapter.AdapterMethodRequest) (any, error) {
-	var input accountFilterInput
-	if err := decodePayload(request.Payload, &input); err != nil {
-		return nil, err
-	}
+func getLiabilities(ctx plaidContext, input accountFilterInput) (any, error) {
 	return ctx.Client.GetLiabilities(ctx.Context, input.ProviderAccountIDs)
 }
 
@@ -398,11 +393,7 @@ type transactionSyncInput struct {
 	MaxRestarts *int   `json:"max_restarts"`
 }
 
-func syncTransactions(ctx nexadapter.AdapterContext[*provider.Client], request nexadapter.AdapterMethodRequest) (any, error) {
-	var input transactionSyncInput
-	if err := decodePayload(request.Payload, &input); err != nil {
-		return nil, err
-	}
+func syncTransactions(ctx plaidContext, input transactionSyncInput) (any, error) {
 	maxRestarts := 3
 	if input.MaxRestarts != nil {
 		maxRestarts = *input.MaxRestarts
@@ -443,41 +434,35 @@ func stringArraySchema() map[string]any {
 	}
 }
 
+func closedParams(properties map[string]any) map[string]any {
+	schema := emptyParamsSchema()
+	schema["properties"] = properties
+	return schema
+}
+
 func institutionCoverageParamsSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"institution_ids":    stringArraySchema(),
-			"query":              map[string]any{"type": "string", "minLength": 1, "maxLength": 100},
-			"country_codes":      stringArraySchema(),
-			"requested_products": stringArraySchema(),
-			"count":              map[string]any{"type": "integer", "minimum": 1, "maximum": 10},
-		},
-		"additionalProperties": false,
-	}
+	return closedParams(map[string]any{
+		"institution_ids":    stringArraySchema(),
+		"query":              map[string]any{"type": "string", "minLength": 1, "maxLength": 100},
+		"country_codes":      stringArraySchema(),
+		"requested_products": stringArraySchema(),
+		"count":              map[string]any{"type": "integer", "minimum": 1, "maximum": 10},
+	})
 }
 
 func accountFilterParamsSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"provider_account_ids": stringArraySchema(),
-		},
-		"additionalProperties": false,
-	}
+	return closedParams(map[string]any{
+		"provider_account_ids": stringArraySchema(),
+	})
 }
 
 func transactionSyncParamsSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"cursor":       map[string]any{"type": "string"},
-			"count":        map[string]any{"type": "integer", "minimum": 1, "maximum": 500},
-			"max_pages":    map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
-			"max_restarts": map[string]any{"type": "integer", "minimum": 0, "maximum": 10},
-		},
-		"additionalProperties": false,
-	}
+	return closedParams(map[string]any{
+		"cursor":       map[string]any{"type": "string"},
+		"count":        map[string]any{"type": "integer", "minimum": 1, "maximum": 500},
+		"max_pages":    map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
+		"max_restarts": map[string]any{"type": "integer", "minimum": 0, "maximum": 10},
+	})
 }
 
 func objectResponseSchema(required ...string) map[string]any {
