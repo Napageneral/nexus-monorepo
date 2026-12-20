@@ -965,15 +965,18 @@ func projectionRecord(
 	}
 }
 
-func buildCustomerRecord(state *shopifyState, customer shopifyGraphQLCustomer, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
-	defer func() { record = bindShopifyImmutableRecord(state, record) }()
+func projectionIDs(state *shopifyState, family, rawGID string) (string, string) {
 	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
 	if err != nil {
-		nexadapter.LogError("shopify customer build: %v", err)
-		return nexadapter.AdapterInboundRecord{}
+		nexadapter.LogError("shopify %s build: %v", family, err)
+		return "", ""
 	}
+	return connectionID, strings.TrimSpace(rawGID)
+}
 
-	customerGID := strings.TrimSpace(customer.ID)
+func buildCustomerRecord(state *shopifyState, customer shopifyGraphQLCustomer, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
+	defer func() { record = bindShopifyImmutableRecord(state, record) }()
+	connectionID, customerGID := projectionIDs(state, "customer", customer.ID)
 	if customerGID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}
@@ -1001,13 +1004,7 @@ func buildCustomerRecord(state *shopifyState, customer shopifyGraphQLCustomer, s
 
 func buildProductRecord(state *shopifyState, product shopifyGraphQLProduct, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
 	defer func() { record = bindShopifyImmutableRecord(state, record) }()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify product build: %v", err)
-		return nexadapter.AdapterInboundRecord{}
-	}
-
-	productGID := strings.TrimSpace(product.ID)
+	connectionID, productGID := projectionIDs(state, "product", product.ID)
 	if productGID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}
@@ -1036,13 +1033,7 @@ func buildProductRecord(state *shopifyState, product shopifyGraphQLProduct, sour
 
 func buildCollectionRecord(state *shopifyState, collection shopifyGraphQLCollection, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
 	defer func() { record = bindShopifyImmutableRecord(state, record) }()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify collection build: %v", err)
-		return nexadapter.AdapterInboundRecord{}
-	}
-
-	collectionGID := strings.TrimSpace(collection.ID)
+	connectionID, collectionGID := projectionIDs(state, "collection", collection.ID)
 	if collectionGID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}
@@ -1075,13 +1066,7 @@ func buildInventoryRecords(state *shopifyState, item shopifyGraphQLInventoryItem
 			records[index] = bindShopifyImmutableRecord(state, records[index])
 		}
 	}()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify inventory build: %v", err)
-		return nil
-	}
-
-	itemGID := strings.TrimSpace(item.ID)
+	connectionID, itemGID := projectionIDs(state, "inventory", item.ID)
 	if itemGID == "" {
 		return nil
 	}
@@ -1135,13 +1120,7 @@ func buildInventoryRecords(state *shopifyState, item shopifyGraphQLInventoryItem
 
 func buildFulfillmentRecord(state *shopifyState, fulfillment shopifyGraphQLFulfillmentOrder, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
 	defer func() { record = bindShopifyImmutableRecord(state, record) }()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify fulfillment build: %v", err)
-		return nexadapter.AdapterInboundRecord{}
-	}
-
-	fulfillmentGID := strings.TrimSpace(fulfillment.ID)
+	connectionID, fulfillmentGID := projectionIDs(state, "fulfillment", fulfillment.ID)
 	if fulfillmentGID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}
@@ -1171,13 +1150,7 @@ func buildFulfillmentRecord(state *shopifyState, fulfillment shopifyGraphQLFulfi
 
 func buildDiscountRecord(state *shopifyState, discount shopifyGraphQLDiscountRecord, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
 	defer func() { record = bindShopifyImmutableRecord(state, record) }()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify discount build: %v", err)
-		return nexadapter.AdapterInboundRecord{}
-	}
-
-	discountGID := strings.TrimSpace(discount.NodeGID)
+	connectionID, discountGID := projectionIDs(state, "discount", discount.NodeGID)
 	if discountGID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}
@@ -1206,13 +1179,7 @@ func buildDiscountRecord(state *shopifyState, discount shopifyGraphQLDiscountRec
 
 func buildMarketingRecord(state *shopifyState, activity shopifyGraphQLMarketingActivity, sourceRequest shopifySourceRequest) (record nexadapter.AdapterInboundRecord) {
 	defer func() { record = bindShopifyImmutableRecord(state, record) }()
-	connectionID, err := nexadapter.RequireConnection(state.ConnectionID)
-	if err != nil {
-		nexadapter.LogError("shopify marketing build: %v", err)
-		return nexadapter.AdapterInboundRecord{}
-	}
-
-	activityGID := strings.TrimSpace(activity.ID)
+	connectionID, activityGID := projectionIDs(state, "marketing", activity.ID)
 	if activityGID == "" {
 		return nexadapter.AdapterInboundRecord{}
 	}

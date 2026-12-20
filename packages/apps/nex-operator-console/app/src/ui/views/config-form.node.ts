@@ -267,16 +267,10 @@ export function renderNode(params: {
   `;
 }
 
-function renderTextInput(params: {
-  schema: JsonSchema;
-  value: unknown;
-  path: Array<string | number>;
-  hints: ConfigUiHints;
-  disabled: boolean;
-  showLabel?: boolean;
-  inputType: "text" | "number";
-  onPatch: (path: Array<string | number>, value: unknown) => void;
-}): TemplateResult {
+type NodeParams = Parameters<typeof renderNode>[0];
+type FieldParams = Omit<NodeParams, "unsupported">;
+
+function renderTextInput(params: FieldParams & { inputType: "text" | "number" }): TemplateResult {
   const { schema, value, path, hints, disabled, onPatch, inputType } = params;
   const showLabel = params.showLabel ?? true;
   const hint = hintForPath(path, hints);
@@ -343,15 +337,7 @@ function renderTextInput(params: {
   `;
 }
 
-function renderNumberInput(params: {
-  schema: JsonSchema;
-  value: unknown;
-  path: Array<string | number>;
-  hints: ConfigUiHints;
-  disabled: boolean;
-  showLabel?: boolean;
-  onPatch: (path: Array<string | number>, value: unknown) => void;
-}): TemplateResult {
+function renderNumberInput(params: FieldParams): TemplateResult {
   const { schema, value, path, hints, disabled, onPatch } = params;
   const showLabel = params.showLabel ?? true;
   const hint = hintForPath(path, hints);
@@ -393,16 +379,7 @@ function renderNumberInput(params: {
   `;
 }
 
-function renderSelect(params: {
-  schema: JsonSchema;
-  value: unknown;
-  path: Array<string | number>;
-  hints: ConfigUiHints;
-  disabled: boolean;
-  showLabel?: boolean;
-  options: unknown[];
-  onPatch: (path: Array<string | number>, value: unknown) => void;
-}): TemplateResult {
+function renderSelect(params: FieldParams & { options: unknown[] }): TemplateResult {
   const { schema, value, path, hints, disabled, options, onPatch } = params;
   const showLabel = params.showLabel ?? true;
   const hint = hintForPath(path, hints);
@@ -438,16 +415,7 @@ function renderSelect(params: {
   `;
 }
 
-function renderObject(params: {
-  schema: JsonSchema;
-  value: unknown;
-  path: Array<string | number>;
-  hints: ConfigUiHints;
-  unsupported: Set<string>;
-  disabled: boolean;
-  showLabel?: boolean;
-  onPatch: (path: Array<string | number>, value: unknown) => void;
-}): TemplateResult {
+function renderObject(params: NodeParams): TemplateResult {
   const { schema, value, path, hints, unsupported, disabled, onPatch } = params;
   const hint = hintForPath(path, hints);
   const label = hint?.label ?? schema.title ?? humanize(String(path.at(-1)));
@@ -527,16 +495,7 @@ function renderObject(params: {
   `;
 }
 
-function renderArray(params: {
-  schema: JsonSchema;
-  value: unknown;
-  path: Array<string | number>;
-  hints: ConfigUiHints;
-  unsupported: Set<string>;
-  disabled: boolean;
-  showLabel?: boolean;
-  onPatch: (path: Array<string | number>, value: unknown) => void;
-}): TemplateResult {
+function renderArray(params: NodeParams): TemplateResult {
   const { schema, value, path, hints, unsupported, disabled, onPatch } = params;
   const showLabel = params.showLabel ?? true;
   const hint = hintForPath(path, hints);
