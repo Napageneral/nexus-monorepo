@@ -271,7 +271,9 @@ async function replay(nex: Nex, candidate: boolean, dir: string) {
         return { run: { id: "run-" + p.job_id }, replayed: false };
       case "jobs.runs.list": {
         const held = [...admissions.values()].find((a) => a.idempotency_key === p.idempotency_key);
-        return { runs: held ? [{ id: "run-" + held.job_id }] : [] };
+        return {
+          runs: held ? [{ id: "run-" + held.job_id, input_json: JSON.stringify(held.input) }] : [],
+        };
       }
       case "agents.sessions.send":
         expect(p).toMatchObject({ deliver: false, runContext: { no_effect: true } });
