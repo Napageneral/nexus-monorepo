@@ -99,37 +99,20 @@ export function applyConfigSnapshot(state: ConfigState, snapshot: ConfigSnapshot
   }
 }
 
-export async function saveConfig(state: ConfigState) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  state.configSaving = true;
-  state.lastError = null;
-  try {
-    const raw =
-      state.configFormMode === "form" && state.configForm
-        ? serializeConfigForm(state.configForm)
-        : state.configRaw;
-    const baseHash = state.configSnapshot?.hash;
-    if (!baseHash) {
-      state.lastError = "Config hash missing; reload and retry.";
-      return;
-    }
-    await state.client.request("config.set", { raw, baseHash });
-    state.configFormDirty = false;
-    await loadConfig(state);
-  } catch (err) {
-    state.lastError = String(err);
-  } finally {
-    state.configSaving = false;
-  }
+export function saveConfig(state: ConfigState) {
+  return submitConfig(state, "config.set");
 }
 
-export async function applyConfig(state: ConfigState) {
+export function applyConfig(state: ConfigState) {
+  return submitConfig(state, "config.apply");
+}
+
+async function submitConfig(state: ConfigState, method: "config.set" | "config.apply") {
   if (!state.client || !state.connected) {
     return;
   }
-  state.configApplying = true;
+  const busy = method === "config.set" ? "configSaving" : "configApplying";
+  state[busy] = true;
   state.lastError = null;
   try {
     const raw =
@@ -141,17 +124,21 @@ export async function applyConfig(state: ConfigState) {
       state.lastError = "Config hash missing; reload and retry.";
       return;
     }
-    await state.client.request("config.apply", {
-      raw,
-      baseHash,
-      sessionId: state.applySessionKey,
-    });
+    if (method === "config.apply") {
+      await state.client.request(method, {
+        raw,
+        baseHash,
+        sessionId: state.applySessionKey,
+      });
+    } else {
+      await state.client.request(method, { raw, baseHash });
+    }
     state.configFormDirty = false;
     await loadConfig(state);
   } catch (err) {
     state.lastError = String(err);
   } finally {
-    state.configApplying = false;
+    state[busy] = false;
   }
 }
 

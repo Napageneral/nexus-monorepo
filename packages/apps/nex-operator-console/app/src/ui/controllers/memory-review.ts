@@ -429,59 +429,24 @@ export async function runMemorySearch(state: MemoryReviewState) {
   }
 }
 
-export async function loadMemoryEntityDetail(state: MemoryReviewState, entityId: string) {
-  if (!state.client || !state.connected || !entityId) {
-    return;
-  }
-  if (state.memoryDetailLoading) {
-    return;
-  }
-  state.memoryDetailLoading = true;
-  state.memoryError = null;
-  try {
-    const response = await state.client.request<MemoryReviewEntityDetail>(
-      "memory.review.entity.get",
-      { entity_id: entityId },
-    );
-    state.memoryDetailKind = "entity";
-    state.memoryDetailEntity = response ?? null;
-    state.memoryDetailFact = null;
-    state.memoryDetailObservation = null;
-    writeMemoryUrlPatch({ detailKind: "entity", detailId: entityId });
-  } catch (error) {
-    state.memoryError = String(error);
-  } finally {
-    state.memoryDetailLoading = false;
-  }
+export function loadMemoryEntityDetail(state: MemoryReviewState, entityId: string) {
+  return loadMemoryDetail(state, "entity", entityId);
 }
 
-export async function loadMemoryFactDetail(state: MemoryReviewState, factId: string) {
-  if (!state.client || !state.connected || !factId) {
-    return;
-  }
-  if (state.memoryDetailLoading) {
-    return;
-  }
-  state.memoryDetailLoading = true;
-  state.memoryError = null;
-  try {
-    const response = await state.client.request<MemoryReviewFactDetail>("memory.review.fact.get", {
-      fact_id: factId,
-    });
-    state.memoryDetailKind = "fact";
-    state.memoryDetailFact = response ?? null;
-    state.memoryDetailEntity = null;
-    state.memoryDetailObservation = null;
-    writeMemoryUrlPatch({ detailKind: "fact", detailId: factId });
-  } catch (error) {
-    state.memoryError = String(error);
-  } finally {
-    state.memoryDetailLoading = false;
-  }
+export function loadMemoryFactDetail(state: MemoryReviewState, factId: string) {
+  return loadMemoryDetail(state, "fact", factId);
 }
 
-export async function loadMemoryObservationDetail(state: MemoryReviewState, observationId: string) {
-  if (!state.client || !state.connected || !observationId) {
+export function loadMemoryObservationDetail(state: MemoryReviewState, observationId: string) {
+  return loadMemoryDetail(state, "observation", observationId);
+}
+
+async function loadMemoryDetail(
+  state: MemoryReviewState,
+  detail: "entity" | "fact" | "observation",
+  id: string,
+) {
+  if (!state.client || !state.connected || !id) {
     return;
   }
   if (state.memoryDetailLoading) {
@@ -490,15 +455,34 @@ export async function loadMemoryObservationDetail(state: MemoryReviewState, obse
   state.memoryDetailLoading = true;
   state.memoryError = null;
   try {
-    const response = await state.client.request<MemoryReviewObservationDetail>(
-      "memory.review.observation.get",
-      { observation_id: observationId },
-    );
-    state.memoryDetailKind = "observation";
-    state.memoryDetailObservation = response ?? null;
-    state.memoryDetailEntity = null;
-    state.memoryDetailFact = null;
-    writeMemoryUrlPatch({ detailKind: "observation", detailId: observationId });
+    if (detail === "entity") {
+      const response = await state.client.request<MemoryReviewEntityDetail>(
+        "memory.review.entity.get",
+        { entity_id: id },
+      );
+      state.memoryDetailKind = detail;
+      state.memoryDetailEntity = response ?? null;
+      state.memoryDetailFact = null;
+      state.memoryDetailObservation = null;
+    } else if (detail === "fact") {
+      const response = await state.client.request<MemoryReviewFactDetail>("memory.review.fact.get", {
+        fact_id: id,
+      });
+      state.memoryDetailKind = detail;
+      state.memoryDetailFact = response ?? null;
+      state.memoryDetailEntity = null;
+      state.memoryDetailObservation = null;
+    } else {
+      const response = await state.client.request<MemoryReviewObservationDetail>(
+        "memory.review.observation.get",
+        { observation_id: id },
+      );
+      state.memoryDetailKind = detail;
+      state.memoryDetailObservation = response ?? null;
+      state.memoryDetailEntity = null;
+      state.memoryDetailFact = null;
+    }
+    writeMemoryUrlPatch({ detailKind: detail, detailId: id });
   } catch (error) {
     state.memoryError = String(error);
   } finally {
