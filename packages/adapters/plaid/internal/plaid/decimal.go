@@ -111,17 +111,10 @@ func canonicalDecimal(raw string) (string, error) {
 		sign = "-"
 		s = s[1:]
 	}
-	if s == "" {
-		return "", fmt.Errorf("invalid decimal %q", raw)
-	}
-
 	exponent := 0
 	if index := strings.IndexAny(s, "eE"); index >= 0 {
 		exponentText := s[index+1:]
 		s = s[:index]
-		if exponentText == "" {
-			return "", fmt.Errorf("invalid decimal exponent %q", raw)
-		}
 		parsed, err := strconv.Atoi(exponentText)
 		if err != nil || parsed < -1000 || parsed > 1000 {
 			return "", fmt.Errorf("invalid decimal exponent %q", raw)
@@ -129,16 +122,8 @@ func canonicalDecimal(raw string) (string, error) {
 		exponent = parsed
 	}
 
-	if strings.Count(s, ".") > 1 {
-		return "", fmt.Errorf("invalid decimal %q", raw)
-	}
-	parts := strings.SplitN(s, ".", 2)
-	integerPart := parts[0]
-	fractionPart := ""
-	if len(parts) == 2 {
-		fractionPart = parts[1]
-	}
-	if integerPart == "" || !allDigits(integerPart) || (len(parts) == 2 && (fractionPart == "" || !allDigits(fractionPart))) {
+	integerPart, fractionPart, hasPoint := strings.Cut(s, ".")
+	if !allDigits(integerPart) || (hasPoint && !allDigits(fractionPart)) {
 		return "", fmt.Errorf("invalid decimal %q", raw)
 	}
 	if len(integerPart) > 1 && integerPart[0] == '0' {
@@ -147,26 +132,23 @@ func canonicalDecimal(raw string) (string, error) {
 
 	digits := integerPart + fractionPart
 	decimalPosition := len(integerPart) + exponent
-	var normalized string
 	switch {
 	case decimalPosition <= 0:
-		normalized = "0." + strings.Repeat("0", -decimalPosition) + digits
+		integerPart = "0"
+		fractionPart = strings.Repeat("0", -decimalPosition) + digits
 	case decimalPosition >= len(digits):
-		normalized = digits + strings.Repeat("0", decimalPosition-len(digits))
+		integerPart = digits + strings.Repeat("0", decimalPosition-len(digits))
+		fractionPart = ""
 	default:
-		normalized = digits[:decimalPosition] + "." + digits[decimalPosition:]
+		integerPart = digits[:decimalPosition]
+		fractionPart = digits[decimalPosition:]
 	}
 
-	parts = strings.SplitN(normalized, ".", 2)
-	integerPart = strings.TrimLeft(parts[0], "0")
-	if integerPart == "" {
-		integerPart = "0"
+	normalized := strings.TrimLeft(integerPart, "0")
+	if normalized == "" {
+		normalized = "0"
 	}
-	fractionPart = ""
-	if len(parts) == 2 {
-		fractionPart = strings.TrimRight(parts[1], "0")
-	}
-	normalized = integerPart
+	fractionPart = strings.TrimRight(fractionPart, "0")
 	if fractionPart != "" {
 		normalized += "." + fractionPart
 	}
@@ -189,19 +171,9 @@ func decimalToMinorUnits(decimal string, exponent int) (string, bool, error) {
 		sign = "-"
 		canonical = strings.TrimPrefix(canonical, "-")
 	}
-	parts := strings.SplitN(canonical, ".", 2)
-	integerPart := parts[0]
-	fractionPart := ""
-	if len(parts) == 2 {
-		fractionPart = parts[1]
-	}
-
+	integerPart, fractionPart, _ := strings.Cut(canonical, ".")
 	if len(fractionPart) > exponent {
-		extra := fractionPart[exponent:]
-		if strings.Trim(extra, "0") != "" {
-			return "", false, nil
-		}
-		fractionPart = fractionPart[:exponent]
+		return "", false, nil
 	}
 	fractionPart += strings.Repeat("0", exponent-len(fractionPart))
 	minor := strings.TrimLeft(integerPart+fractionPart, "0")

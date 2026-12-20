@@ -58,23 +58,7 @@ func SetWatermark(db *sql.DB, source, name string, valueInt *int64, valueText *s
 			updated_ts = excluded.updated_ts
 	`
 
-	args := []interface{}{source, name}
-
-	if valueInt != nil {
-		args = append(args, *valueInt)
-	} else {
-		args = append(args, nil)
-	}
-
-	if valueText != nil {
-		args = append(args, *valueText)
-	} else {
-		args = append(args, nil)
-	}
-
-	args = append(args, now)
-
-	_, err := db.Exec(query, args...)
+	_, err := db.Exec(query, source, name, valueInt, valueText, now)
 	if err != nil {
 		return fmt.Errorf("failed to set watermark: %w", err)
 	}
