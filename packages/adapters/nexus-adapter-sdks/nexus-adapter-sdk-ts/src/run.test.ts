@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
+import { handleStream } from "./stream.js";
 import { runAdapter, type AdapterDefinition, type AdapterMethodInvokeRequest } from "./run.js";
 
 function captureStream() {
@@ -16,6 +17,32 @@ function captureStream() {
     read: () => data,
   };
 }
+
+describe("handleStream", () => {
+  it("reports malformed events and continues with the next token when validation is disabled", async () => {
+    const stdin = new PassThrough();
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const tokens: string[] = [];
+    const log = { error: () => {}, info: () => {}, debug: () => {} };
+    stdin.end('null\n[]\n{"type":42}\n{"type":"token","text":"next"}\n');
+
+    await handleStream({
+      ctx: { signal: new AbortController().signal, runtime: null, log, stdout: stdout.stream, stderr: stderr.stream },
+      stdin,
+      stdout: stdout.stream,
+      validate: false,
+      handlers: { onToken: (_, event) => { tokens.push(event.text); } },
+    });
+
+    const statuses = stdout.read().trim().split("\n").map((line) => JSON.parse(line));
+    expect(statuses).toHaveLength(3);
+    for (const status of statuses) {
+      expect(status).toMatchObject({ type: "error", error: expect.stringContaining("failed to parse event") });
+    }
+    expect(tokens).toEqual(["next"]);
+  });
+});
 
 describe("runAdapter", () => {
   it("info outputs AdapterInfo JSON", async () => {

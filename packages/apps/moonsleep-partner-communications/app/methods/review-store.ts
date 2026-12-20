@@ -114,18 +114,20 @@ function parseStoredReview(record: Row): StoredReview {
 async function listReviewHistory(ctx: NexAppMethodContext, scope?: { workspaceKey: string }) {
   const filter = scope ? { thread_id: reviewThreadId(scope.workspaceKey) } : {};
   const records: Row[] = [];
-  for (let offset = 0; offset < MAX_HISTORY; offset += PAGE_SIZE) {
+  // A full final page needs one more row to distinguish an exact fit from truncation.
+  while (records.length <= MAX_HISTORY) {
+    const limit = Math.min(PAGE_SIZE, MAX_HISTORY + 1 - records.length);
     const response = unwrap(await ctx.nex.records.list({
       platform: REVIEW_PLATFORM,
       ...filter,
-      limit: PAGE_SIZE,
-      offset,
+      limit,
+      offset: records.length,
     }));
     if (!Array.isArray(response.records)) throw new Error("records.list did not return records");
     const page = response.records.map(row);
     records.push(...page);
     if (records.length > MAX_HISTORY) throw new Error(`review history exceeds ${MAX_HISTORY} rows`);
-    if (page.length < PAGE_SIZE) break;
+    if (page.length < limit) break;
   }
   const reviews = scope
     ? records
