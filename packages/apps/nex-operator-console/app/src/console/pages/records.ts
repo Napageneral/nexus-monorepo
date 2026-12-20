@@ -2,6 +2,7 @@ import { html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { icons } from "../../ui/icons.ts";
 import { renderPlatformIcon } from "../components/platform-icons.ts";
+import { renderSubTabs } from "../navigation.js";
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -130,21 +131,6 @@ const SUB_TABS: { key: RecordsSubTab; label: string }[] = [
   { key: "channels", label: "Channels" },
   { key: "search", label: "Search" },
 ];
-
-function renderSubTabs(active: RecordsSubTab, onChange: (tab: string) => void) {
-  return html`
-    <div class="console-detail-tabs">
-      ${SUB_TABS.map(
-        (t) => html`
-          <button
-            class="console-detail-tab ${active === t.key ? "console-detail-tab--active" : ""}"
-            @click=${() => onChange(t.key)}
-          >${t.label}</button>
-        `,
-      )}
-    </div>
-  `;
-}
 
 // ─── Browse sub-tab ─────────────────────────────────────────────────
 
@@ -398,7 +384,7 @@ function renderSearchTab(props: RecordsPageProps) {
 
 export function renderRecordsPage(props: RecordsPageProps) {
   return html`
-    ${renderSubTabs(props.subTab, props.onSubTabChange)}
+    ${renderSubTabs(SUB_TABS, props.subTab, props.onSubTabChange)}
     <div style="padding: var(--console-space-4) 0;">
       ${props.subTab === "browse" ? renderBrowseTab(props) : nothing}
       ${props.subTab === "channels" ? renderChannelsTab(props) : nothing}

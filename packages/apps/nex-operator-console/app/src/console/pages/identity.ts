@@ -1,5 +1,6 @@
 import { html, nothing } from "lit";
 import type { TemplateResult } from "lit";
+import { renderSubTabs } from "../navigation.js";
 
 export type IdentitySubTab = "entities" | "contacts" | "channels" | "groups" | "policies" | "merges";
 
@@ -180,21 +181,6 @@ const SUB_TABS: Array<{ key: IdentitySubTab; label: string }> = [
   { key: "policies", label: "Policies" },
   { key: "merges", label: "Merge Queue" },
 ];
-
-function renderSubTabs(active: IdentitySubTab, onChange: (sub: IdentitySubTab) => void) {
-  return html`
-    <div class="console-detail-tabs">
-      ${SUB_TABS.map(
-        (tab) => html`
-          <button
-            class="console-detail-tab ${active === tab.key ? "console-detail-tab--active" : ""}"
-            @click=${() => onChange(tab.key)}
-          >${tab.label}</button>
-        `,
-      )}
-    </div>
-  `;
-}
 
 function renderSectionHeader(title: string, subtitle: string, props: IdentityPageProps) {
   return html`
@@ -945,7 +931,7 @@ function renderMergeQueueTab(props: IdentityPageProps) {
 
 export function renderIdentityPage(props: IdentityPageProps) {
   return html`
-    ${renderSubTabs(props.subTab, props.onSubTabChange)}
+    ${renderSubTabs(SUB_TABS, props.subTab, props.onSubTabChange)}
     <div style="padding: var(--console-space-4) 0;">
       ${props.subTab === "entities" ? renderEntitiesTab(props) : nothing}
       ${props.subTab === "contacts" ? renderContactsTab(props) : nothing}
