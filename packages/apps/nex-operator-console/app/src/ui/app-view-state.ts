@@ -75,6 +75,7 @@ import type { SystemSubTab } from "./views/system-view.ts";
 import type { SessionLogEntry } from "./views/usage.ts";
 
 export type AppViewState = SemanticReviewState & {
+  requestUpdate(): void;
   settings: UiSettings;
   password: string;
   tab: Tab;

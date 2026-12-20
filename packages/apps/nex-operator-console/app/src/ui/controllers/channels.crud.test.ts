@@ -5,14 +5,13 @@ import {
   disableChannel,
 } from "./channels.ts";
 import type { ChannelsState } from "./channels.types.ts";
+import { RuntimeBrowserClient } from "../runtime";
 
-type ClientRequestMock = ReturnType<typeof vi.fn>;
-
-function makeState(requestMock: ClientRequestMock): ChannelsState {
+function makeState(request: RuntimeBrowserClient["request"]): ChannelsState {
+  const client = new RuntimeBrowserClient({ url: "ws://localhost" });
+  client.request = request;
   return {
-    client: {
-      request: requestMock as NonNullable<ChannelsState["client"]>["request"],
-    },
+    client,
     connected: true,
     channelsLoading: false,
     channelsSnapshot: null,
