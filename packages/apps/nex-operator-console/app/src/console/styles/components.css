@@ -3,27 +3,33 @@
 /* ─── Buttons ─────────────────────────────────────────────────────── */
 /* Reference: gold pill CTAs ~32px height, compact, dark text on gold */
 
-.console-btn {
+.console-btn,
+.console-detail-tab,
+.console-filter-pill {
   display: inline-flex;
   align-items: center;
+  font-weight: var(--console-weight-medium);
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.console-btn {
   justify-content: center;
   gap: 5px;
   padding: 0 16px;
   border-radius: var(--console-radius-full);
   font-size: var(--console-text-xs);
-  font-weight: var(--console-weight-medium);
-  font-family: inherit;
-  cursor: pointer;
   border: 1px solid transparent;
   transition: all var(--console-transition-fast);
-  white-space: nowrap;
   text-decoration: none;
   line-height: 1;
   height: 32px;
   box-sizing: border-box;
 }
 
-.console-btn svg {
+.console-btn svg,
+.console-detail-tab svg {
   width: 14px;
   height: 14px;
   stroke: currentColor;
@@ -84,21 +90,15 @@
 }
 
 .console-detail-tab {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   padding: 10px 2px;
   font-size: var(--console-text-sm);
-  font-weight: var(--console-weight-medium);
-  font-family: inherit;
   color: var(--console-text-muted);
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
-  cursor: pointer;
   transition: color var(--console-transition-fast), border-color var(--console-transition-fast);
-  white-space: nowrap;
 }
 
 .console-detail-tab:hover {
@@ -111,42 +111,31 @@
   border-bottom-color: var(--console-gold);
 }
 
-.console-detail-tab svg {
-  width: 14px;
-  height: 14px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 /* ─── Filter Pills (segmented filter buttons) ─────────────────────── */
 
-.console-filter-bar {
+.console-filter-bar,
+.console-table-platform,
+.console-wizard-stepper-step {
   display: flex;
   gap: 6px;
   align-items: center;
+}
+
+.console-filter-bar {
   margin-bottom: var(--console-space-4);
   flex-wrap: wrap;
 }
 
 .console-filter-pill {
-  display: inline-flex;
-  align-items: center;
   justify-content: center;
   height: 28px;
   padding: 0 12px;
   border-radius: var(--console-radius-full);
   font-size: var(--console-text-xs);
-  font-weight: var(--console-weight-medium);
-  font-family: inherit;
   color: var(--console-text-muted);
   background: transparent;
   border: none;
-  cursor: pointer;
   transition: all var(--console-transition-fast);
-  white-space: nowrap;
 }
 
 .console-filter-pill:hover {
@@ -197,7 +186,8 @@
   color: var(--console-text-strong);
 }
 
-.console-card-sub {
+.console-card-sub,
+.console-modal-subtitle {
   font-size: var(--console-text-xs);
   color: var(--console-text-muted);
   margin-top: 2px;
@@ -255,11 +245,26 @@
 /* ─── Empty State ─────────────────────────────────────────────────── */
 /* Reference: centered, icon ~40px, title ~16px semibold, desc ~12px muted */
 
-.console-empty {
+.console-empty,
+.console-modal-backdrop,
+.console-table-platform-icon,
+.console-platform-picker,
+.console-platform-icon,
+.console-platform-icon-circle,
+.console-wizard-stepper,
+.console-wizard-stepper-num,
+.console-agent-channel-icon,
+.console-provisioning,
+.console-provisioning-step-icon,
+.console-provisioning-done-icon,
+.console-checkbox {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
+}
+
+.console-empty {
+  flex-direction: column;
   text-align: center;
   padding: var(--console-space-12) var(--console-space-8);
 }
@@ -302,9 +307,6 @@
   position: fixed;
   inset: 0;
   background: var(--console-bg-overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
   z-index: 500;
   padding: var(--console-space-6);
 }
@@ -333,12 +335,6 @@
   font-size: var(--console-text-lg);
   font-weight: var(--console-weight-bold);
   color: var(--console-text-strong);
-}
-
-.console-modal-subtitle {
-  font-size: var(--console-text-xs);
-  color: var(--console-text-muted);
-  margin-top: 2px;
 }
 
 .console-modal-body {
@@ -388,19 +384,10 @@
   background: var(--console-bg-card-hover);
 }
 
-.console-table-platform {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .console-table-platform-icon {
   width: 20px;
   height: 20px;
   border-radius: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   background: var(--console-bg-nav-pill);
   flex-shrink: 0;
 }
@@ -423,18 +410,23 @@
   margin-bottom: var(--console-space-4);
 }
 
-.console-search-input {
-  flex: 1;
-  max-width: 280px;
-  padding: 0 12px 0 32px;
+.console-search-input,
+.console-input,
+.console-textarea {
   border: 1px solid var(--console-border-input);
   border-radius: var(--console-radius-md);
   background: var(--console-bg-input);
   color: var(--console-text);
-  font-size: var(--console-text-xs);
   font-family: inherit;
-  height: 30px;
   box-sizing: border-box;
+}
+
+.console-search-input {
+  flex: 1;
+  max-width: 280px;
+  padding: 0 12px 0 32px;
+  font-size: var(--console-text-xs);
+  height: 30px;
 }
 
 .console-search-input::placeholder {
@@ -585,14 +577,8 @@
 .console-input {
   width: 100%;
   padding: 0 14px;
-  border: 1px solid var(--console-border-input);
-  border-radius: var(--console-radius-md);
-  background: var(--console-bg-input);
-  color: var(--console-text);
   font-size: var(--console-text-sm);
-  font-family: inherit;
   height: 38px;
-  box-sizing: border-box;
 }
 
 .console-input::placeholder { color: var(--console-text-faint); }
@@ -601,15 +587,9 @@
 .console-textarea {
   width: 100%;
   padding: 10px 14px;
-  border: 1px solid var(--console-border-input);
-  border-radius: var(--console-radius-md);
-  background: var(--console-bg-input);
-  color: var(--console-text);
   font-size: var(--console-text-sm);
-  font-family: inherit;
   resize: vertical;
   min-height: 80px;
-  box-sizing: border-box;
 }
 
 .console-textarea:focus { outline: none; border-color: var(--console-border-strong); }
@@ -640,13 +620,17 @@
 /* ─── Section label ───────────────────────────────────────────────── */
 /* Reference image 48: "ACCOUNT" and "MANAGE" labels in sidebar */
 
-.console-section-label {
+.console-section-label,
+.console-agent-section-label {
   font-size: var(--console-text-2xs);
   font-weight: var(--console-weight-semibold);
   color: var(--console-text-faint);
   text-transform: uppercase;
   letter-spacing: 0.08em;
   margin-bottom: var(--console-space-2);
+}
+
+.console-section-label {
   margin-top: var(--console-space-4);
 }
 
@@ -707,7 +691,8 @@
   background: rgba(212, 168, 67, 0.05);
 }
 
-.console-selectable-title {
+.console-selectable-title,
+.console-user-menu-name {
   font-size: var(--console-text-sm);
   font-weight: var(--console-weight-semibold);
   color: var(--console-text-strong);
@@ -737,10 +722,7 @@
 /* Reference image 01: full-page centered, large heading, 3x4 icon grid */
 
 .console-platform-picker {
-  display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
   text-align: center;
   min-height: calc(100vh - 120px);
   padding: var(--console-space-8);
@@ -770,9 +752,6 @@
 }
 
 .console-platform-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   background: none;
   border: none;
   padding: 0;
@@ -788,9 +767,6 @@
   width: 52px;
   height: 52px;
   border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   color: #FFFFFF;
   font-size: var(--console-text-lg);
   font-weight: var(--console-weight-bold);
@@ -899,25 +875,13 @@
 
 /* Stepper */
 .console-wizard-stepper {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   margin-bottom: var(--console-space-8);
-}
-
-.console-wizard-stepper-step {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .console-wizard-stepper-num {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   font-size: var(--console-text-2xs);
   font-weight: var(--console-weight-bold);
   border: 2px solid var(--console-border-strong);
@@ -1034,7 +998,8 @@
   letter-spacing: -0.02em;
 }
 
-.console-agent-header-meta {
+.console-agent-header-meta,
+.console-user-menu-email {
   font-size: var(--console-text-2xs);
   color: var(--console-text-muted);
   margin-top: 1px;
@@ -1075,15 +1040,6 @@
   margin-bottom: var(--console-space-5);
 }
 
-.console-agent-section-label {
-  font-size: var(--console-text-2xs);
-  font-weight: var(--console-weight-semibold);
-  color: var(--console-text-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  margin-bottom: var(--console-space-2);
-}
-
 /* Channel cards */
 .console-agent-channel-card {
   padding: var(--console-space-3) var(--console-space-4);
@@ -1094,9 +1050,6 @@
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   color: #fff;
   font-size: var(--console-text-sm);
   font-weight: var(--console-weight-bold);
@@ -1165,18 +1118,6 @@
   padding: 8px 10px;
 }
 
-.console-user-menu-name {
-  font-size: var(--console-text-sm);
-  font-weight: var(--console-weight-semibold);
-  color: var(--console-text-strong);
-}
-
-.console-user-menu-email {
-  font-size: var(--console-text-2xs);
-  color: var(--console-text-muted);
-  margin-top: 1px;
-}
-
 .console-user-menu-plan {
   margin-top: 4px;
 }
@@ -1196,10 +1137,7 @@
 /* ─── Provisioning Animation ──────────────────────────────────────── */
 
 .console-provisioning {
-  display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
   min-height: calc(100vh - 44px);
   text-align: center;
   padding: var(--console-space-8);
@@ -1255,9 +1193,6 @@
 .console-provisioning-step-icon {
   width: 20px;
   height: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
 }
 
@@ -1275,9 +1210,6 @@
   height: 64px;
   border-radius: 50%;
   background: var(--console-success);
-  display: flex;
-  align-items: center;
-  justify-content: center;
   margin-bottom: var(--console-space-5);
 }
 
@@ -1311,9 +1243,6 @@
   height: 16px;
   border: 2px solid var(--console-border-strong);
   border-radius: 3px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
   margin-top: 1px;
   transition: all var(--console-transition-fast);

@@ -62,11 +62,17 @@
     inset 0 1px 0 var(--card-highlight);
 }
 
-.stat-label {
+.stat-label,
+.schedule-job-detail-label,
+.agent-pill,
+.automation-calendar__weekday {
   color: var(--muted);
   font-size: 11px;
-  font-weight: 500;
   text-transform: uppercase;
+}
+
+.stat-label {
+  font-weight: 500;
   letter-spacing: 0.04em;
 }
 
@@ -105,10 +111,19 @@
   gap: 8px;
 }
 
-.status-list div {
+.status-list div,
+.account-card-header,
+.schedule-job-footer,
+.exec-approval-meta-row,
+.agent-file-row,
+.agent-file-header,
+.agent-tool-row {
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+
+.status-list div {
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
@@ -117,11 +132,18 @@
   border-bottom: none;
 }
 
-.account-count {
-  margin-top: 10px;
+.account-count,
+.connect-advanced__toggle,
+.label,
+.table-head,
+.chat-queue__title {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
+}
+
+.account-count {
+  margin-top: 10px;
 }
 
 .account-card-list {
@@ -143,10 +165,7 @@
 }
 
 .account-card-header {
-  display: flex;
-  justify-content: space-between;
   align-items: baseline;
-  gap: 12px;
 }
 
 .account-card-title {
@@ -210,27 +229,42 @@
   gap: 10px;
 }
 
+.adapter-card__icon,
+.adapter-card__account,
+.credential-type,
+.pill {
+  align-items: center;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+}
+
 .adapter-card__icon {
   width: 28px;
   height: 28px;
   border-radius: 999px;
   display: inline-flex;
-  align-items: center;
   justify-content: center;
-  border: 1px solid var(--border);
-  background: var(--secondary);
   color: var(--text-strong);
   flex-shrink: 0;
+}
+
+.adapter-card__icon svg,
+.theme-icon,
+.btn svg,
+.compaction-indicator svg,
+.directory-search__icon svg,
+.directory-empty__icon svg,
+.nav-system__toggle__icon svg {
+  stroke: currentColor;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .adapter-card__icon svg {
   width: 14px;
   height: 14px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.8px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .adapter-card__info {
@@ -245,14 +279,20 @@
   letter-spacing: -0.01em;
 }
 
-.adapter-card__meta {
+.adapter-card__meta,
+.adapter-card__badges,
+.connect-actions__secondary,
+.entity-detail__aliases {
   display: flex;
-  align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+}
+
+.adapter-card__meta {
+  align-items: center;
   font-size: 12px;
   color: var(--muted);
   margin-top: 2px;
-  flex-wrap: wrap;
 }
 
 .adapter-card__sep {
@@ -265,11 +305,8 @@
 }
 
 .adapter-card__badges {
-  display: flex;
-  gap: 6px;
   margin-top: 8px;
   padding-left: 38px;
-  flex-wrap: wrap;
 }
 
 .adapter-card__accounts {
@@ -283,12 +320,9 @@
 .adapter-card__account {
   display: flex;
   justify-content: space-between;
-  align-items: center;
   font-size: 12px;
   padding: 4px 8px;
-  background: var(--secondary);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
 }
 
 .adapter-card__account-info {
@@ -378,13 +412,10 @@
 
 .credential-type {
   display: inline-flex;
-  align-items: center;
   padding: 2px 8px;
   border-radius: var(--radius-full);
   font-size: 11px;
   font-weight: 500;
-  border: 1px solid var(--border);
-  background: var(--secondary);
 }
 
 .credential-type--oauth {
@@ -481,11 +512,22 @@
   margin-top: 2px;
 }
 
-.connect-actions {
+.connect-actions,
+.chat-header__right,
+.agent-skills-header,
+.directory-search,
+.directory-search__input,
+.directory-loading,
+.directory-empty,
+.entity-detail__meta,
+.nav-system__toggle {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: 8px;
+}
+
+.connect-actions {
+  justify-content: space-between;
   flex-wrap: wrap;
 }
 
@@ -495,13 +537,12 @@
   flex-wrap: wrap;
 }
 
-.connect-actions__secondary {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.connect-advanced {
+.connect-advanced,
+.callout,
+.code-block,
+.chat-text :where(pre),
+.chat-tool-card,
+.exec-approval-command {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--secondary);
@@ -509,9 +550,6 @@
 
 .connect-advanced__toggle {
   padding: 8px 12px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
   cursor: pointer;
   user-select: none;
 }
@@ -553,20 +591,11 @@
    Labels & Pills
    =========================================== */
 
-.label {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-}
-
 .pill {
   display: inline-flex;
-  align-items: center;
   gap: 6px;
-  border: 1px solid var(--border);
   padding: 6px 12px;
   border-radius: var(--radius-full);
-  background: var(--secondary);
   font-size: 13px;
   font-weight: 500;
   transition: border-color var(--duration-fast) ease;
@@ -654,11 +683,7 @@
 .theme-icon {
   width: 14px;
   height: 14px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* ===========================================
@@ -720,11 +745,7 @@
 .btn svg {
   width: 16px;
   height: 16px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
   flex-shrink: 0;
 }
 
@@ -917,9 +938,6 @@
 
 .callout {
   padding: 14px 16px;
-  border-radius: var(--radius-md);
-  background: var(--secondary);
-  border: 1px solid var(--border);
   font-size: 13px;
   line-height: 1.5;
   position: relative;
@@ -965,11 +983,7 @@
 .compaction-indicator svg {
   width: 16px;
   height: 16px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
   flex-shrink: 0;
 }
 
@@ -1001,10 +1015,7 @@
   font-family: var(--mono);
   font-size: 13px;
   line-height: 1.5;
-  background: var(--secondary);
   padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
   max-height: 360px;
   overflow: auto;
   max-width: 100%;
@@ -1052,7 +1063,8 @@
   box-shadow: var(--focus-ring);
 }
 
-.list-main {
+.list-main,
+.session-key-cell {
   display: grid;
   gap: 4px;
   min-width: 0;
@@ -1120,10 +1132,7 @@
 
 .schedule-job-footer {
   grid-area: footer;
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
   border-top: 1px solid var(--border);
   padding-top: 10px;
 }
@@ -1139,11 +1148,8 @@
 }
 
 .schedule-job-detail-label {
-  color: var(--muted);
-  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.03em;
-  text-transform: uppercase;
 }
 
 .schedule-job-detail-value {
@@ -1315,9 +1321,6 @@
 }
 
 .table-head {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
   padding: 0 12px;
 }
 
@@ -1341,12 +1344,6 @@
 
 .session-link:hover {
   text-decoration: underline;
-}
-
-.session-key-cell {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
 }
 
 .session-key-cell .session-link,
@@ -1498,12 +1495,6 @@
   min-width: 0;
 }
 
-.chat-header__right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .chat-session {
   min-width: 240px;
 }
@@ -1537,9 +1528,6 @@
 
 .chat-queue__title {
   font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
 }
 
 .chat-queue__list {
@@ -1782,9 +1770,6 @@
 .chat-text :where(pre) {
   margin-top: 0.75em;
   padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--secondary);
   overflow: auto;
 }
 
@@ -1821,9 +1806,6 @@
 .chat-tool-card {
   margin-top: 8px;
   padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--secondary);
   display: grid;
   gap: 4px;
 }
@@ -2043,9 +2025,6 @@
 .exec-approval-command {
   margin-top: 12px;
   padding: 10px 12px;
-  background: var(--secondary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
   word-break: break-word;
   white-space: pre-wrap;
   font-family: var(--mono);
@@ -2058,12 +2037,6 @@
   gap: 6px;
   font-size: 13px;
   color: var(--muted);
-}
-
-.exec-approval-meta-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .exec-approval-meta-row span:last-child {
@@ -2088,7 +2061,8 @@
    Agents
    =========================================== */
 
-.agents-layout {
+.agents-layout,
+.agent-files-grid {
   display: grid;
   grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
   gap: 16px;
@@ -2169,10 +2143,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-full);
   padding: 4px 10px;
-  font-size: 11px;
-  color: var(--muted);
   background: var(--secondary);
-  text-transform: uppercase;
   letter-spacing: 0.04em;
 }
 
@@ -2259,22 +2230,13 @@
   min-width: 200px;
 }
 
-.agent-files-grid {
-  display: grid;
-  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
-  gap: 16px;
-}
-
 .agent-files-list {
   display: grid;
   gap: 8px;
 }
 
 .agent-file-row {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
   width: 100%;
   text-align: left;
   border: 1px solid var(--border);
@@ -2298,7 +2260,8 @@
   font-weight: 600;
 }
 
-.agent-file-meta {
+.agent-file-meta,
+.agent-file-sub {
   color: var(--muted);
   font-size: 12px;
   margin-top: 4px;
@@ -2312,21 +2275,12 @@
 }
 
 .agent-file-header {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
   flex-wrap: wrap;
 }
 
 .agent-file-title {
   font-weight: 600;
-}
-
-.agent-file-sub {
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: 4px;
 }
 
 .agent-file-actions {
@@ -2371,10 +2325,7 @@
 }
 
 .agent-tool-row {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -2407,15 +2358,12 @@
 }
 
 .agent-skills-header {
-  display: flex;
-  align-items: center;
   font-weight: 600;
   font-size: 13px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
   cursor: pointer;
-  gap: 8px;
 }
 
 .agent-skills-header > span:last-child {
@@ -2545,10 +2493,7 @@
 }
 
 .automation-calendar__weekday {
-  font-size: 11px;
   font-weight: 600;
-  color: var(--muted);
-  text-transform: uppercase;
   letter-spacing: 0.03em;
   padding: 0 2px;
 }
@@ -2583,22 +2528,14 @@
    Directory — Entity list + search
    =========================================== */
 
-.directory-view {
+.directory-view,
+.entity-detail {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.directory-search {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
 .directory-search__input {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   flex: 1;
   background: var(--card);
   border: 1px solid var(--border);
@@ -2618,11 +2555,7 @@
 }
 
 .directory-search__icon svg {
-  stroke: currentColor;
-  fill: none;
   stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .directory-search__input input {
@@ -2640,19 +2573,13 @@
 }
 
 .directory-loading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   padding: 40px 0;
   justify-content: center;
   color: var(--muted);
 }
 
 .directory-empty {
-  display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
   padding: 60px 0;
   text-align: center;
 }
@@ -2664,11 +2591,7 @@
 }
 
 .directory-empty__icon svg {
-  stroke: currentColor;
-  fill: none;
   stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .directory-results__header {
@@ -2698,12 +2621,6 @@
    Entity Detail — Graph-navigable detail view
    =========================================== */
 
-.entity-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 .entity-detail__nav {
   margin-bottom: 4px;
 }
@@ -2721,18 +2638,6 @@
   letter-spacing: -0.02em;
 }
 
-.entity-detail__meta {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.entity-detail__aliases {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
 /* ===========================================
    System nav gear menu
    =========================================== */
@@ -2744,9 +2649,6 @@
 }
 
 .nav-system__toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   width: 100%;
   padding: 8px 12px;
   border: none;
@@ -2779,11 +2681,7 @@
 .nav-system__toggle__icon svg {
   width: 18px;
   height: 18px;
-  stroke: currentColor;
-  fill: none;
   stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .nav-system__items {

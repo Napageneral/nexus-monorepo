@@ -7,7 +7,8 @@
 .semantic-review-item-heading,
 .semantic-review-batch-heading,
 .semantic-review-toolbar-actions,
-.semantic-review-actions {
+.semantic-review-actions,
+.semantic-review-document-preview > header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -41,7 +42,8 @@
 
 .semantic-review-toolbar p,
 .semantic-review-item-heading p,
-.semantic-review-panel-heading p {
+.semantic-review-panel-heading p,
+.semantic-review-section-title p {
   margin: 4px 0 0;
   color: var(--console-text-muted);
   font-size: var(--console-text-xs);
@@ -190,7 +192,12 @@
 }
 
 .semantic-review-item-copy strong,
-.semantic-review-item-copy small {
+.semantic-review-item-copy small,
+.semantic-review-members code,
+.semantic-review-source-header strong,
+.semantic-review-message-header dd,
+.semantic-review-attachment-copy strong,
+.semantic-review-attachment-copy small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -269,12 +276,9 @@
 }
 
 .semantic-review-members code {
-  overflow: hidden;
   color: var(--console-text-muted);
   font-family: var(--console-font-mono);
   font-size: var(--console-text-2xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .semantic-review-candidate-workspace {
@@ -311,19 +315,26 @@
   box-shadow: inset 0 0 0 1px var(--console-gold);
 }
 
-.semantic-review-candidate > header {
+.semantic-review-candidate > header,
+.semantic-review-candidate-select,
+.semantic-review-diff summary,
+.semantic-review-correction summary,
+.semantic-review-source-header > div,
+.semantic-review-attachment-action,
+.semantic-review-document-actions,
+.semantic-review-agreement > div:first-child {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--console-space-2);
+}
+
+.semantic-review-candidate > header {
+  justify-content: space-between;
   padding: var(--console-space-3);
   border-bottom: 1px solid var(--console-border);
 }
 
 .semantic-review-candidate-select {
-  display: flex;
-  align-items: center;
-  gap: var(--console-space-2);
   min-width: 0;
   padding: 0;
   color: var(--console-text);
@@ -406,7 +417,8 @@
   padding: var(--console-space-4);
 }
 
-.semantic-review-comparisons {
+.semantic-review-comparisons,
+.semantic-review-fact-list {
   display: grid;
   gap: var(--console-space-2);
   margin-top: var(--console-space-3);
@@ -420,10 +432,7 @@
 
 .semantic-review-diff summary,
 .semantic-review-correction summary {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: var(--console-space-2);
   padding: var(--console-space-2) var(--console-space-3);
   color: var(--console-text);
   font-size: var(--console-text-xs);
@@ -692,18 +701,12 @@
 }
 
 .semantic-review-source-header > div {
-  display: flex;
-  align-items: center;
-  gap: var(--console-space-2);
   min-width: 0;
 }
 
 .semantic-review-source-header strong {
-  overflow: hidden;
   color: var(--console-text-strong);
   font-size: var(--console-text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .semantic-review-source-order {
@@ -741,11 +744,8 @@
 
 .semantic-review-message-header dd {
   margin: 2px 0 0;
-  overflow: hidden;
   color: var(--console-text);
   font-size: var(--console-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .semantic-review-message-body {
@@ -793,13 +793,6 @@
   box-shadow: inset 3px 0 0 var(--console-gold);
 }
 
-.semantic-review-attachment-action,
-.semantic-review-document-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--console-space-2);
-}
-
 .semantic-review-file-icon {
   display: inline-grid;
   place-items: center;
@@ -818,13 +811,6 @@
   min-width: 0;
 }
 
-.semantic-review-attachment-copy strong,
-.semantic-review-attachment-copy small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .semantic-review-document-preview {
   margin: 0 var(--console-space-3) var(--console-space-3);
   overflow: hidden;
@@ -834,10 +820,6 @@
 }
 
 .semantic-review-document-preview > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--console-space-3);
   padding: var(--console-space-3);
   border-bottom: 1px solid var(--console-border);
 }
@@ -917,21 +899,9 @@
   font-size: var(--console-text-md);
 }
 
-.semantic-review-section-title p {
-  margin: 4px 0 0;
-  color: var(--console-text-muted);
-  font-size: var(--console-text-xs);
-}
-
 .semantic-review-section-title > span {
   color: var(--console-text-muted);
   font-size: var(--console-text-xs);
-}
-
-.semantic-review-fact-list {
-  display: grid;
-  gap: var(--console-space-2);
-  margin-top: var(--console-space-3);
 }
 
 .semantic-review-fact-card > header {
@@ -1085,9 +1055,6 @@
 }
 
 .semantic-review-agreement > div:first-child {
-  display: flex;
-  align-items: center;
-  gap: var(--console-space-2);
   padding: var(--console-space-3);
 }
 
