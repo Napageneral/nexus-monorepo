@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ const (
 	shopifyGovernorRequestSpacing = time.Second
 	shopifyGovernorPollInterval   = 25 * time.Millisecond
 	shopifyGovernorDefaultBackoff = 30 * time.Second
+	shopifyGovernorMaxBackoff     = time.Hour
 )
 
 type shopifyGovernorState struct {
@@ -174,7 +176,10 @@ func reserveShopifyRequest(ctx context.Context, dir string, now func() time.Time
 		wait, err := editGovernorState(dir, "request governor", func(state *shopifyGovernorState) time.Duration {
 			current := now().UTC()
 			readyAt := parseGovernorTime(state.NextRequestAt)
-			if backoff := parseGovernorTime(state.BackoffUntil); backoff.After(readyAt) {
+			if backoff := parseGovernorTime(state.BackoffUntil); backoff.Sub(current) > shopifyGovernorMaxBackoff {
+				// Older governors persisted unbounded Retry-After dates.
+				state.BackoffUntil = ""
+			} else if backoff.After(readyAt) {
 				readyAt = backoff
 			}
 			if readyAt.After(current) {
@@ -204,10 +209,10 @@ func updateShopifyGovernorBackoff(dir string, until time.Time) error {
 
 func shopifyRetryAfter(response *http.Response, now time.Time) time.Time {
 	value := strings.TrimSpace(response.Header.Get("Retry-After"))
-	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 && seconds <= 3600 {
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 && seconds <= int(shopifyGovernorMaxBackoff/time.Second) {
 		return now.Add(time.Duration(seconds) * time.Second)
 	}
-	if parsed, err := http.ParseTime(value); err == nil && parsed.After(now) {
+	if parsed, err := http.ParseTime(value); err == nil && parsed.After(now) && parsed.Sub(now) <= shopifyGovernorMaxBackoff {
 		return parsed
 	}
 	return now.Add(shopifyGovernorDefaultBackoff)
@@ -220,10 +225,14 @@ func shopifyRESTPressureDelay(response *http.Response) time.Duration {
 	}
 	used, usedErr := strconv.Atoi(strings.TrimSpace(parts[0]))
 	limit, limitErr := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if usedErr != nil || limitErr != nil || used < 0 || limit <= 0 || used*100 < limit*80 {
+	if usedErr != nil || limitErr != nil || used < 0 || limit <= 0 || used > limit || limit > math.MaxInt/100 {
 		return 0
 	}
-	return time.Duration(used*100/limit-79) * 250 * time.Millisecond
+	percent := used * 100 / limit
+	if percent < 80 {
+		return 0
+	}
+	return time.Duration(percent-79) * 250 * time.Millisecond
 }
 
 func doShopifyRequest(ctx context.Context, state *shopifyState, request *http.Request) (*http.Response, error) {
