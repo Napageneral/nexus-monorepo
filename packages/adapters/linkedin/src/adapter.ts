@@ -30,6 +30,8 @@ type LinkedInOrganizationSummary = {
 
 const LINKEDIN_DEFAULT_VERSION = "202601";
 const LINKEDIN_DEFAULT_API_BASE = "https://api.linkedin.com/rest";
+const LINKEDIN_API_TIMEOUT_MS = 30_000;
+const LINKEDIN_UPLOAD_TIMEOUT_MS = 120_000;
 const LINKEDIN_IMAGE_READY_ATTEMPTS = 10;
 const LINKEDIN_IMAGE_READY_DELAY_MS = 1000;
 
@@ -254,6 +256,7 @@ async function requestLinkedIn(
 
   const response = await client.fetchFn(requestUrl(client, input, options.query).toString(), {
     method: options.method ?? "GET",
+    signal: AbortSignal.timeout(LINKEDIN_API_TIMEOUT_MS),
     headers,
     body,
   });
@@ -271,6 +274,7 @@ async function requestLinkedIn(
 async function uploadBinary(uploadUrl: string, body: Uint8Array, mimeType: string): Promise<void> {
   const response = await fetch(uploadUrl, {
     method: "PUT",
+    signal: AbortSignal.timeout(LINKEDIN_UPLOAD_TIMEOUT_MS),
     headers: {
       "Content-Type": mimeType,
     },
@@ -280,6 +284,8 @@ async function uploadBinary(uploadUrl: string, body: Uint8Array, mimeType: strin
     const details = await response.text();
     throw new Error(`LinkedIn image upload failed with HTTP ${response.status}: ${details}`);
   }
+  // A cleanup failure must not turn a successful PUT into a retryable upload.
+  await response.body?.cancel().catch(() => {});
 }
 
 function normalizeOrganizationSummary(
