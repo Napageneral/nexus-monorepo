@@ -143,7 +143,7 @@ export class AdapterServeSession {
   }
 
   async serve(handlers: AdapterServeHandlers): Promise<void> {
-    for await (const raw of readJSONLines(this.stdin)) {
+    for await (const raw of readJSONLines(this.stdin, this.signal)) {
       if (this.signal?.aborted) {
         return;
       }

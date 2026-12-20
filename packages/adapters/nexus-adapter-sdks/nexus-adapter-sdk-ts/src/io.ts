@@ -4,18 +4,24 @@ export function writeJSONLine(stdout: NodeJS.WriteStream, payload: unknown): voi
   stdout.write(`${JSON.stringify(payload)}\n`);
 }
 
-export async function* readJSONLines(stream: NodeJS.ReadableStream): AsyncIterable<unknown> {
+export async function* readJSONLines(
+  stream: NodeJS.ReadableStream,
+  signal?: AbortSignal,
+): AsyncIterable<unknown> {
+  if (signal?.aborted) return;
   const rl = readline.createInterface({
     input: stream,
     crlfDelay: Number.POSITIVE_INFINITY,
+    signal,
   });
 
-  for await (const line of rl) {
-    const trimmed = String(line).trim();
-    if (!trimmed) {
-      continue;
+  try {
+    for await (const line of rl) {
+      if (signal?.aborted) return;
+      const trimmed = line.trim();
+      if (trimmed) yield JSON.parse(trimmed) as unknown;
     }
-    yield JSON.parse(trimmed) as unknown;
+  } finally {
+    rl.close();
   }
 }
-
