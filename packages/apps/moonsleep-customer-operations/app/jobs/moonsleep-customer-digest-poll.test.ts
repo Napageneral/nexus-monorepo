@@ -250,6 +250,8 @@ it("binds the other digest definition to node counts, including its own replay c
   ctx.job.name = "moonsleep.customer_operations.node_counts_poll_v1";
   await expect(execute(ctx)).rejects.toThrow(/do not match/);
   ctx.job.config = { loop_actor_entity_id: ACTOR };
+  await expect(execute(ctx)).rejects.toThrow(/input and focus/);
+  Object.assign(ctx.job.config, {input: "node_counts", focus: "node_counts", source: "node_counts"});
   await expect(execute(ctx)).resolves.toMatchObject({
     changed: true,
     input_events: [{ source: "node_counts", change: "node_counts_first_seen" }],

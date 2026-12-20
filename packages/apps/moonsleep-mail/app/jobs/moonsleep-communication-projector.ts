@@ -1,4 +1,3 @@
-import { mailHandler, type JobScriptContext, type DerivedRecordLookupRequest } from "./runtime.js";
 import {
   contactFormRelay,
   isMoonSleepInternalEmail,
@@ -25,6 +24,7 @@ import {
   isMoonSleepGmailMessageRecord,
   isMoonSleepGmailMessageSourceRecordId,
 } from "./moonsleep-gmail-classifier.js";
+import { mailHandler, type JobScriptContext, type DerivedRecordLookupRequest } from "./runtime.js";
 
 export type MoonSleepCommunicationRuntimeRecord = {
   id?: unknown;
@@ -120,8 +120,13 @@ function normalizeMessageId(value: unknown): string | null {
 
 function referenceMessageIds(value: unknown): string[] {
   const text = asString(value);
-  return text.match(/<[^<>\s]+>/gu) ??
-    text.split(/\s+/u).map(normalizeMessageId).filter((id): id is string => Boolean(id));
+  return (
+    text.match(/<[^<>\s]+>/gu) ??
+    text
+      .split(/\s+/u)
+      .map(normalizeMessageId)
+      .filter((id): id is string => Boolean(id))
+  );
 }
 
 function metadataValue(record: RuntimeRecord, field: string): unknown {
@@ -155,7 +160,8 @@ export function moonSleepMessageDirection(
   if (isMoonSleepOperatorAddress(sender)) {
     return recipients.some((email) => !isMoonSleepOperatorAddress(email)) ? "outbound" : "unknown";
   }
-  const toOperator = (receiver && isMoonSleepOperatorAddress(receiver)) ||
+  const toOperator =
+    (receiver && isMoonSleepOperatorAddress(receiver)) ||
     recipients.some(isMoonSleepOperatorAddress);
   return toOperator ? "inbound" : "unknown";
 }
@@ -260,7 +266,7 @@ export function moonSleepExternalParticipantEmail(record: RuntimeRecord): string
     if (recipients.length === 1) return recipients[0] ?? null;
   }
   const headers = external([metadataValue(record, "to"), metadataValue(record, "cc")]);
-  return headers.length === 1 ? headers[0] ?? null : null;
+  return headers.length === 1 ? (headers[0] ?? null) : null;
 }
 
 export function isMoonSleepGmailDraft(record: RuntimeRecord): boolean {
@@ -268,7 +274,7 @@ export function isMoonSleepGmailDraft(record: RuntimeRecord): boolean {
   return (
     metadataValue(record, "gmail_draft_label") === true ||
     asString(metadataValue(record, "direction")) === "draft" ||
-    (Array.isArray(labelIds) && labelIds.some((value) => asString(value) === "DRAFT"))
+    (Array.isArray(labelIds) && labelIds.some((value) => asString(value).toUpperCase() === "DRAFT"))
   );
 }
 
@@ -428,8 +434,6 @@ export async function saveMoonSleepCommunicationObservation(
       send: false,
     },
   };
-  const { record_id: projectionRecordId } =
-    existing ?? (await ctx.derivedRecords.commit({ ...identity, assertion }));
   const projection = asObject(assertion.projection);
   const logicalMessageId = asString(projection.logical_message_id);
   const conversationId = asString(projection.conversation_id);
@@ -439,6 +443,22 @@ export async function saveMoonSleepCommunicationObservation(
   }
   const messageTimestamp = Number(sourceRecord.timestamp);
   const sourceReceivedAt = Number(sourceRecord.received_at);
+  const effectiveTags = Array.isArray(assertion.effective_tags)
+    ? assertion.effective_tags.map(asString).filter(Boolean)
+    : [];
+  const summary = asString(assertion.issue_summary) || "General support";
+  if (
+    Buffer.byteLength(summary) > 128 ||
+    !effectiveTags.length ||
+    effectiveTags.length > 32 ||
+    effectiveTags.some((tag) => Buffer.byteLength(tag) > 128) ||
+    new Set(effectiveTags).size !== effectiveTags.length
+  )
+    throw new TypeError("invalid observation summary or tags");
+  if ([messageTimestamp, sourceReceivedAt].some((v) => !Number.isSafeInteger(v) || v < 0))
+    throw nonRetryable("communication source record timestamps are invalid");
+  const { record_id: projectionRecordId } =
+    existing ?? (await ctx.derivedRecords.commit({ ...identity, assertion }));
   const projectionRecord = await readRecord(ctx, projectionRecordId);
   if (asString(projectionRecord.platform) !== "nex-derived") {
     throw nonRetryable("communication projection record is not nex-derived");
@@ -451,9 +471,6 @@ export async function saveMoonSleepCommunicationObservation(
   ) {
     throw nonRetryable("communication source record timestamps are invalid");
   }
-  const effectiveTags = Array.isArray(assertion.effective_tags)
-    ? assertion.effective_tags.map(asString).filter(Boolean)
-    : [];
   const materialized = await ctx.invoke<CommunicationObservationResult>(
     "communications.messages.observe",
     {
@@ -468,7 +485,7 @@ export async function saveMoonSleepCommunicationObservation(
       projection_observed_at: projectionObservedAt,
       message_direction: asString(assertion.message_direction) || "unknown",
       helpdesk_candidate: assertion.helpdesk_candidate === true,
-      issue_summary: asString(assertion.issue_summary) || "General support",
+      issue_summary: summary,
       external_participant_email: asString(projection.external_participant_email) || null,
       effective_tags: effectiveTags,
     },

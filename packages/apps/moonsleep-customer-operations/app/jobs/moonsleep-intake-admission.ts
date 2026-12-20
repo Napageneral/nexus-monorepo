@@ -65,9 +65,7 @@ export async function admitMoonSleepInput(
   },
 ): Promise<Admission> {
   const { key, actor, profile } = options;
-  // The Nex setting takes precedence over the staged package spelling.
-  const { skip_inactive_situation_dispatch, skip_situation_dispatch } = ctx.job.config;
-  const skip = (skip_inactive_situation_dispatch ?? skip_situation_dispatch) === true;
+  const skip = ctx.job.config.skip_inactive_situation_dispatch === true;
   const jobId = asString(ctx.job.config.situation_job_id);
   if (!skip && !jobId) {
     const domain = options.trigger === "moonsleep_logical_message_admitted" ? "customer" : "supply";

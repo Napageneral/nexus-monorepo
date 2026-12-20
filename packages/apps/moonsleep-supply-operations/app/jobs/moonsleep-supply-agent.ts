@@ -1,8 +1,6 @@
-import { isIdempotencyPayloadMismatch } from "./job-acceptance-contract.js";
-import { sessionAccess, type SessionAccess, type JobScriptContext } from "./runtime.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import { centralDay } from "./central-day.js";
-import { runMoonSleepMainSessionTurn } from "./session-turn.js";
+import { isIdempotencyPayloadMismatch } from "./job-acceptance-contract.js";
 import {
   inputsLine,
   readMoonSleepSupplyInputs,
@@ -28,6 +26,8 @@ import {
 } from "./moonsleep-supply-turn.js";
 import { updateLoopState } from "./operations-loops.js";
 import { asObject, asString, asArray, errorMessage, nonRetryable } from "./operations-values.js";
+import { sessionAccess, type SessionAccess, type JobScriptContext } from "./runtime.js";
+import { runMoonSleepMainSessionTurn } from "./session-turn.js";
 
 /**
  * The dedicated Supply Chain agent (Tyler 2026-09-23: "rebuild this around the same way the other agent
@@ -401,16 +401,30 @@ export async function turnInputsSnapshot(
 ): Promise<SupplyInputsHealth> {
   const method = "moonsleep.supply_operations.workspace.inputs";
   const run = { run_id: ctx.run.id };
+  function snapshot(value: unknown): SupplyInputsHealth {
+    const { read, stalled, note } = asObject(value);
+    if (
+      (read !== "ok" && read !== "unavailable") ||
+      typeof note !== "string" ||
+      [...note].length > 500 ||
+      !Array.isArray(stalled) ||
+      stalled.length > 10 ||
+      stalled.some((item) => typeof item !== "string" || !item || [...item].length > 1000)
+    ) {
+      throw new Error("Invalid Supply inputs");
+    }
+    return { read, stalled, note };
+  }
   const saved = await ctx.invoke<{ inputs: unknown }>(method, run);
   if (saved.inputs !== null) {
-    const kept = inputsOf(saved.inputs);
-    if (!kept) throw new Error("Invalid supply inputs snapshot");
-    return kept;
+    return snapshot(saved.inputs);
   }
-  const result = await ctx.invoke<{ inputs: unknown }>(method, { ...run, inputs: await read() });
-  const sealed = inputsOf(result.inputs);
-  if (!sealed) throw new Error("Supply inputs snapshot was not sealed");
-  return sealed;
+  const result = await ctx.invoke<{ inputs: unknown }>(method, {
+    ...run,
+    inputs: snapshot(await read()),
+  });
+  if (result.inputs == null) throw new Error("Supply inputs snapshot was not sealed");
+  return snapshot(result.inputs);
 }
 
 /**
@@ -428,15 +442,22 @@ async function invokeOrFindHolder(
     if (!isIdempotencyPayloadMismatch(error)) {
       throw error;
     }
-    const holder = (await listRuns(ctx, {
-      job_definition_id: params.job_id,
-      idempotency_key: params.idempotency_key,
-      limit: 1,
-    }))[0];
-    if (!holder) {
+    const holder = (
+      await listRuns(ctx, {
+        job_definition_id: params.job_id,
+        idempotency_key: params.idempotency_key,
+        limit: 1,
+      })
+    )[0];
+    if (
+      !holder ||
+      !asString(holder.id) ||
+      (params.trigger_source === "moonsleep_supply_agent_turn" &&
+        canonicalJsonSha256(runJson(holder, "input_json")) !== canonicalJsonSha256(params.input))
+    ) {
       throw error;
     }
-    return { runId: asString(holder.id) || null, held: true };
+    return { runId: asString(holder.id), held: true };
   }
 }
 
@@ -515,10 +536,8 @@ export async function executeMoonSleepSupplyAgentTurn(
     },
     replyWaitMs: config.reply_wait_ms,
   });
-  let outboxText = "";
-  let outboxError: string | null = null;
+  let outboxText: string;
   try {
-    // Read only this run's outbox. The owner looks in the session first, then the workspace.
     outboxText = deps.readOutbox
       ? await deps.readOutbox()
       : (
@@ -528,15 +547,16 @@ export async function executeMoonSleepSupplyAgentTurn(
           })
         ).text;
     if (typeof outboxText !== "string") throw new Error("Missing outbox");
-  } catch (error) {
-    outboxError = `no outbox at ${outboxRelative}: ${errorMessage(error)}`;
+  } catch (cause) {
+    throw new Error("Supply outbox unavailable for " + ctx.run.id, { cause });
   }
-  const outbox = outboxText
-    ? parseMoonSleepSupplyAgentOutbox(outboxText)
-    : { entries: [], errors: [] };
+  const outbox = parseMoonSleepSupplyAgentOutbox(outboxText);
+  if (!outbox.entries.length || outbox.errors.length) {
+    throw new Error("Supply turn requires a complete outbox before reconciliation");
+  }
   const turnId = asString(asObject(turn.reply).turnId) || null;
   const decisions: Record<string, unknown>[] = [];
-  const errors = [...fromIntake.errors, ...(outboxError ? [outboxError] : []), ...outbox.errors];
+  const errors = [...fromIntake.errors, ...outbox.errors];
   const unrecorded: string[] = [];
   for (const entry of outbox.entries) {
     try {
@@ -562,6 +582,7 @@ export async function executeMoonSleepSupplyAgentTurn(
         max_attempts: 2,
         idempotency_key: `moonsleep:supply-agent-decision:${ctx.run.id}:${entry.record_id}`,
       });
+      if (!recorded.runId) throw new Error("Missing Supply decision admission");
       decisions.push({
         record_id: entry.record_id,
         decision_run_id: recorded.runId,
@@ -569,9 +590,7 @@ export async function executeMoonSleepSupplyAgentTurn(
         ...(recorded.held ? { admitted_earlier: true } : {}),
       });
     } catch (error) {
-      unrecorded.push(
-        `${entry.record_id}: ${errorMessage(error)}`,
-      );
+      unrecorded.push(`${entry.record_id}: ${errorMessage(error)}`);
     }
   }
   if (unrecorded.length > 0) {
@@ -645,7 +664,7 @@ async function recordReadingOnLoop(
     ctx.log.warn(
       `supply agent loop bookkeeping failed for ${params.loopId} (run ${ctx.run.id}): ${message}`,
     );
-    return { loop_id: params.loopId, error: message };
+    throw error;
   }
 }
 
@@ -668,12 +687,14 @@ export async function intakeIdsOfRecord(
     return null;
   }
   try {
-    const runs = (await listRuns(ctx, {
-      job_definition_id: intakeJobId,
-      record_id: recordId,
-      status: "completed",
-      limit: 5,
-    })).filter((run) => {
+    const runs = (
+      await listRuns(ctx, {
+        job_definition_id: intakeJobId,
+        record_id: recordId,
+        status: "completed",
+        limit: 5,
+      })
+    ).filter((run) => {
       const output = runJson(run, "output_json");
       return output.admitted === true || asString(output.skip_reason) === "outbound_history_only";
     });
@@ -1008,7 +1029,15 @@ function laterCursor(a: EventCursor, b: EventCursor): EventCursor {
 }
 
 function cursorOf(value: Record<string, unknown>, msKey: string, idsKey: string): EventCursor {
-  return { ms: Number(value[msKey]) || 0, ids: stringList(value[idsKey], 500) };
+  const ids = value[idsKey] ?? [];
+  if (
+    !Array.isArray(ids) ||
+    ids.length > EVENTS_INTAKE_PAGE * EVENTS_INTAKE_MAX_PAGES ||
+    ids.some((id) => typeof id !== "string" || !id || id !== id.trim() || id.length > 200)
+  ) {
+    throw new Error("Invalid Supply event cursor");
+  }
+  return { ms: Number(value[msKey]) || 0, ids: [...new Set<string>(ids)] };
 }
 
 function isAfter(run: Record<string, unknown>, cursor: EventCursor): boolean {
@@ -1053,11 +1082,11 @@ export async function executeMoonSleepSupplyAgentEvents(
   let previousRoundup = 0;
   // The intake runs still open at the newest pass: read by id, whenever they were created.
   let tracked: string[] | null = null;
-  for (const run of (await listRuns(ctx, {
+  for (const run of await listRuns(ctx, {
     job_definition_id: ctx.job.id,
     status: "completed",
     limit: 10,
-  }))) {
+  })) {
     if (asString(run.id) === ctx.run.id) {
       continue;
     }
@@ -1067,11 +1096,11 @@ export async function executeMoonSleepSupplyAgentEvents(
     tracked ??= stringList(output.pending_intake_ids, EVENTS_TRACKED_LIMIT);
   }
   // The turns this line admitted are the durable checkpoint: their inputs name what they were given.
-  for (const run of (await listRuns(ctx, {
+  for (const run of await listRuns(ctx, {
     job_definition_id: turnJobId,
     trigger_source: EVENTS_TRIGGER,
     limit: 10,
-  }))) {
+  })) {
     const input = runJson(run, "input_json");
     cursor = laterCursor(cursor, cursorOf(input, "event_cursor_ms", "event_cursor_ids"));
     previousRoundup = Math.max(previousRoundup, Number(input.roundup_ms) || 0);
@@ -1102,11 +1131,11 @@ export async function executeMoonSleepSupplyAgentEvents(
   // Open first, then completed: a run that completes between the two reads is in the scan or read by id.
   const open = new Set<string>();
   for (const status of RUN_OPEN_STATUSES) {
-    const runs = (await listRuns(ctx, {
+    const runs = await listRuns(ctx, {
       job_definition_id: intakeJobId,
       status,
       limit: EVENTS_OPEN_LIMIT,
-    }));
+    });
     for (const run of runs) {
       if (asString(run.id)) {
         open.add(asString(run.id));
@@ -1133,12 +1162,12 @@ export async function executeMoonSleepSupplyAgentEvents(
   };
   let reachedCursor = false;
   for (let page = 0; page < EVENTS_INTAKE_MAX_PAGES; page += 1) {
-    const runs = (await listRuns(ctx, {
+    const runs = await listRuns(ctx, {
       job_definition_id: intakeJobId,
       status: "completed",
       limit: EVENTS_INTAKE_PAGE,
       offset: page * EVENTS_INTAKE_PAGE,
-    }));
+    });
     for (const run of runs) {
       consider(run);
     }

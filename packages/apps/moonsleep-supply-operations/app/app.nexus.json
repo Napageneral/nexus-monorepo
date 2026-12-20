@@ -65,7 +65,8 @@
         "moonsleep.supply_operations.inspect",
         "records.get",
         "records.list"
-      ]
+      ],
+      "execution_profile_revision_id": "job_profile_adapter_projection_r1"
     },
     "moonsleep.supply_operations.turn_v1": {
       "script": "./jobs/turn.ts",
@@ -104,7 +105,8 @@
         "moonsleep.supply_operations.workspace.inputs",
         "moonsleep.supply_operations.workspace.outbox",
         "moonsleep.supply_operations.workspace.prepare"
-      ]
+      ],
+      "execution_profile_revision_id": "job_profile_agent_r1"
     },
     "moonsleep.supply_operations.agent_events_v1": {
       "script": "./jobs/agent-events.ts",
@@ -113,7 +115,8 @@
         "jobs.invoke",
         "jobs.runs.get",
         "jobs.runs.list"
-      ]
+      ],
+      "execution_profile_revision_id": "job_profile_adapter_projection_r1"
     },
     "moonsleep.supply_operations.agent_decision_v1": {
       "script": "./jobs/agent-decision.ts",
@@ -122,7 +125,8 @@
         "facets.attachments.get",
         "facets.attachments.revise",
         "graph.configurations.register"
-      ]
+      ],
+      "execution_profile_revision_id": "job_profile_adapter_projection_r1"
     }
   }
 }

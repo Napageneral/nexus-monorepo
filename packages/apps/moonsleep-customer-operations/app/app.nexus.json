@@ -90,6 +90,8 @@
           "execution_profile_revision_id": "job_profile_agent_r1",
           "runtime_method_allowlist": [
             "agents.dispatch",
+            "agents.sessions.bound.ensure",
+            "agents.sessions.bound.list",
             "agents.sessions.history",
             "agents.sessions.send",
             "agents.wait",
@@ -152,6 +154,8 @@
           "timeout_ms": 900000,
           "execution_profile_revision_id": "job_profile_agent_r1",
           "runtime_method_allowlist": [
+            "agents.sessions.bound.ensure",
+            "agents.sessions.bound.list",
             "agents.sessions.history",
             "agents.sessions.send",
             "agents.wait",
@@ -293,8 +297,15 @@
           "timeout_ms": 3600000,
           "execution_profile_revision_id": "job_profile_agent_r1",
           "runtime_method_allowlist": [
+            "agents.sessions.bound.ensure",
+            "agents.sessions.bound.get",
+            "agents.sessions.bound.list",
             "agents.sessions.history",
             "agents.sessions.send",
+            "agents.sessions.workspace.check",
+            "agents.sessions.workspace.outbox",
+            "agents.sessions.workspace.prepare",
+            "agents.sessions.workspace.read_marker",
             "agents.wait",
             "jobs.invoke",
             "jobs.list",

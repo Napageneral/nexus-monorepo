@@ -1,8 +1,6 @@
-import { isAuthErrorMessage, sessions, type SessionAccess } from "./runtime.js";
 import type { JobScriptContext } from "./runtime.js";
-import { MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
-import { asObject, asString, nonRetryable } from "./mail-evidence.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
+import { asObject, asString, nonRetryable } from "./mail-evidence.js";
 import {
   MOONSLEEP_CUSTOMER_INVESTIGATION_MODEL,
   MOONSLEEP_CUSTOMER_INVESTIGATION_PROMPT_VERSION,
@@ -26,6 +24,8 @@ import {
   type MoonSleepCounterpartyClass,
 } from "./moonsleep-customer-loops-contract.js";
 import { updateMoonSleepLoopState } from "./moonsleep-customer-loops.js";
+import { isAuthErrorMessage, sessions, type SessionAccess } from "./runtime.js";
+import { MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/;
 const IMMUTABLE_RECORD_ID = /^record_[0-9a-f]{64}$/;
@@ -66,7 +66,7 @@ const LIVE_TURN_SCAN_STATUSES = ["running", "queued"] as const;
 const AGENT_TURN_JOB_NAME = "internal.agent-turn.execute";
 const JOBS_LIST_LIMIT = 1000;
 /** Tool rows per conversation message, generously; the read window for the roll count. */
-const MAIN_SESSION_ROLL_READ_MULTIPLIER = 6;
+
 const TERMINAL_FAILURE_STATUSES = new Set(["failed", "quarantined", "dead", "cancelled"]);
 /**
  * The turn's own worker run is found by scanning the newest runs per terminal status: the runs list
@@ -504,18 +504,9 @@ export async function ensureMoonSleepCustomerAgentSession(params: {
     // Count the conversation, not the tool traffic: each turn adds several tool call/result rows,
     // and counting them rolled the main session six times in one day (2026-09-05), which resets
     // the agent's thread far sooner than "one agent that hears everything" intends.
-    const transcript = await params.store.listAgentSessionMessages(
-      existing.id,
-      MOONSLEEP_CUSTOMER_OPERATIONS_MAIN_SESSION_ROLL_AFTER_MESSAGES *
-        MAIN_SESSION_ROLL_READ_MULTIPLIER,
-    );
-    const conversationMessages = transcript.filter((message) => {
-      const role = asString(asObject(message).role);
-      return role === "user" || role === "assistant";
-    });
-    if (
-      conversationMessages.length >= MOONSLEEP_CUSTOMER_OPERATIONS_MAIN_SESSION_ROLL_AFTER_MESSAGES
-    ) {
+    const count = Number(existing.conversation_count);
+    if (!Number.isSafeInteger(count) || count < 0) throw new Error("missing session message count");
+    if (count >= MOONSLEEP_CUSTOMER_OPERATIONS_MAIN_SESSION_ROLL_AFTER_MESSAGES) {
       // Roll: the old generation stays readable; new turns start a fresh Codex thread.
       generation += 1;
       existing = undefined;

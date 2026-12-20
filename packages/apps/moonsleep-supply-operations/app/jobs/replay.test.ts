@@ -601,7 +601,7 @@ it("stops before claiming when acceptance history is malformed", async () => {
 
 it.each([1, 19])("serializes 19 local intake contenders over %i keys", async (keys) => {
   const { ctx, invoke } = intakeContext(alibabaRecord("rebecca", "PO ready"), "alibaba", {
-    skip_situation_dispatch: true,
+    skip_inactive_situation_dispatch: true,
   });
   ctx.job.name = "moonsleep.supply_operations.intake_v1";
   delete ctx.job.config.situation_job_id;

@@ -106,15 +106,21 @@ function scheduleReading(extra: Record<string, unknown> = {}) {
 describe("MoonSleep dedicated Supply Chain agent", () => {
   it("preserves job names and rejects missing input as a permanent error", async () => {
     expect(MOONSLEEP_SUPPLY_AGENT_TURN_JOB_NAME).toBe("moonsleep.supply_operations.agent_turn_v1");
-    expect(MOONSLEEP_SUPPLY_AGENT_EVENTS_JOB_NAME).toBe("moonsleep.supply_operations.agent_events_v1");
-    expect(MOONSLEEP_SUPPLY_AGENT_DECISION_JOB_NAME).toBe("moonsleep.supply_operations.agent_decision_v1");
+    expect(MOONSLEEP_SUPPLY_AGENT_EVENTS_JOB_NAME).toBe(
+      "moonsleep.supply_operations.agent_events_v1",
+    );
+    expect(MOONSLEEP_SUPPLY_AGENT_DECISION_JOB_NAME).toBe(
+      "moonsleep.supply_operations.agent_decision_v1",
+    );
     const ctx = context({});
     const result = executeMoonSleepSupplyAgentTurn(ctx);
     await expect(result).rejects.toMatchObject({
       message: "supply agent turn requires mode events, roundup or message",
       retryable: false,
     });
-    await expect(result).rejects.toSatisfy((error) => Object.getPrototypeOf(error) === Error.prototype);
+    await expect(result).rejects.toSatisfy(
+      (error) => Object.getPrototypeOf(error) === Error.prototype,
+    );
     expect(ctx.invoke).not.toHaveBeenCalled();
   });
 
@@ -160,11 +166,10 @@ describe("MoonSleep dedicated Supply Chain agent", () => {
     ]);
   });
 
-  it("finishes a turn whose agent wrote no outbox, and says so", async () => {
+  it("rejects completion on Supply outbox unavailable", async () => {
     const { store } = fakeStore();
-    const result = await executeMoonSleepSupplyAgentTurn(
-      context({ mode: "message", message: "Where is PO10-1?" }),
-      {
+    await expect(
+      executeMoonSleepSupplyAgentTurn(context({ mode: "message", message: "Where is PO10-1?" }), {
         store,
         runTurn: (async () => ({
           reply: { text: "PO10-1 sails October 13.", turnId: "turn-2", message: {} },
@@ -184,14 +189,8 @@ describe("MoonSleep dedicated Supply Chain agent", () => {
         inputsSnapshot: async (_ctx: JobScriptContext, read: () => Promise<SupplyInputsHealth>) =>
           read(),
         readInputs: async () => ({ read: "ok", stalled: [], note: "" }),
-      },
-    );
-    expect(result).toMatchObject({
-      outbox_entries: 0,
-      decisions: [],
-      reply: "PO10-1 sails October 13.",
-    });
-    expect((result.errors as string[])[0]).toMatch(/^no outbox at outbox\/jobrun-turn-1\.json/u);
+      }),
+    ).rejects.toThrow("Supply outbox unavailable");
   });
 
   it("keys each reading by the intake's ids, finds a reading an earlier attempt recorded, and retries a lost one", async () => {
@@ -230,7 +229,13 @@ describe("MoonSleep dedicated Supply Chain agent", () => {
           : { runs: [] };
       }
       if (method === "jobs.runs.list" && params.idempotency_key) {
-        return { runs: [{ id: "jobrun-decision-held" }] };
+        const sent = calls.find(
+          (call) =>
+            call.method === "jobs.invoke" && call.params.idempotency_key === params.idempotency_key,
+        );
+        return {
+          runs: [{ id: "jobrun-decision-held", input_json: JSON.stringify(sent?.params.input) }],
+        };
       }
       if (method === "jobs.invoke") {
         const input = params.input as { record_id: string };
@@ -383,7 +388,7 @@ describe("MoonSleep dedicated Supply Chain agent", () => {
     ).rejects.toThrow(/another message/u);
   });
 
-  it("reports loop bookkeeping it could not do, and still records the reading", async () => {
+  it("rejects completion on loops refused", async () => {
     const [entry] = parseMoonSleepSupplyAgentOutbox(JSON.stringify([scheduleReading()])).entries;
     const noActor = await executeMoonSleepSupplyAgentDecision(
       context(
@@ -396,20 +401,17 @@ describe("MoonSleep dedicated Supply Chain agent", () => {
       loop_id: "loop_surewal_12",
       skipped: "no loop actor in job configuration",
     });
-    const refused = await executeMoonSleepSupplyAgentDecision(
-      context(
-        { record_id: SCHEDULE, situation: entry.situation, envelope: entry.envelope },
-        vi.fn(async () => {
-          throw new Error("loops refused");
-        }) as never,
-        { loop_actor_entity_id: "entity-loop-actor" },
+    await expect(
+      executeMoonSleepSupplyAgentDecision(
+        context(
+          { record_id: SCHEDULE, situation: entry.situation, envelope: entry.envelope },
+          vi.fn(async () => {
+            throw new Error("loops refused");
+          }) as never,
+          { loop_actor_entity_id: "entity-loop-actor" },
+        ),
       ),
-    );
-    expect(refused).toMatchObject({ ok: true, decision: "needs_tyler" });
-    expect(refused.loop).toMatchObject({
-      loop_id: "loop_surewal_12",
-      error: expect.stringMatching(/refused/u),
-    });
+    ).rejects.toThrow("loops refused");
   });
 
   function intakeRun(
