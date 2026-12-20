@@ -34,37 +34,41 @@ export type ConfigState = {
   lastError: string | null;
 };
 
-export async function loadConfig(state: ConfigState) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  state.configLoading = true;
-  state.lastError = null;
-  try {
-    const res = await state.client.request<ConfigSnapshot>("config.get", {});
-    applyConfigSnapshot(state, res);
-  } catch (err) {
-    state.lastError = String(err);
-  } finally {
-    state.configLoading = false;
-  }
+export function loadConfig(state: ConfigState) {
+  return requestConfig(state, "config.get");
 }
 
-export async function loadConfigSchema(state: ConfigState) {
-  if (!state.client || !state.connected) {
+export function loadConfigSchema(state: ConfigState) {
+  return requestConfig(state, "config.schema");
+}
+
+const busyFlags = {
+  "config.get": "configLoading",
+  "config.schema": "configSchemaLoading",
+  "update.run": "updateRunning",
+} as const;
+
+async function requestConfig(state: ConfigState, method: keyof typeof busyFlags) {
+  if (!state.client || !state.connected || (method === "config.schema" && state.configSchemaLoading)) {
     return;
   }
-  if (state.configSchemaLoading) {
-    return;
+  const busy = busyFlags[method];
+  state[busy] = true;
+  if (method !== "config.schema") {
+    state.lastError = null;
   }
-  state.configSchemaLoading = true;
   try {
-    const res = await state.client.request<ConfigSchemaResponse>("config.schema", {});
-    applyConfigSchema(state, res);
+    if (method === "config.get") {
+      applyConfigSnapshot(state, await state.client.request<ConfigSnapshot>(method, {}));
+    } else if (method === "config.schema") {
+      applyConfigSchema(state, await state.client.request<ConfigSchemaResponse>(method, {}));
+    } else {
+      await state.client.request(method, { sessionId: state.applySessionKey });
+    }
   } catch (err) {
     state.lastError = String(err);
   } finally {
-    state.configSchemaLoading = false;
+    state[busy] = false;
   }
 }
 
@@ -82,13 +86,10 @@ export function applyConfigSnapshot(state: ConfigState, snapshot: ConfigSnapshot
       : snapshot.config && typeof snapshot.config === "object"
         ? serializeConfigForm(snapshot.config)
         : state.configRaw;
-  if (!state.configFormDirty || state.configFormMode === "raw") {
-    state.configRaw = rawFromSnapshot;
-  } else if (state.configForm) {
-    state.configRaw = serializeConfigForm(state.configForm);
-  } else {
-    state.configRaw = rawFromSnapshot;
-  }
+  state.configRaw =
+    state.configFormDirty && state.configFormMode !== "raw" && state.configForm
+      ? serializeConfigForm(state.configForm)
+      : rawFromSnapshot;
   state.configValid = typeof snapshot.valid === "boolean" ? snapshot.valid : null;
   state.configIssues = Array.isArray(snapshot.issues) ? snapshot.issues : [];
 
@@ -124,15 +125,9 @@ async function submitConfig(state: ConfigState, method: "config.set" | "config.a
       state.lastError = "Config hash missing; reload and retry.";
       return;
     }
-    if (method === "config.apply") {
-      await state.client.request(method, {
-        raw,
-        baseHash,
-        sessionId: state.applySessionKey,
-      });
-    } else {
-      await state.client.request(method, { raw, baseHash });
-    }
+    const params =
+      method === "config.apply" ? { raw, baseHash, sessionId: state.applySessionKey } : { raw, baseHash };
+    await state.client.request(method, params);
     state.configFormDirty = false;
     await loadConfig(state);
   } catch (err) {
@@ -142,21 +137,8 @@ async function submitConfig(state: ConfigState, method: "config.set" | "config.a
   }
 }
 
-export async function runUpdate(state: ConfigState) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  state.updateRunning = true;
-  state.lastError = null;
-  try {
-    await state.client.request("update.run", {
-      sessionId: state.applySessionKey,
-    });
-  } catch (err) {
-    state.lastError = String(err);
-  } finally {
-    state.updateRunning = false;
-  }
+export function runUpdate(state: ConfigState) {
+  return requestConfig(state, "update.run");
 }
 
 export function updateConfigFormValue(
@@ -164,18 +146,16 @@ export function updateConfigFormValue(
   path: Array<string | number>,
   value: unknown,
 ) {
-  const base = cloneConfigObject(state.configForm ?? state.configSnapshot?.config ?? {});
-  setPathValue(base, path, value);
-  state.configForm = base;
-  state.configFormDirty = true;
-  if (state.configFormMode === "form") {
-    state.configRaw = serializeConfigForm(base);
-  }
+  editConfigForm(state, (base) => setPathValue(base, path, value));
 }
 
 export function removeConfigFormValue(state: ConfigState, path: Array<string | number>) {
+  editConfigForm(state, (base) => removePathValue(base, path));
+}
+
+function editConfigForm(state: ConfigState, edit: (base: Record<string, unknown>) => void) {
   const base = cloneConfigObject(state.configForm ?? state.configSnapshot?.config ?? {});
-  removePathValue(base, path);
+  edit(base);
   state.configForm = base;
   state.configFormDirty = true;
   if (state.configFormMode === "form") {

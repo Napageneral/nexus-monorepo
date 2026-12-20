@@ -82,12 +82,9 @@ export async function loadChatHistory(state: ChatState) {
   }
 }
 
-function dataUrlToBase64(dataUrl: string): { content: string; mimeType: string } | null {
+function imageAttachment({ dataUrl }: ChatAttachment) {
   const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-  if (!match) {
-    return null;
-  }
-  return { mimeType: match[1], content: match[2] };
+  return match ? [{ type: "image", mimeType: match[1], content: match[2] }] : [];
 }
 
 export async function sendChatMessage(
@@ -143,21 +140,7 @@ export async function sendChatMessage(
   state.chatStreamStartedAt = now;
 
   // Convert attachments to API format
-  const apiAttachments = hasAttachments
-    ? attachments
-        .map((att) => {
-          const parsed = dataUrlToBase64(att.dataUrl);
-          if (!parsed) {
-            return null;
-          }
-          return {
-            type: "image",
-            mimeType: parsed.mimeType,
-            content: parsed.content,
-          };
-        })
-        .filter((a): a is NonNullable<typeof a> => a !== null)
-    : undefined;
+  const apiAttachments = hasAttachments ? attachments.flatMap(imageAttachment) : undefined;
 
   try {
     await state.client.request("agents.conversations.send", {
@@ -211,20 +194,14 @@ export async function abortChatRun(state: ChatState): Promise<boolean> {
 }
 
 export function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
-  if (!payload) {
-    return null;
-  }
-  if (!shouldAcceptChatEvent(state, payload)) {
+  if (!payload || !shouldAcceptChatEvent(state, payload)) {
     return null;
   }
 
   // Final from another run (e.g. sub-agent announce): refresh history to show new message.
   // See https://github.com/nexus/nexus/issues/1909
   if (payload.runId && state.chatRunId && payload.runId !== state.chatRunId) {
-    if (payload.state === "final") {
-      return "final";
-    }
-    return null;
+    return payload.state === "final" ? "final" : null;
   }
 
   if (payload.state === "delta") {
@@ -235,19 +212,13 @@ export function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
         state.chatStream = next;
       }
     }
-  } else if (payload.state === "final") {
+  } else if (payload.state === "final" || payload.state === "aborted" || payload.state === "error") {
     state.chatStream = null;
     state.chatRunId = null;
     state.chatStreamStartedAt = null;
-  } else if (payload.state === "aborted") {
-    state.chatStream = null;
-    state.chatRunId = null;
-    state.chatStreamStartedAt = null;
-  } else if (payload.state === "error") {
-    state.chatStream = null;
-    state.chatRunId = null;
-    state.chatStreamStartedAt = null;
-    state.lastError = payload.errorMessage ?? "chat error";
+    if (payload.state === "error") {
+      state.lastError = payload.errorMessage ?? "chat error";
+    }
   }
   return payload.state;
 }

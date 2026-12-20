@@ -20,10 +20,7 @@ const textCache = new WeakMap<object, string | null>();
 const thinkingCache = new WeakMap<object, string | null>();
 
 function looksLikeEnvelopeHeader(header: string): boolean {
-  if (/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z\b/.test(header)) {
-    return true;
-  }
-  if (/\d{4}-\d{2}-\d{2} \d{2}:\d{2}\b/.test(header)) {
+  if (/\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}Z| \d{2}:\d{2})\b/.test(header)) {
     return true;
   }
   return ENVELOPE_CHANNELS.some((label) => header.startsWith(`${label} `));
@@ -31,14 +28,7 @@ function looksLikeEnvelopeHeader(header: string): boolean {
 
 export function stripEnvelope(text: string): string {
   const match = text.match(ENVELOPE_PREFIX);
-  if (!match) {
-    return text;
-  }
-  const header = match[1] ?? "";
-  if (!looksLikeEnvelopeHeader(header)) {
-    return text;
-  }
-  return text.slice(match[0].length);
+  return match && looksLikeEnvelopeHeader(match[1]) ? text.slice(match[0].length) : text;
 }
 
 export function extractText(message: unknown): string | null {
@@ -51,17 +41,25 @@ export function extractText(message: unknown): string | null {
   return role === "assistant" ? stripThinkingTags(text) : stripEnvelope(text);
 }
 
-export function extractTextCached(message: unknown): string | null {
+function cached(
+  cache: WeakMap<object, string | null>,
+  message: unknown,
+  extract: (message: unknown) => string | null,
+) {
   if (!message || typeof message !== "object") {
-    return extractText(message);
+    return extract(message);
   }
-  const obj = message;
-  if (textCache.has(obj)) {
-    return textCache.get(obj) ?? null;
+  const previous = cache.get(message);
+  if (previous !== undefined) {
+    return previous;
   }
-  const value = extractText(message);
-  textCache.set(obj, value);
+  const value = extract(message);
+  cache.set(message, value);
   return value;
+}
+
+export function extractTextCached(message: unknown): string | null {
+  return cached(textCache, message, extractText);
 }
 
 export function extractThinking(message: unknown): string | null {
@@ -96,16 +94,7 @@ export function extractThinking(message: unknown): string | null {
 }
 
 export function extractThinkingCached(message: unknown): string | null {
-  if (!message || typeof message !== "object") {
-    return extractThinking(message);
-  }
-  const obj = message;
-  if (thinkingCache.has(obj)) {
-    return thinkingCache.get(obj) ?? null;
-  }
-  const value = extractThinking(message);
-  thinkingCache.set(obj, value);
-  return value;
+  return cached(thinkingCache, message, extractThinking);
 }
 
 export function extractRawText(message: unknown): string | null {
@@ -116,22 +105,13 @@ export function extractRawText(message: unknown): string | null {
   }
   if (Array.isArray(content)) {
     const parts = content
-      .map((p) => {
-        const item = p as Record<string, unknown>;
-        if (item.type === "text" && typeof item.text === "string") {
-          return item.text;
-        }
-        return null;
-      })
-      .filter((v): v is string => typeof v === "string");
+      .map((item) => item.type === "text" && typeof item.text === "string" ? item.text : null)
+      .filter((text): text is string => text !== null);
     if (parts.length > 0) {
       return parts.join("\n");
     }
   }
-  if (typeof m.text === "string") {
-    return m.text;
-  }
-  return null;
+  return typeof m.text === "string" ? m.text : null;
 }
 
 export function formatReasoningMarkdown(text: string): string {
