@@ -28,7 +28,7 @@ format includes surrounding source lines.
 
 ## How to read a finding
 
-The registry is a byte copy of [MoonSleep draft #8947](https://github.com/caseychuping1/moonsleep-v1/blob/47a97602fcefdfa0996629c4bcaaf4dd7702ede8/scripts/canonical_vocabulary.json)
+The registry is a byte copy of [MoonSleep draft #8947](https://github.com/caseychuping1/moonsleep-v1/blob/bc010ddd268fe9001c2e01d4b8e685752a9aef7e/scripts/canonical_vocabulary.json)
 based on [draft #8922](https://github.com/caseychuping1/moonsleep-v1/pull/8922).
 Review the owner’s current policy first. When synchronizing, review changes to the
 registry and update the pinned digest and examples together.
@@ -36,7 +36,7 @@ registry and update the pinned digest and examples together.
 | Proposed wording | When it applies |
 | --- | --- |
 | Channel → Conversation | Communications containers. Preserve provider IDs, release channels, commerce and sales channels. |
-| Loop → Task | Open work. Customer Service retains Loop. Nex lacks withdrawn. Never convert it to closed. |
+| Loop → Task | Open work. Customer Service retains Loop. Only MoonSleep’s native `communication_state` has all four states (`open`, `closed`, `superseded`, `withdrawn`). Nex Loop (Task) states are `open`, `closed` and `superseded`. Nex records `withdrawn` only in `closure_basis.resolution`. Preserve the original evidence and state history. Never infer closure from a source state. |
 | Facet definition → Property definition | Versioned configurable schemas. Keep search filters and taxonomy separate. |
 | Facet attachment → Property value | Values tied to exact definition versions. Email, file and photo attachments remain separate. |
 | Assignment → Allocation | Measured applications to a duty revision. Preserve RBAC, staffing, group membership and experiment assignments. |

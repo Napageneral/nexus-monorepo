@@ -12,10 +12,10 @@ function suggestions(text, path = 'design.md') {
   return review(path, 1, text).map(row => row.suggestion);
 }
 
-test('registry bytes match MoonSleep #8947 at 47a97602fc', () => {
+test('registry bytes match MoonSleep #8947 at bc010ddd26', () => {
   const bytes = readFileSync(new URL('./canonical-vocabulary.json', import.meta.url));
   assert.equal(createHash('sha256').update(bytes).digest('hex'),
-    '1c19c01e735d50271fbb3f38d5aa387a5bc43987123b681ec1417a039963874b');
+    '65e63f26048fcaaad28116fb74af98c55396fdefcb1fec2b4135cf9a32f23021');
 });
 
 for (const [term, use] of Object.entries({
@@ -39,7 +39,8 @@ for (const name of [
 
 test('Task advice carries state and closure constraints', () => {
   const [task] = review('new.ts', 5, 'pendingLoop');
-  assert.match(task.warning, /Nex graph lacks withdrawn/);
+  assert.match(task.warning, /only to MoonSleep native communication_state/);
+  assert.match(task.warning, /withdrawn only in closure_basis\.resolution/);
   assert.match(task.scope, /Customer Service retains Loop/);
   assert.deepEqual(registry.renames.Loop.states, ['open', 'closed', 'superseded', 'withdrawn']);
 });

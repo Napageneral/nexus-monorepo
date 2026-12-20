@@ -14,7 +14,7 @@
       "scope": "Open work with a waiting party. Preserve the request, respondent, predecessor and closure evidence. Customer Service retains Loop for an open customer matter.",
       "policy": ["docs/language.md", "docs/systems/customer-service/language.md"],
       "states": ["open", "closed", "superseded", "withdrawn"],
-      "warning": "The Nex graph lacks withdrawn. Never map withdrawal to closed or combine state histories without parity.",
+      "warning": "The four states apply only to MoonSleep native communication_state. Nex Loop (Task) states are open, closed and superseded. Nex records withdrawn only in closure_basis.resolution. Preserve the original evidence and state history. Never infer closure from a source state.",
       "allow_before": ["customer service", "customer", "customer ops", "customer support", "customer's", "customer’s", "event", "for", "while", "end", "feedback", "retry", "infinite", "nested", "main", "running", "control", "asyncio", "polling", "game", "render", "in the"],
       "allow_paths": ["docs/systems/customer-service/*", "docs/customer-comms/*", "customer_service/*", "customer-service/*", "CustomerService*.tsx"]
     },
