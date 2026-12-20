@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -472,25 +473,25 @@ func (c *Client) GetBalance(ctx context.Context, providerAccountIDs []string) (A
 	if err := validateRequestCollection("provider_account_ids", providerAccountIDs); err != nil {
 		return AccountsResult{}, err
 	}
-	options := map[string]any{}
-	if len(providerAccountIDs) > 0 {
-		options["account_ids"] = providerAccountIDs
-	}
-	return c.getAccountsAtEndpoint(ctx, "/accounts/balance/get", options)
+	return c.getAccountsAtEndpoint(ctx, "/accounts/balance/get", providerAccountIDs)
 }
 
-func (c *Client) getAccountsAtEndpoint(ctx context.Context, endpoint string, options map[string]any) (AccountsResult, error) {
+func (c *Client) accountPayload(ids []string) map[string]any {
+	payload := map[string]any{"access_token": c.accessToken}
+	if len(ids) > 0 {
+		payload["options"] = map[string]any{"account_ids": ids}
+	}
+	return payload
+}
+
+func (c *Client) getAccountsAtEndpoint(ctx context.Context, endpoint string, ids []string) (AccountsResult, error) {
 	if err := c.validateItemCredential(); err != nil {
 		return AccountsResult{}, err
-	}
-	payload := map[string]any{"access_token": c.accessToken}
-	if len(options) > 0 {
-		payload["options"] = options
 	}
 	var response struct {
 		Accounts []providerAccount `json:"accounts"`
 	}
-	raw, evidence, err := c.post(ctx, endpoint, payload, &response)
+	raw, evidence, err := c.post(ctx, endpoint, c.accountPayload(ids), &response)
 	if err != nil {
 		return AccountsResult{}, err
 	}
@@ -558,17 +559,13 @@ func (c *Client) GetLiabilities(ctx context.Context, providerAccountIDs []string
 	if err := validateRequestCollection("provider_account_ids", providerAccountIDs); err != nil {
 		return LiabilitiesResult{}, err
 	}
-	payload := map[string]any{"access_token": c.accessToken}
-	if len(providerAccountIDs) > 0 {
-		payload["options"] = map[string]any{"account_ids": providerAccountIDs}
-	}
 	var response struct {
 		Accounts    []providerAccount `json:"accounts"`
 		Liabilities struct {
 			Credit []providerCreditLiability `json:"credit"`
 		} `json:"liabilities"`
 	}
-	raw, evidence, err := c.post(ctx, "/liabilities/get", payload, &response)
+	raw, evidence, err := c.post(ctx, "/liabilities/get", c.accountPayload(providerAccountIDs), &response)
 	if err != nil {
 		return LiabilitiesResult{}, err
 	}
@@ -637,9 +634,6 @@ func (c *Client) GetLiabilities(ctx context.Context, providerAccountIDs []string
 			MinimumPaymentAmount:   minimumPayment,
 			NextPaymentDueDate:     provider.NextPaymentDueDate,
 		})
-	}
-	if credit == nil {
-		credit = []CreditLiability{}
 	}
 	return LiabilitiesResult{
 		Evidence:           evidence,
@@ -741,9 +735,6 @@ func (c *Client) ProbeInstitutionCoverage(ctx context.Context, request Instituti
 	if count == 0 {
 		count = maxInstitutionSearchCount
 	}
-	if count < 1 || count > maxInstitutionSearchCount {
-		return InstitutionCoverageResult{}, fmt.Errorf("count must be between 1 and %d", maxInstitutionSearchCount)
-	}
 	var response struct {
 		Institutions []providerInstitution `json:"institutions"`
 	}
@@ -772,13 +763,9 @@ func (c *Client) ProbeInstitutionCoverage(ctx context.Context, request Instituti
 
 func buildInstitutionCoverage(institution providerInstitution, requested []string, evidence SourceEvidence, raw json.RawMessage) InstitutionCoverage {
 	supported := normalizedStrings(institution.Products)
-	supportedSet := make(map[string]struct{}, len(supported))
-	for _, product := range supported {
-		supportedSet[product] = struct{}{}
-	}
 	missing := make([]string, 0)
 	for _, product := range requested {
-		if _, ok := supportedSet[product]; !ok {
+		if _, ok := slices.BinarySearch(supported, product); !ok {
 			missing = append(missing, product)
 		}
 	}

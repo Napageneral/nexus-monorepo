@@ -39,22 +39,10 @@ function normalizedDomain(value: unknown): string {
   return domain;
 }
 
-function parseAddresses(value: unknown): string[] {
-  const text = asString(value).toLowerCase();
-  if (!text) {
-    return [];
-  }
-  return Array.from(text.matchAll(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+/g), (match) =>
-    match[0].replace(/[>,;]+$/g, ""),
-  );
-}
-
 function senderDomains(record: GmailRecord): string[] {
-  const metadata = asObject(record.metadata);
-  return parseAddresses(metadata.from)
-    .map((address) => address.slice(address.lastIndexOf("@") + 1))
-    .map(normalizedDomain)
-    .filter(Boolean);
+  const text = asString(asObject(record.metadata).from).toLowerCase();
+  const matches = text.matchAll(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@([a-z0-9.-]+)/g);
+  return Array.from(matches, (match) => normalizedDomain(match[1])).filter(Boolean);
 }
 
 export function moonSleepClaimsGmailThreadId(record: GmailRecord): string {
@@ -98,21 +86,20 @@ export function moonSleepClaimsSourceAdmission(
     return null;
   }
   const threadId = moonSleepClaimsGmailThreadId(record);
+  const admit = (
+    admission_basis: MoonSleepClaimsAdmissionBasis,
+    admission_reference: string,
+  ): MoonSleepClaimsSourceAdmission => ({
+    admission_basis,
+    admission_reference,
+    source_record_id: sourceRecordId,
+    gmail_thread_id: threadId || null,
+  });
   if (scope.includedSourceRecordIds.has(sourceRecordId)) {
-    return {
-      admission_basis: "explicit_source_record",
-      admission_reference: sourceRecordId,
-      source_record_id: sourceRecordId,
-      gmail_thread_id: threadId || null,
-    };
+    return admit("explicit_source_record", sourceRecordId);
   }
   if (threadId && scope.includedThreadIds.has(threadId)) {
-    return {
-      admission_basis: "explicit_thread",
-      admission_reference: threadId,
-      source_record_id: sourceRecordId,
-      gmail_thread_id: threadId,
-    };
+    return admit("explicit_thread", threadId);
   }
   const matchedDomain = senderDomains(record).find((senderDomain) =>
     [...scope.partnerSenderDomains].some(
@@ -120,12 +107,5 @@ export function moonSleepClaimsSourceAdmission(
         senderDomain === partnerDomain || senderDomain.endsWith(`.${partnerDomain}`),
     ),
   );
-  return matchedDomain
-    ? {
-        admission_basis: "partner_sender_domain",
-        admission_reference: matchedDomain,
-        source_record_id: sourceRecordId,
-        gmail_thread_id: threadId || null,
-      }
-    : null;
+  return matchedDomain ? admit("partner_sender_domain", matchedDomain) : null;
 }

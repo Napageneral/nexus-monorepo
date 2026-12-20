@@ -311,11 +311,11 @@ export function projectPartnerWorkspace(input: {
 
   const reviewQueue: ReviewItem[] = [];
   const projectedMessages = new Map<string, ProjectedMessage>();
-  const sortedRecords = [...records.values()].sort(
-    (left, right) =>
-      timestamp(left.observed_at) - timestamp(right.observed_at) ||
-      left.source_record_id.localeCompare(right.source_record_id),
-  );
+  function byObservation(left: CommunicationRecord, right: CommunicationRecord) {
+    return timestamp(left.observed_at) - timestamp(right.observed_at) ||
+      left.source_record_id.localeCompare(right.source_record_id);
+  }
+  const sortedRecords = [...records.values()].sort(byObservation);
 
   for (const record of sortedRecords) {
     const identity = identities.get(record.source_record_id);
@@ -444,11 +444,7 @@ export function projectPartnerWorkspace(input: {
     }
     const evidence = loop.evidence_source_record_ids
       .map((sourceRecordId) => projectedMessages.get(sourceRecordId)!)
-      .sort(
-        (left, right) =>
-          timestamp(left.observed_at) - timestamp(right.observed_at) ||
-          left.source_record_id.localeCompare(right.source_record_id),
-      );
+      .sort(byObservation);
     projectedLoops.push({
       ...loop,
       evidence_source_record_ids: [...loop.evidence_source_record_ids],
@@ -465,6 +461,7 @@ export function projectPartnerWorkspace(input: {
   );
 
   const nativeThreadMessages = new Map<string, ProjectedMessage[]>();
+  const entityMessages = new Map<string, ProjectedMessage[]>();
   for (const message of projectedMessages.values()) {
     const key = nativeThreadKey(message);
     const messages = nativeThreadMessages.get(key) ?? [];
@@ -473,6 +470,10 @@ export function projectPartnerWorkspace(input: {
     }
     messages.push(message);
     nativeThreadMessages.set(key, messages);
+
+    const entity = entityMessages.get(message.canonical_entity_id) ?? [];
+    entity.push(message);
+    entityMessages.set(message.canonical_entity_id, entity);
   }
 
   const nativeThreads = [...nativeThreadMessages.entries()].map(([key, messages]) => {
@@ -505,12 +506,6 @@ export function projectPartnerWorkspace(input: {
       left.native_thread_key.localeCompare(right.native_thread_key),
   );
 
-  const entityMessages = new Map<string, ProjectedMessage[]>();
-  for (const message of projectedMessages.values()) {
-    const messages = entityMessages.get(message.canonical_entity_id) ?? [];
-    messages.push(message);
-    entityMessages.set(message.canonical_entity_id, messages);
-  }
   const entityTimelines = [...entityMessages.entries()]
     .map(([canonicalEntityId, messages]) => ({
       canonical_entity_id: canonicalEntityId,
