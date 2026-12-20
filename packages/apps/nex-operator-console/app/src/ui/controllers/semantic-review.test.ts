@@ -430,8 +430,7 @@ describe("semantic review controller", () => {
 
     await completeSemanticReviewBatch(state);
 
-    expect(request.mock.calls[0]?.[0]).toBe("memory.calibration.batches.complete");
-    expect(request.mock.calls[0]?.[1]).toMatchObject({
+    expect(request).toHaveBeenNthCalledWith(1, "memory.calibration.batches.complete", {
       batchId: "batch-1",
       completedBy: "operator:tyler",
     });

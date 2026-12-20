@@ -607,7 +607,7 @@ export async function loadSemanticReviewItem(
   }
 }
 
-function decodeBase64(value: string): Uint8Array {
+function decodeBase64(value: string) {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
