@@ -1,7 +1,30 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import type { PublishAdapterReleaseParams, PublishAdapterReleaseResult } from "./publish-adapter-release.js";
+import type { FrontdoorStore } from "./frontdoor-store.js";
+
+export type PublishReleaseParams = {
+  store: FrontdoorStore;
+  packageRoot: string;
+  tarballPath: string;
+  targetOs?: string;
+  targetArch?: string;
+  channel?: string;
+  publishedAtMs?: number;
+};
+
+export type PublishReleaseResult = {
+  ok: true;
+  package_id: string;
+  version: string;
+  release_id: string;
+  variant_id: string;
+  target_os: string;
+  target_arch: string;
+  tarball_path: string;
+  sha256: string;
+  size_bytes: number;
+};
 
 export type AppManifestRequirementRef = {
   id?: string;
@@ -50,7 +73,7 @@ function validateHostingPolicy(hosting: AppManifestHosting | undefined, manifest
 }
 
 export function readReleaseArtifact(
-  params: PublishAdapterReleaseParams,
+  params: PublishReleaseParams,
   packageType: "app" | "adapter",
 ) {
   const packageRoot = path.resolve(params.packageRoot);
@@ -95,7 +118,7 @@ export function readReleaseArtifact(
 
 type ReleaseArtifact = ReturnType<typeof readReleaseArtifact>;
 
-export function saveRelease(params: PublishAdapterReleaseParams, artifact: ReleaseArtifact) {
+export function saveRelease(params: PublishReleaseParams, artifact: ReleaseArtifact) {
   const { releaseId, packageId, version, manifestPath } = artifact;
   params.store.upsertPackageRelease({
     releaseId,
@@ -109,10 +132,10 @@ export function saveRelease(params: PublishAdapterReleaseParams, artifact: Relea
 }
 
 export function saveVariant(
-  params: PublishAdapterReleaseParams,
+  params: PublishReleaseParams,
   artifact: ReleaseArtifact,
   digest: string,
-): PublishAdapterReleaseResult {
+): PublishReleaseResult {
   const { variantId, releaseId, targetOs, targetArch, tarballPath, stats, packageId, version } = artifact;
   params.store.upsertPackageReleaseVariant({
     variantId,

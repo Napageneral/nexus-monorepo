@@ -3,31 +3,12 @@ import {
   saveRelease,
   saveVariant,
   sha256,
+  type PublishReleaseParams,
+  type PublishReleaseResult,
 } from "./release-artifact.js";
-import { FrontdoorStore } from "./frontdoor-store.js";
 
-export type PublishAdapterReleaseParams = {
-  store: FrontdoorStore;
-  packageRoot: string;
-  tarballPath: string;
-  targetOs?: string;
-  targetArch?: string;
-  channel?: string;
-  publishedAtMs?: number;
-};
-
-export type PublishAdapterReleaseResult = {
-  ok: true;
-  package_id: string;
-  version: string;
-  release_id: string;
-  variant_id: string;
-  target_os: string;
-  target_arch: string;
-  tarball_path: string;
-  sha256: string;
-  size_bytes: number;
-};
+export type PublishAdapterReleaseParams = PublishReleaseParams;
+export type PublishAdapterReleaseResult = PublishReleaseResult;
 
 export async function publishAdapterRelease(
   params: PublishAdapterReleaseParams,

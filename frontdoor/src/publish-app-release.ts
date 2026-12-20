@@ -5,31 +5,13 @@ import {
   sha256,
   type AppManifestRequirementRef,
   type AppManifestRequires,
+  type PublishReleaseParams,
+  type PublishReleaseResult,
 } from "./release-artifact.js";
-import { FrontdoorStore } from "./frontdoor-store.js";
 import { syncProductFromManifest, type ProductSyncResult } from "./product-sync.js";
 
-export type PublishAppReleaseParams = {
-  store: FrontdoorStore;
-  packageRoot: string;
-  tarballPath: string;
-  targetOs?: string;
-  targetArch?: string;
-  channel?: string;
-  publishedAtMs?: number;
-};
-
-export type PublishAppReleaseResult = {
-  ok: true;
-  package_id: string;
-  version: string;
-  release_id: string;
-  variant_id: string;
-  target_os: string;
-  target_arch: string;
-  tarball_path: string;
-  sha256: string;
-  size_bytes: number;
+export type PublishAppReleaseParams = PublishReleaseParams;
+export type PublishAppReleaseResult = PublishReleaseResult & {
   product_sync: ProductSyncResult;
 };
 
