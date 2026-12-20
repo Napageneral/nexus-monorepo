@@ -6,6 +6,15 @@ import type {
   ContainerKind,
 } from "./protocol.js";
 
+type Route = "sender" | "receiver" | "thread" | "space";
+
+function setRoute(routing: AdapterInboundRecord["routing"], field: Route, id: string, name?: string) {
+  routing[`${field}_id`] = id;
+  if (name) {
+    routing[`${field}_name`] = name;
+  }
+}
+
 export class RecordBuilder {
   private record: AdapterInboundRecord;
 
@@ -49,18 +58,12 @@ export class RecordBuilder {
   }
 
   withSender(senderID: string, senderName?: string): this {
-    this.record.routing.sender_id = senderID;
-    if (senderName) {
-      this.record.routing.sender_name = senderName;
-    }
+    setRoute(this.record.routing, "sender", senderID, senderName);
     return this;
   }
 
   withReceiver(receiverID: string, receiverName?: string): this {
-    this.record.routing.receiver_id = receiverID;
-    if (receiverName) {
-      this.record.routing.receiver_name = receiverName;
-    }
+    setRoute(this.record.routing, "receiver", receiverID, receiverName);
     return this;
   }
 
@@ -99,18 +102,12 @@ export class RecordBuilder {
   }
 
   withThread(threadID: string, threadName?: string): this {
-    this.record.routing.thread_id = threadID;
-    if (threadName) {
-      this.record.routing.thread_name = threadName;
-    }
+    setRoute(this.record.routing, "thread", threadID, threadName);
     return this;
   }
 
   withSpace(spaceID: string, spaceName?: string): this {
-    this.record.routing.space_id = spaceID;
-    if (spaceName) {
-      this.record.routing.space_name = spaceName;
-    }
+    setRoute(this.record.routing, "space", spaceID, spaceName);
     return this;
   }
 
@@ -121,33 +118,23 @@ export class RecordBuilder {
   }
 
   withAttachment(attachment: Attachment): this {
-    if (!this.record.payload.attachments) {
-      this.record.payload.attachments = [];
-    }
-    this.record.payload.attachments.push(attachment);
+    (this.record.payload.attachments ||= []).push(attachment);
     return this;
   }
 
   withRecipient(recipientID: string): this {
-    if (!this.record.payload.recipients) {
-      this.record.payload.recipients = [];
-    }
-    this.record.payload.recipients.push(recipientID);
+    (this.record.payload.recipients ||= []).push(recipientID);
     return this;
   }
 
   withMetadata(key: string, value: unknown): this {
-    if (!this.record.payload.metadata) {
-      this.record.payload.metadata = {};
-    }
+    this.record.payload.metadata ||= {};
     this.record.payload.metadata[key] = value;
     return this;
   }
 
   withRoutingMetadata(key: string, value: unknown): this {
-    if (!this.record.routing.metadata) {
-      this.record.routing.metadata = {};
-    }
+    this.record.routing.metadata ||= {};
     this.record.routing.metadata[key] = value;
     return this;
   }

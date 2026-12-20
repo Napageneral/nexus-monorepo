@@ -22,89 +22,18 @@ export function chunkText(text: string, limit: number): string[] {
     return [text];
   }
 
-  type Segment =
-    | { kind: "text"; content: string }
-    | { kind: "fence"; open: string; body: string; close: string };
-
-  const segments: Segment[] = [];
-
-  const lines = text.split("\n");
-  let outside = "";
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
-  let openLine = "";
-  let body = "";
-
-  const flushOutside = () => {
-    if (outside) {
-      segments.push({ kind: "text", content: outside });
-      outside = "";
-    }
-  };
-
-  const isFenceLine = (lineNoNL: string) => {
-    const trimmed = lineNoNL.replace(/^[ \t]+/u, "");
-    if (!trimmed.startsWith("```") && !trimmed.startsWith("~~~")) {
-      return null;
-    }
-    const ch = trimmed[0]!;
-    let n = 0;
-    while (n < trimmed.length && trimmed[n] === ch) {
-      n++;
-    }
-    return { ch, n };
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const lineNoNL = lines[i] ?? "";
-    const fullLine = i < lines.length - 1 ? `${lineNoNL}\n` : lineNoNL;
-
-    const fence = isFenceLine(lineNoNL);
-    if (!inFence) {
-      if (fence) {
-        flushOutside();
-        inFence = true;
-        fenceChar = fence.ch;
-        fenceLen = fence.n;
-        openLine = fullLine;
-        body = "";
-        continue;
-      }
-      outside += fullLine;
-      continue;
-    }
-
-    if (fence && fence.ch === fenceChar && fence.n >= fenceLen) {
-      const closeLine = fullLine;
-      segments.push({ kind: "fence", open: openLine, body, close: closeLine });
-      inFence = false;
-      fenceChar = "";
-      fenceLen = 0;
-      openLine = "";
-      body = "";
-      continue;
-    }
-
-    body += fullLine;
-  }
-
-  if (inFence) {
-    // Unclosed fence: close it so chunking doesn't corrupt markdown for the rest of the message.
-    const closeLine = `${fenceChar.repeat(Math.max(3, fenceLen))}\n`;
-    segments.push({ kind: "fence", open: openLine, body, close: closeLine });
-  } else {
-    flushOutside();
-  }
-
+  const lines = (value: string) => value.split(/(?<=\n)/u);
   const chunks: string[] = [];
   let current = "";
 
-  const pushCurrent = () => {
-    const out = current.replace(/[ ]+$/u, "");
+  const push = (chunk: string) => {
+    const out = chunk.replace(/[ ]+$/u, "");
     if (out) {
       chunks.push(out);
     }
+  };
+  const pushCurrent = () => {
+    push(current);
     current = "";
   };
 
@@ -131,84 +60,70 @@ export function chunkText(text: string, limit: number): string[] {
     }
   };
 
-  const splitFence = (open: string, bodyText: string, close: string): string[] => {
-    const overhead = open.length + close.length;
-    const maxBody = limit - overhead;
-    if (maxBody <= 0) {
-      return [`${open}${bodyText}${close}`];
-    }
-
-    const parts: string[] = [];
-    const bodyLines = bodyText.split("\n");
-    let buf = "";
-    const flush = () => {
-      if (!buf) {
-        return;
-      }
-      parts.push(buf);
-      buf = "";
-    };
-
-    for (let i = 0; i < bodyLines.length; i++) {
-      const lineNoNL = bodyLines[i] ?? "";
-      const line = i < bodyLines.length - 1 ? `${lineNoNL}\n` : lineNoNL;
-
-      if (line.length > maxBody) {
-        flush();
-        let remaining = line;
-        while (remaining.length > 0) {
-          const take = Math.min(maxBody, remaining.length);
-          parts.push(remaining.slice(0, take));
-          remaining = remaining.slice(take);
-        }
-        continue;
-      }
-
-      if (buf.length + line.length > maxBody && buf) {
-        flush();
-      }
-      buf += line;
-    }
-    flush();
-
-    return parts.filter(Boolean).map((p) => `${open}${p}${close}`);
-  };
-
-  for (const seg of segments) {
-    if (seg.kind === "text") {
-      appendText(seg.content);
-      continue;
-    }
-
-    const fullLen = seg.open.length + seg.body.length + seg.close.length;
-    if (fullLen > limit) {
-      // Large fences get emitted as their own standalone chunks.
-      if (current) {
+  const appendFence = (open: string, body: string, close: string) => {
+    const size = open.length + body.length + close.length;
+    if (size <= limit) {
+      if (current.length + size > limit) {
         pushCurrent();
       }
-      const fenceChunks = splitFence(seg.open, seg.body, seg.close);
-      for (const c of fenceChunks) {
-        const out = c.replace(/[ ]+$/u, "");
-        if (out) {
-          chunks.push(out);
-        }
+      current += open + body + close;
+      return;
+    }
+
+    // Large fences get emitted as their own standalone chunks.
+    pushCurrent();
+    const maxBody = limit - (open.length + close.length);
+    if (maxBody <= 0) {
+      push(open + body + close);
+      return;
+    }
+
+    let buffer = "";
+    const flush = () => {
+      if (buffer) {
+        push(open + buffer + close);
+        buffer = "";
       }
+    };
+    for (let line of lines(body)) {
+      if (buffer.length + line.length > maxBody) {
+        flush();
+      }
+      if (line.length > maxBody) {
+        while (line) {
+          push(open + line.slice(0, maxBody) + close);
+          line = line.slice(maxBody);
+        }
+      } else {
+        buffer += line;
+      }
+    }
+    flush();
+  };
+
+  let fence: { delimiter: string; open: string } | undefined;
+  let pending = "";
+  for (const line of lines(text)) {
+    const delimiter = /^[ \t]*(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (delimiter && !fence) {
+      appendText(pending);
+      fence = { delimiter, open: line };
+    } else if (fence && delimiter?.startsWith(fence.delimiter)) {
+      appendFence(fence.open, pending, line);
+      fence = undefined;
+    } else {
+      pending += line;
       continue;
     }
-
-    const fenceText = `${seg.open}${seg.body}${seg.close}`;
-    if (current.length + fenceText.length <= limit) {
-      current += fenceText;
-      continue;
-    }
-    pushCurrent();
-    current = fenceText;
+    pending = "";
   }
-
-  if (current) {
-    pushCurrent();
+  if (fence) {
+    // Unclosed fence: close it so chunking doesn't corrupt markdown for the rest of the message.
+    appendFence(fence.open, pending, fence.delimiter + "\n");
+  } else {
+    appendText(pending);
   }
-
+  pushCurrent();
   return chunks;
 }
 

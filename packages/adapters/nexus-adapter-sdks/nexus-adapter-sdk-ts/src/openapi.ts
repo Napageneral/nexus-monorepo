@@ -172,8 +172,7 @@ function pickContentSchema(content: unknown, root: OpenApiObject): Record<string
   }
   const preferred = ["application/json", "application/*+json", "multipart/form-data", "text/plain"];
   for (const key of [...preferred, ...Object.keys(record)]) {
-    const value = record[key];
-    const mediaType = asRecord(value);
+    const mediaType = asRecord(record[key]);
     const schema = materializeSchema(mediaType?.schema, root);
     if (schema) {
       return schema;
@@ -282,18 +281,11 @@ function pickResponseSchema(responses: unknown, root: OpenApiObject): Record<str
   return null;
 }
 
-function normalizeOperationName(params: {
+function normalizeOperationName({ namespace, upstreamOperationId }: {
   namespace: string;
   upstreamOperationId: string;
-  path: string;
-  method: OpenApiHttpMethod;
-  operation: OpenApiObject;
 }): string {
-  const normalized = params.upstreamOperationId;
-  if (normalized.includes(".")) {
-    return normalized;
-  }
-  return `${params.namespace}.${normalized}`;
+  return upstreamOperationId.includes(".") ? upstreamOperationId : `${namespace}.${upstreamOperationId}`;
 }
 
 function resolveParameterList(
@@ -424,37 +416,30 @@ function applyPathParams(rawPath: string, params: Record<string, unknown>): stri
   });
 }
 
-function appendQueryValue(url: URL, name: string, value: unknown): void {
-  if (value === undefined || value === null) {
-    return;
-  }
+function forEachValue(value: unknown, append: (entry: unknown) => void): void {
   if (Array.isArray(value)) {
     for (const entry of value) {
-      appendQueryValue(url, name, entry);
+      forEachValue(entry, append);
     }
-    return;
+  } else if (value !== undefined && value !== null) {
+    append(value);
   }
-  url.searchParams.append(name, encodePrimitive(value));
 }
 
-function looksLikeFileRef(value: unknown): value is {
+type FileRef = {
   local_path?: string;
   path?: string;
   filename?: string;
   mime_type?: string;
   content_base64?: string;
-} {
+};
+
+function looksLikeFileRef(value: unknown): value is FileRef {
   const record = asRecord(value);
   return Boolean(record && (record.local_path || record.path || record.content_base64));
 }
 
-function toBlobFromFileRef(value: {
-  local_path?: string;
-  path?: string;
-  filename?: string;
-  mime_type?: string;
-  content_base64?: string;
-}): { blob: Blob; filename?: string } {
+function toBlobFromFileRef(value: FileRef): { blob: Blob; filename?: string } {
   if (value.local_path || value.path) {
     const filePath = path.resolve(value.local_path ?? value.path ?? "");
     const data = fs.readFileSync(filePath);
@@ -474,15 +459,6 @@ function toBlobFromFileRef(value: {
 }
 
 function appendFormData(form: FormData, key: string, value: unknown): void {
-  if (value === undefined || value === null) {
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      appendFormData(form, key, entry);
-    }
-    return;
-  }
   if (looksLikeFileRef(value)) {
     const { blob, filename } = toBlobFromFileRef(value);
     if (filename) {
@@ -544,7 +520,7 @@ function buildMultipartBody(
   }
   const form = new FormData();
   for (const [key, value] of Object.entries(record)) {
-    appendFormData(form, key, value);
+    forEachValue(value, (entry) => appendFormData(form, key, entry));
   }
   return form;
 }
@@ -573,10 +549,7 @@ function buildBinaryBody(
 }
 
 function pickRequestContentType(contentTypes: string[]): string | undefined {
-  if (contentTypes.includes("application/json")) {
-    return "application/json";
-  }
-  if (contentTypes.includes("application/*+json")) {
+  if (contentTypes.includes("application/json") || contentTypes.includes("application/*+json")) {
     return "application/json";
   }
   if (contentTypes.includes("multipart/form-data")) {
@@ -688,7 +661,7 @@ export function createOpenApiMethods<TClient>(
           const baseUrl = await config.resolveBaseUrl(ctx, operation);
           const url = joinUrlPath(baseUrl, applyPathParams(operation.path, pathParams));
           for (const [name, value] of queryParams) {
-            appendQueryValue(url, name, value);
+            forEachValue(value, (entry) => url.searchParams.append(name, encodePrimitive(entry)));
           }
 
           const contentType = pickRequestContentType(operation.requestBodyContentTypes);

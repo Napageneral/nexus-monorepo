@@ -78,9 +78,6 @@ func Method[T any](declaration DeclaredMethod[T]) DeclaredMethod[T] {
 
 func DefineAdapter[T any](config DefineAdapterConfig[T]) Adapter {
 	methods := config.Methods
-	if methods == nil {
-		methods = map[string]DeclaredMethod[T]{}
-	}
 	declaredMethods := make(map[string]AdapterMethod, len(methods))
 	for name, declaration := range methods {
 		declaredMethods[name] = buildMethodDescriptor(config, name, declaration)
@@ -253,13 +250,12 @@ func buildMethodHandlers[T any](config DefineAdapterConfig[T], methods map[strin
 	}
 	built := make(map[string]func(ctx context.Context, req AdapterMethodRequest) (any, error), len(methods))
 	for name, declaration := range methods {
-		decl := declaration
 		built[name] = func(ctx context.Context, req AdapterMethodRequest) (any, error) {
 			adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
 			if err != nil {
 				return nil, err
 			}
-			return decl.Handler(adapterCtx, req)
+			return declaration.Handler(adapterCtx, req)
 		}
 	}
 	return built
@@ -271,27 +267,18 @@ func buildAdapterInfo[T any](config DefineAdapterConfig[T], methods map[string]D
 		OpAdapterConnectionsList,
 		OpAdapterHealth,
 	}
-	if config.Ingest.Monitor != nil {
-		operations = append(operations, OpAdapterMonitorStart)
+	include := func(op AdapterOperation, enabled bool) {
+		if enabled {
+			operations = append(operations, op)
+		}
 	}
-	if config.Ingest.Backfill != nil || config.Ingest.BackfillWindow != nil {
-		operations = append(operations, OpRecordsBackfill)
-	}
-	if config.Setup.Start != nil {
-		operations = append(operations, OpAdapterSetupStart)
-	}
-	if config.Setup.Submit != nil {
-		operations = append(operations, OpAdapterSetupSubmit)
-	}
-	if config.Setup.Status != nil {
-		operations = append(operations, OpAdapterSetupStatus)
-	}
-	if config.Setup.Cancel != nil {
-		operations = append(operations, OpAdapterSetupCancel)
-	}
-	if config.ServeStart != nil {
-		operations = append(operations, OpAdapterServeStart)
-	}
+	include(OpAdapterMonitorStart, config.Ingest.Monitor != nil)
+	include(OpRecordsBackfill, config.Ingest.Backfill != nil || config.Ingest.BackfillWindow != nil)
+	include(OpAdapterSetupStart, config.Setup.Start != nil)
+	include(OpAdapterSetupSubmit, config.Setup.Submit != nil)
+	include(OpAdapterSetupStatus, config.Setup.Status != nil)
+	include(OpAdapterSetupCancel, config.Setup.Cancel != nil)
+	include(OpAdapterServeStart, config.ServeStart != nil)
 
 	methodDescriptors := make([]AdapterMethod, 0, len(methods))
 	for name, declaration := range methods {
@@ -304,23 +291,18 @@ func buildAdapterInfo[T any](config DefineAdapterConfig[T], methods map[string]D
 		Version:              config.Version,
 		Operations:           operations,
 		Methods:              methodDescriptors,
+		MethodCatalog:        config.MethodCatalog,
 		CredentialService:    config.CredentialService,
 		MultiAccount:         config.MultiAccount,
 		PlatformCapabilities: config.Capabilities,
 		Projection:           config.Projection,
 		Auth:                 config.Auth,
 	}
-	if len(methodDescriptors) > 0 {
-		if config.MethodCatalog != nil {
-			info.MethodCatalog = config.MethodCatalog
-		} else {
-			info.MethodCatalog = &AdapterMethodCatalog{
-				Source:    "manifest",
-				Namespace: config.Platform,
-			}
+	if len(methodDescriptors) > 0 && info.MethodCatalog == nil {
+		info.MethodCatalog = &AdapterMethodCatalog{
+			Source:    "manifest",
+			Namespace: config.Platform,
 		}
-	} else if config.MethodCatalog != nil {
-		info.MethodCatalog = config.MethodCatalog
 	}
 	return info
 }
@@ -341,13 +323,10 @@ func buildMethodDescriptor[T any](config DefineAdapterConfig[T], name string, de
 	mutatesRemote := action == "write"
 	if declaration.MutatesRemote != nil {
 		mutatesRemote = *declaration.MutatesRemote
-	} else if action == "write" {
-		mutatesRemote = true
 	}
 	origin := declaration.Origin
 	if origin == nil {
 		origin = &AdapterMethodOrigin{
-			PackageKind:       "adapter",
 			PackageID:         config.Platform,
 			PackageVersion:    config.Version,
 			DeclarationMode:   "builtin",
