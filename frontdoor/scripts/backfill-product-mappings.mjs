@@ -20,24 +20,20 @@ function parseArgs(argv) {
     autoprovisionDbPath: "",
     configPath: "",
   };
+  const pathOptions = new Map([
+    ["--frontdoor-db", "frontdoorDbPath"],
+    ["--autoprovision-db", "autoprovisionDbPath"],
+    ["--config", "configPath"],
+  ]);
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--apply") {
       opts.apply = true;
       continue;
     }
-    if (arg === "--frontdoor-db") {
-      opts.frontdoorDbPath = text(argv[index + 1]);
-      index += 1;
-      continue;
-    }
-    if (arg === "--autoprovision-db") {
-      opts.autoprovisionDbPath = text(argv[index + 1]);
-      index += 1;
-      continue;
-    }
-    if (arg === "--config") {
-      opts.configPath = text(argv[index + 1]);
+    const option = pathOptions.get(arg);
+    if (option) {
+      opts[option] = text(argv[index + 1]);
       index += 1;
       continue;
     }
@@ -86,45 +82,39 @@ function readConfig(configPath) {
   }
 }
 
+function resolveStore(configDir, configuredPath) {
+  const store = text(configuredPath);
+  return !store || path.isAbsolute(store) ? store : path.resolve(configDir, store);
+}
+
+function resolveDbPath(argument, environment, configDir, configuredPath) {
+  const override = text(argument) || text(environment);
+  return override ? path.resolve(override) : resolveStore(configDir, configuredPath);
+}
+
 function resolveFrontdoorDbPath(options, configPath, config) {
-  const fromArg = text(options.frontdoorDbPath);
-  if (fromArg) {
-    return path.resolve(fromArg);
+  const dir = path.dirname(configPath);
+  const store = resolveDbPath(
+    options.frontdoorDbPath,
+    process.env.FRONTDOOR_STORE_PATH,
+    dir,
+    config?.frontdoor?.storePath,
+  );
+  if (store) {
+    return store;
   }
-  const fromEnv = text(process.env.FRONTDOOR_STORE_PATH);
-  if (fromEnv) {
-    return path.resolve(fromEnv);
-  }
-  const configDir = path.dirname(configPath);
-  const fromConfig = text(config?.frontdoor?.storePath);
-  if (fromConfig) {
-    return path.isAbsolute(fromConfig) ? fromConfig : path.resolve(configDir, fromConfig);
-  }
-  const sessionStorePath = text(config?.session?.storePath);
-  if (sessionStorePath) {
-    const resolved = path.isAbsolute(sessionStorePath)
-      ? sessionStorePath
-      : path.resolve(configDir, sessionStorePath);
-    return path.resolve(path.dirname(resolved), "frontdoor.db");
-  }
-  return path.resolve(configDir, "frontdoor.db");
+  const session = resolveStore(dir, config?.session?.storePath);
+  const sessionDir = session ? path.dirname(session) : dir;
+  return path.resolve(sessionDir, "frontdoor.db");
 }
 
 function resolveAutoprovisionDbPath(options, configPath, config) {
-  const fromArg = text(options.autoprovisionDbPath);
-  if (fromArg) {
-    return path.resolve(fromArg);
-  }
-  const fromEnv = text(process.env.FRONTDOOR_AUTOPROVISION_STORE_PATH);
-  if (fromEnv) {
-    return path.resolve(fromEnv);
-  }
-  const configDir = path.dirname(configPath);
-  const fromConfig = text(config?.autoProvision?.storePath);
-  if (fromConfig) {
-    return path.isAbsolute(fromConfig) ? fromConfig : path.resolve(configDir, fromConfig);
-  }
-  return "";
+  return resolveDbPath(
+    options.autoprovisionDbPath,
+    process.env.FRONTDOOR_AUTOPROVISION_STORE_PATH,
+    path.dirname(configPath),
+    config?.autoProvision?.storePath,
+  );
 }
 
 function safeRows(db, sql, values = []) {
@@ -227,16 +217,20 @@ function computeBackfillPlan(params) {
     const productSet = productsByWorkspace.get(workspace.workspace_id) || new Set();
     const mappedProducts = [...productSet.values()];
 
+    function setProduct(productId, reason) {
+      actions.push({
+        type: currentProduct ? "realign_workspace_product_id" : "backfill_workspace_product_id",
+        workspace_id: workspace.workspace_id,
+        from_product_id: currentProduct,
+        to_product_id: productId,
+        reason,
+        updated_at_ms: now,
+      });
+    }
+
     if (!currentProduct) {
       if (mappedProducts.length === 1) {
-        actions.push({
-          type: "backfill_workspace_product_id",
-          workspace_id: workspace.workspace_id,
-          from_product_id: null,
-          to_product_id: mappedProducts[0],
-          reason: "single_mapped_product",
-          updated_at_ms: now,
-        });
+        setProduct(mappedProducts[0], "single_mapped_product");
         continue;
       }
       if (mappedProducts.length > 1) {
@@ -250,27 +244,13 @@ function computeBackfillPlan(params) {
       }
       const inferred = inferProductFromWorkspaceId(workspace.workspace_id);
       if (inferred) {
-        actions.push({
-          type: "backfill_workspace_product_id",
-          workspace_id: workspace.workspace_id,
-          from_product_id: null,
-          to_product_id: inferred,
-          reason: "workspace_id_prefix_inference",
-          updated_at_ms: now,
-        });
+        setProduct(inferred, "workspace_id_prefix_inference");
       }
       continue;
     }
 
     if (mappedProducts.length === 1 && mappedProducts[0] !== currentProduct) {
-      actions.push({
-        type: "realign_workspace_product_id",
-        workspace_id: workspace.workspace_id,
-        from_product_id: currentProduct,
-        to_product_id: mappedProducts[0],
-        reason: "single_mapped_product_mismatch",
-        updated_at_ms: now,
-      });
+      setProduct(mappedProducts[0], "single_mapped_product_mismatch");
       continue;
     }
     if (mappedProducts.length > 1 && !productSet.has(currentProduct)) {

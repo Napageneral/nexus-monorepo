@@ -414,21 +414,17 @@ export function validateProfilePayload(
   if (!profile) throw new Error(`unknown Partner profile ${profileId}`);
   validateJsonSchema(profile.schema, payload, profileId);
 
-  if (
-    profileId === "moonsleep.partner.source-coverage.v1" &&
-    payload.coverage_disposition === "open_loop_evidence" &&
-    Array.isArray(payload.candidate_open_loop_ids) &&
-    payload.candidate_open_loop_ids.length === 0
-  ) {
-    throw new Error("open_loop_evidence requires at least one open-loop reference");
-  }
-  if (
-    profileId === "moonsleep.partner.source-coverage.v1" &&
-    payload.coverage_disposition !== "open_loop_evidence" &&
-    Array.isArray(payload.candidate_open_loop_ids) &&
-    payload.candidate_open_loop_ids.length > 0
-  ) {
-    throw new Error("non-loop coverage cannot carry open-loop references");
+  if (profileId === "moonsleep.partner.source-coverage.v1") {
+    const ids = payload.candidate_open_loop_ids;
+    const needsLoop = payload.coverage_disposition === "open_loop_evidence";
+    if (Array.isArray(ids)) {
+      if (needsLoop && ids.length === 0) {
+        throw new Error("open_loop_evidence requires at least one open-loop reference");
+      }
+      if (!needsLoop && ids.length > 0) {
+        throw new Error("non-loop coverage cannot carry open-loop references");
+      }
+    }
   }
   if (
     profileId === "moonsleep.partner.workspace-admission.v1" &&
@@ -437,28 +433,20 @@ export function validateProfilePayload(
   ) {
     throw new Error("unreviewed workspace admission must require human review");
   }
-  if (
-    profileId === "moonsleep.partner.open-loop-state.v1" &&
-    payload.semantic_lifecycle === "resolved" &&
-    Array.isArray(payload.closure_evidence_revisions) &&
-    payload.closure_evidence_revisions.length === 0
-  ) {
-    throw new Error("resolved Partner loop requires closure evidence");
-  }
-  if (
-    profileId === "moonsleep.partner.open-loop-state.v1" &&
-    payload.semantic_lifecycle !== "resolved" &&
-    Array.isArray(payload.closure_evidence_revisions) &&
-    payload.closure_evidence_revisions.length > 0
-  ) {
-    throw new Error("only resolved Partner loops may carry closure evidence");
-  }
-  if (
-    profileId === "moonsleep.partner.open-loop-state.v1" &&
-    payload.semantic_lifecycle === "superseded" &&
-    !payload.superseding_open_loop_id
-  ) {
-    throw new Error("superseded Partner loop requires a successor");
+  if (profileId === "moonsleep.partner.open-loop-state.v1") {
+    const evidence = payload.closure_evidence_revisions;
+    const resolved = payload.semantic_lifecycle === "resolved";
+    if (Array.isArray(evidence)) {
+      if (resolved && evidence.length === 0) {
+        throw new Error("resolved Partner loop requires closure evidence");
+      }
+      if (!resolved && evidence.length > 0) {
+        throw new Error("only resolved Partner loops may carry closure evidence");
+      }
+    }
+    if (payload.semantic_lifecycle === "superseded" && !payload.superseding_open_loop_id) {
+      throw new Error("superseded Partner loop requires a successor");
+    }
   }
 }
 
@@ -559,14 +547,14 @@ export function createFactCandidate(input: {
     throw new Error("fact candidate is missing required source revision refs");
   }
   input.source_revision_refs.forEach(validateSourceRevisionRef);
-  const revisionIdentities = input.source_revision_refs.map((ref) => canonicalJson({
+  const revisionIdentities = input.source_revision_refs.map((ref) => ({
     provider: ref.provider,
     connection_id: ref.connection_id,
     source_logical_record_id: ref.source_logical_record_id,
     source_revision_sha256: ref.source_revision_sha256,
     fragment_refs: [...ref.fragment_refs].sort(),
   }));
-  if (new Set(revisionIdentities).size !== revisionIdentities.length) {
+  if (new Set(revisionIdentities.map(canonicalJson)).size !== revisionIdentities.length) {
     throw new Error("fact candidate contains duplicate source revision refs");
   }
   validateProfilePayload(input.manifest, input.fact_profile_id, input.typed_payload);
@@ -577,13 +565,7 @@ export function createFactCandidate(input: {
     fact_type: profile.fact_type,
     subject_reference: input.subject_reference,
     payload_sha256: payloadSha256,
-    source_revision_refs: input.source_revision_refs.map((ref) => ({
-      provider: ref.provider,
-      connection_id: ref.connection_id,
-      source_logical_record_id: ref.source_logical_record_id,
-      source_revision_sha256: ref.source_revision_sha256,
-      fragment_refs: [...ref.fragment_refs].sort(),
-    })),
+    source_revision_refs: revisionIdentities,
     producer_package: "moonsleep-partner-desk",
     producer_version: input.producer_version,
     source_manifest_sha256: input.source_manifest_sha256,
