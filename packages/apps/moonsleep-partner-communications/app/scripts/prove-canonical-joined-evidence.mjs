@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { postRuntimeOperation } from "./post-runtime-operation.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -162,19 +163,7 @@ function readCommitSeed() {
 }
 
 async function request(operation, params) {
-  const response = await fetch(
-    `${values.url.replace(/\/+$/, "")}/runtime/operations/${operation}`,
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(params),
-    },
-  );
-  const result = await response.json().catch(() => null);
-  return { response, result };
+  return postRuntimeOperation(values.url, token, operation, params);
 }
 
 async function call(operation, params) {

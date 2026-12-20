@@ -20,9 +20,9 @@ export async function loadAgentSkills(state: AgentSkillsState, agentId: string) 
   state.agentSkillsLoading = true;
   state.agentSkillsError = null;
   try {
-    const res = await state.client.request("skills.status", { agentId });
+    const res = await state.client.request<SkillStatusReport>("skills.list", { agentId });
     if (res) {
-      state.agentSkillsReport = res as SkillStatusReport;
+      state.agentSkillsReport = res;
       state.agentSkillsAgentId = agentId;
     }
   } catch (err) {

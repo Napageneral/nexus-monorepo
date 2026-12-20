@@ -3,6 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { postRuntimeOperation } from "./post-runtime-operation.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -32,18 +33,7 @@ if (
 }
 
 async function call(operation, params) {
-  const response = await fetch(
-    `${values.url.replace(/\/+$/, "")}/runtime/operations/${operation}`,
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(params),
-    },
-  );
-  const result = await response.json().catch(() => null);
+  const { response, result } = await postRuntimeOperation(values.url, token, operation, params);
   if (!response.ok || result?.ok !== true) {
     const error = result?.error && typeof result.error === "object" ? result.error : {};
     throw new Error(

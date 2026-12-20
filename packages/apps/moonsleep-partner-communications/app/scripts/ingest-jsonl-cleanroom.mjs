@@ -1,5 +1,6 @@
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { postRuntimeOperation } from "./post-runtime-operation.mjs";
 
 const [sourcePath, token] = process.argv.slice(2);
 if (!sourcePath || !token) throw new Error("usage: ingest-jsonl-cleanroom.mjs SOURCE TOKEN");
@@ -39,12 +40,12 @@ async function ingest(line, lineNumber) {
         }
       : {}),
   };
-  const response = await fetch("http://127.0.0.1:18789/runtime/operations/record.ingest", {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ routing: value.routing, payload }),
-  });
-  const result = await response.json().catch(() => null);
+  const { response, result } = await postRuntimeOperation(
+    "http://127.0.0.1:18789",
+    token,
+    "record.ingest",
+    { routing: value.routing, payload },
+  );
   if (!response.ok || result?.ok !== true) {
     const error = result?.error && typeof result.error === "object" ? result.error : {};
     const code = typeof error.code === "string" ? error.code.slice(0, 128) : "unknown";

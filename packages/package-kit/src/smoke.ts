@@ -13,22 +13,10 @@ type SmokeOptions = {
   apiToken: string;
   serverId: string;
   version?: string;
+  signal?: AbortSignal;
 };
 
 type JsonRecord = Record<string, unknown>;
-
-async function fetchJson(
-  fetchImpl: FetchLike,
-  url: string,
-  init: RequestInit,
-): Promise<JsonRecord> {
-  const response = await fetchImpl(url, init);
-  const raw = await response.text();
-  if (!response.ok) {
-    throw new Error(`${response.status} ${response.statusText}: ${raw}`);
-  }
-  return raw ? (JSON.parse(raw) as JsonRecord) : {};
-}
 
 export async function smokePackage(
   opts: SmokeOptions,
@@ -41,6 +29,19 @@ export async function smokePackage(
   runtimeToken: JsonRecord;
   runtimePackageHealth: JsonRecord;
 }> {
+  async function fetchJson(url: string, init: RequestInit): Promise<JsonRecord> {
+    // Give each exchange its own budget, including the response body.
+    const deadline = AbortSignal.timeout(120_000);
+    const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
+    signal.throwIfAborted();
+    const response = await fetchImpl(url, { ...init, signal });
+    const raw = await response.text();
+    if (!response.ok) {
+      throw new Error(`${response.status} ${response.statusText}: ${raw}`);
+    }
+    return raw ? (JSON.parse(raw) as JsonRecord) : {};
+  }
+
   const detected = detectPackage(opts.targetPath);
   const version = opts.version ?? detected.version;
   const frontdoorOrigin = opts.frontdoorOrigin.replace(/\/$/, "");
@@ -50,7 +51,6 @@ export async function smokePackage(
   };
 
   const statusBefore = await fetchJson(
-    fetchImpl,
     `${frontdoorOrigin}${packageInstallStatusPath(detected.kind, opts.serverId, detected.id)}`,
     { method: "GET", headers },
   );
@@ -70,7 +70,6 @@ export async function smokePackage(
     currentActiveVersion
   ) {
     await fetchJson(
-      fetchImpl,
       `${frontdoorOrigin}${packageUpgradePath(detected.kind, opts.serverId, detected.id)}`,
       {
         method: "POST",
@@ -84,7 +83,6 @@ export async function smokePackage(
   } else {
     const body = detected.kind === "adapter" ? JSON.stringify({ version }) : JSON.stringify({});
     await fetchJson(
-      fetchImpl,
       `${frontdoorOrigin}${packageInstallPath(detected.kind, opts.serverId, detected.id)}`,
       {
         method: "POST",
@@ -95,7 +93,6 @@ export async function smokePackage(
   }
 
   const installStatus = await fetchJson(
-    fetchImpl,
     `${frontdoorOrigin}${packageInstallStatusPath(detected.kind, opts.serverId, detected.id)}`,
     { method: "GET", headers },
   );
@@ -113,7 +110,7 @@ export async function smokePackage(
     }
   }
 
-  const runtimeToken = await fetchJson(fetchImpl, `${frontdoorOrigin}/api/runtime/token`, {
+  const runtimeToken = await fetchJson(`${frontdoorOrigin}/api/runtime/token`, {
     method: "POST",
     headers,
     body: JSON.stringify({ server_id: opts.serverId }),
@@ -130,7 +127,6 @@ export async function smokePackage(
   }
 
   const runtimePackageHealth = await fetchJson(
-    fetchImpl,
     `${runtimeBaseUrl}/api/operator/packages/${detected.kind}/${encodeURIComponent(detected.id)}/health`,
     {
       method: "GET",
