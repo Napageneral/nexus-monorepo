@@ -34,24 +34,14 @@ type RawMonitorOperationsListResult = {
   total?: unknown;
 };
 
-type RawMonitorOperationsStatsResult = {
-  since?: unknown;
-  until?: unknown;
-  totalOperations?: unknown;
-  total?: unknown;
-  completedCount?: unknown;
-  completed?: unknown;
-  failedCount?: unknown;
-  failed?: unknown;
-  avgLatencyMs?: unknown;
-  p95LatencyMs?: unknown;
-  operationsPerMinute?: unknown;
-  topMethods?: unknown;
-  topErrors?: unknown;
-};
+type StatsField =
+  | keyof MonitorOperationsStatsResult
+  | "since" | "until" | "total" | "completed" | "failed";
+
+type RawMonitorOperationsStatsResult = Partial<Record<StatsField, unknown>>;
 
 function toNumber(value: unknown, fallback = 0): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return toNullableNumber(value) ?? fallback;
 }
 
 function toNullableNumber(value: unknown): number | null {
@@ -59,22 +49,14 @@ function toNullableNumber(value: unknown): number | null {
 }
 
 function toTimestamp(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
   if (typeof value !== "string") {
-    return null;
+    return toNullableNumber(value);
   }
   const trimmed = value.trim();
   if (!trimmed) {
     return null;
   }
-  const numeric = Number(trimmed);
-  if (Number.isFinite(numeric)) {
-    return numeric;
-  }
-  const parsed = Date.parse(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
+  return toNullableNumber(Number(trimmed)) ?? toNullableNumber(Date.parse(trimmed));
 }
 
 function toOptionalString(value: unknown): string | null {
@@ -114,18 +96,13 @@ function normalizeMonitorStats(
 
   const topMethodsRaw = Array.isArray(raw?.topMethods) ? raw.topMethods : [];
   const topErrorsRaw = Array.isArray(raw?.topErrors) ? raw.topErrors : [];
-  const rawOperationsPerMinute =
-    typeof raw?.operationsPerMinute === "number" && Number.isFinite(raw.operationsPerMinute)
-      ? raw.operationsPerMinute
-      : null;
-
   return {
     totalOperations,
     completedCount,
     failedCount,
     avgLatencyMs: toNumber(raw?.avgLatencyMs),
     p95LatencyMs: toNumber(raw?.p95LatencyMs),
-    operationsPerMinute: rawOperationsPerMinute ?? operationsPerMinute,
+    operationsPerMinute: toNumber(raw?.operationsPerMinute, operationsPerMinute),
     topMethods: topMethodsRaw.map((entry) => {
       const row = entry as { method?: unknown; count?: unknown; cnt?: unknown; avgLatencyMs?: unknown };
       return {
@@ -166,7 +143,7 @@ export async function loadMonitorHistory(
       filters ?? {},
     );
     state.monitorHistoryOps = Array.isArray(result?.operations)
-      ? result.operations.map((entry) => normalizeMonitorOperation(entry as RawMonitorOperation))
+      ? result.operations.map(normalizeMonitorOperation)
       : [];
     state.monitorHistoryTotal = toNumber(result?.total);
   } catch (error) {

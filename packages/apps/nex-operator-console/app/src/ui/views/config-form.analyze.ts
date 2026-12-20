@@ -5,6 +5,7 @@ export type ConfigSchemaAnalysis = {
   unsupportedPaths: string[];
 };
 
+const primitiveTypes = new Set(["string", "number", "integer", "boolean"]);
 const META_KEYS = new Set(["title", "description", "default", "nullable"]);
 
 function isAnySchema(schema: JsonSchema): boolean {
@@ -40,11 +41,7 @@ function normalizeSchemaNode(
   const pathLabel = pathKey(path) || "<root>";
 
   if (schema.anyOf || schema.oneOf || schema.allOf) {
-    const union = normalizeUnion(schema, path);
-    if (union) {
-      return union;
-    }
-    return { schema, unsupportedPaths: [pathLabel] };
+    return normalizeUnion(schema, path) ?? { schema, unsupportedPaths: [pathLabel] };
   }
 
   const nullable = Array.isArray(schema.type) && schema.type.includes("null");
@@ -64,6 +61,14 @@ function normalizeSchemaNode(
     }
   }
 
+  function normalizeWildcard(child: JsonSchema) {
+    const result = normalizeSchemaNode(child, [...path, "*"]);
+    if (result.unsupportedPaths.length > 0) {
+      unsupported.add(pathLabel);
+    }
+    return result.schema ?? child;
+  }
+
   if (type === "object") {
     const properties = schema.properties ?? {};
     const normalizedProps: Record<string, JsonSchema> = {};
@@ -78,37 +83,20 @@ function normalizeSchemaNode(
     }
     normalized.properties = normalizedProps;
 
-    if (schema.additionalProperties === true) {
+    const extra = schema.additionalProperties;
+    if (extra === true) {
       unsupported.add(pathLabel);
-    } else if (schema.additionalProperties === false) {
-      normalized.additionalProperties = false;
-    } else if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
-      if (!isAnySchema(schema.additionalProperties)) {
-        const res = normalizeSchemaNode(schema.additionalProperties, [...path, "*"]);
-        normalized.additionalProperties = res.schema ?? schema.additionalProperties;
-        if (res.unsupportedPaths.length > 0) {
-          unsupported.add(pathLabel);
-        }
-      }
+    } else if (extra && typeof extra === "object" && !isAnySchema(extra)) {
+      normalized.additionalProperties = normalizeWildcard(extra);
     }
   } else if (type === "array") {
-    const itemsSchema = Array.isArray(schema.items) ? schema.items[0] : schema.items;
-    if (!itemsSchema) {
-      unsupported.add(pathLabel);
+    const items = Array.isArray(schema.items) ? schema.items[0] : schema.items;
+    if (items) {
+      normalized.items = normalizeWildcard(items);
     } else {
-      const res = normalizeSchemaNode(itemsSchema, [...path, "*"]);
-      normalized.items = res.schema ?? itemsSchema;
-      if (res.unsupportedPaths.length > 0) {
-        unsupported.add(pathLabel);
-      }
+      unsupported.add(pathLabel);
     }
-  } else if (
-    type !== "string" &&
-    type !== "number" &&
-    type !== "integer" &&
-    type !== "boolean" &&
-    !normalized.enum
-  ) {
+  } else if ((!type || !primitiveTypes.has(type)) && !normalized.enum) {
     unsupported.add(pathLabel);
   }
 
@@ -162,16 +150,10 @@ function normalizeUnion(
   }
 
   if (literals.length > 0 && remaining.length === 0) {
-    const unique: unknown[] = [];
-    for (const value of literals) {
-      if (!unique.some((existing) => Object.is(existing, value))) {
-        unique.push(value);
-      }
-    }
     return {
       schema: {
         ...schema,
-        enum: unique,
+        enum: normalizeEnum(literals).enumValues,
         nullable,
         anyOf: undefined,
         oneOf: undefined,
@@ -189,7 +171,6 @@ function normalizeUnion(
     return res;
   }
 
-  const primitiveTypes = new Set(["string", "number", "integer", "boolean"]);
   if (
     remaining.length > 0 &&
     literals.length === 0 &&

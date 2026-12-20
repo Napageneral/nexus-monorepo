@@ -61,94 +61,68 @@ export type RecordsState = {
   recordsSearchResults: RecordsSearchEntry[] | null;
 };
 
-type RecordsListResult = {
-  records?: RecordsEntry[];
-  limit?: number;
-  offset?: number;
-};
+type RecordsLoad =
+  | { flag: "recordsLoading"; offset: number }
+  | { flag: "recordsChannelsLoading" }
+  | { flag: "recordsSearchLoading" };
 
-type RecordsSearchResult = {
-  records?: RecordsSearchEntry[];
-};
-
-type RecordsChannelsResult = {
-  channels?: RecordsChannelEntry[];
-};
-
-function trimmedOrNull(value: string | null | undefined): string | null {
-  const trimmed = typeof value === "string" ? value.trim() : "";
-  return trimmed ? trimmed : null;
+export function loadRecords(state: RecordsState, offset = state.recordsOffset): Promise<void> {
+  return load(state, { flag: "recordsLoading", offset });
 }
 
-export async function loadRecords(state: RecordsState, offset = state.recordsOffset): Promise<void> {
-  if (!state.client || !state.connected || state.recordsLoading) {
-    return;
-  }
-
-  state.recordsLoading = true;
-  state.recordsError = null;
-  try {
-    const limit = Math.max(1, state.recordsLimit);
-    const response = await state.client.request<RecordsListResult>("records.list", {
-      limit: limit + 1,
-      offset,
-      platform: trimmedOrNull(state.recordsPlatformFilter) ?? undefined,
-    });
-    const records = Array.isArray(response.records) ? response.records : [];
-    state.recordsHasMore = records.length > limit;
-    state.recordsItems = records.slice(0, limit);
-    state.recordsOffset = offset;
-  } catch (error) {
-    state.recordsError = error instanceof Error ? error.message : String(error);
-  } finally {
-    state.recordsLoading = false;
-  }
+export function loadRecordChannels(state: RecordsState): Promise<void> {
+  return load(state, { flag: "recordsChannelsLoading" });
 }
 
-export async function loadRecordChannels(state: RecordsState): Promise<void> {
-  if (!state.client || !state.connected || state.recordsChannelsLoading) {
-    return;
-  }
-
-  state.recordsChannelsLoading = true;
-  state.recordsError = null;
-  try {
-    const response = await state.client.request<RecordsChannelsResult>("channels.list", {
-      limit: 200,
-      platform: trimmedOrNull(state.recordsPlatformFilter) ?? undefined,
-    });
-    state.recordsChannels = Array.isArray(response.channels) ? response.channels : [];
-  } catch (error) {
-    state.recordsError = error instanceof Error ? error.message : String(error);
-  } finally {
-    state.recordsChannelsLoading = false;
-  }
+export function searchRecords(state: RecordsState): Promise<void> {
+  return load(state, { flag: "recordsSearchLoading" });
 }
 
-export async function searchRecords(state: RecordsState): Promise<void> {
-  if (!state.client || !state.connected || state.recordsSearchLoading) {
+function platformFilter(value: string): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+async function load(state: RecordsState, task: RecordsLoad): Promise<void> {
+  if (!state.client || !state.connected || state[task.flag]) {
     return;
   }
-
-  const query = state.recordsSearchQuery.trim();
-  if (!query) {
+  const query = task.flag === "recordsSearchLoading" ? state.recordsSearchQuery.trim() : null;
+  if (query === "") {
     state.recordsSearchResults = null;
     return;
   }
 
-  state.recordsSearchLoading = true;
+  state[task.flag] = true;
   state.recordsError = null;
   try {
-    const response = await state.client.request<RecordsSearchResult>("records.search", {
-      query,
-      limit: 50,
-      platform: trimmedOrNull(state.recordsSearchPlatform) ?? undefined,
-    });
-    state.recordsSearchResults = Array.isArray(response.records) ? response.records : [];
+    if (task.flag === "recordsChannelsLoading") {
+      const response = await state.client.request<{ channels?: RecordsChannelEntry[] }>(
+        "channels.list",
+        { limit: 200, platform: platformFilter(state.recordsPlatformFilter) },
+      );
+      state.recordsChannels = Array.isArray(response.channels) ? response.channels : [];
+    } else if (task.flag === "recordsSearchLoading") {
+      const response = await state.client.request<{ records?: RecordsSearchEntry[] }>(
+        "records.search",
+        { query, limit: 50, platform: platformFilter(state.recordsSearchPlatform) },
+      );
+      state.recordsSearchResults = Array.isArray(response.records) ? response.records : [];
+    } else {
+      const limit = Math.max(1, state.recordsLimit);
+      const response = await state.client.request<{ records?: RecordsEntry[] }>("records.list", {
+        limit: limit + 1,
+        offset: task.offset,
+        platform: platformFilter(state.recordsPlatformFilter),
+      });
+      const records = Array.isArray(response.records) ? response.records : [];
+      state.recordsHasMore = records.length > limit;
+      state.recordsItems = records.slice(0, limit);
+      state.recordsOffset = task.offset;
+    }
   } catch (error) {
     state.recordsError = error instanceof Error ? error.message : String(error);
   } finally {
-    state.recordsSearchLoading = false;
+    state[task.flag] = false;
   }
 }
 

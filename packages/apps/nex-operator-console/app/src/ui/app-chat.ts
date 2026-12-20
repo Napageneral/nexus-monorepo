@@ -32,34 +32,15 @@ export function isChatBusy(host: ChatHost) {
   return host.chatSending || Boolean(host.chatRunId);
 }
 
+const stopCommands = new Set(["/stop", "stop", "esc", "abort", "wait", "exit"]);
+
 export function isChatStopCommand(text: string) {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return false;
-  }
-  const normalized = trimmed.toLowerCase();
-  if (normalized === "/stop") {
-    return true;
-  }
-  return (
-    normalized === "stop" ||
-    normalized === "esc" ||
-    normalized === "abort" ||
-    normalized === "wait" ||
-    normalized === "exit"
-  );
+  return stopCommands.has(text.trim().toLowerCase());
 }
 
 function isChatResetCommand(text: string) {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return false;
-  }
-  const normalized = trimmed.toLowerCase();
-  if (normalized === "/new" || normalized === "/reset") {
-    return true;
-  }
-  return normalized.startsWith("/new ") || normalized.startsWith("/reset ");
+  const command = text.trim().toLowerCase().split(" ", 1)[0];
+  return command === "/new" || command === "/reset";
 }
 
 export async function handleAbortChat(host: ChatHost) {
@@ -73,21 +54,16 @@ export async function handleAbortChat(host: ChatHost) {
 function enqueueChatMessage(
   host: ChatHost,
   text: string,
-  attachments?: ChatAttachment[],
+  attachments: ChatAttachment[],
   refreshSessions?: boolean,
 ) {
-  const trimmed = text.trim();
-  const hasAttachments = Boolean(attachments && attachments.length > 0);
-  if (!trimmed && !hasAttachments) {
-    return;
-  }
   host.chatQueue = [
     ...host.chatQueue,
     {
       id: generateUUID(),
-      text: trimmed,
+      text,
       createdAt: Date.now(),
-      attachments: hasAttachments ? attachments?.map((att) => ({ ...att })) : undefined,
+      attachments: attachments.length ? attachments.map((att) => ({ ...att })) : undefined,
       refreshSessions,
     },
   ];
@@ -98,10 +74,8 @@ async function sendChatMessageNow(
   message: string,
   opts?: {
     previousDraft?: string;
-    restoreDraft?: boolean;
     attachments?: ChatAttachment[];
     previousAttachments?: ChatAttachment[];
-    restoreAttachments?: boolean;
     refreshSessions?: boolean;
   },
 ) {
@@ -119,12 +93,6 @@ async function sendChatMessageNow(
       host as unknown as Parameters<typeof setLastActiveSessionKey>[0],
       host.sessionKey,
     );
-  }
-  if (ok && opts?.restoreDraft && opts.previousDraft?.trim()) {
-    host.chatMessage = opts.previousDraft;
-  }
-  if (ok && opts?.restoreAttachments && opts.previousAttachments?.length) {
-    host.chatAttachments = opts.previousAttachments;
   }
   scheduleChatScroll(host as unknown as Parameters<typeof scheduleChatScroll>[0]);
   if (ok && !host.chatRunId) {
@@ -163,6 +131,8 @@ export async function handleSendChat(
   messageOverride?: string,
   opts?: { restoreDraft?: boolean },
 ) {
+  // Overrides leave the draft and attachments in place, so there is nothing to restore.
+  void opts;
   if (!host.connected) {
     return;
   }
@@ -196,10 +166,8 @@ export async function handleSendChat(
 
   await sendChatMessageNow(host, message, {
     previousDraft: messageOverride == null ? previousDraft : undefined,
-    restoreDraft: Boolean(messageOverride && opts?.restoreDraft),
     attachments: hasAttachments ? attachmentsToSend : undefined,
     previousAttachments: messageOverride == null ? attachments : undefined,
-    restoreAttachments: Boolean(messageOverride && opts?.restoreDraft),
     refreshSessions,
   });
 }
@@ -238,7 +206,7 @@ function resolveAgentIdForSession(host: ChatHost): string | null {
 function buildAvatarMetaUrl(basePath: string, agentId: string): string {
   const base = normalizeBasePath(basePath);
   const encoded = encodeURIComponent(agentId);
-  return base ? `${base}/avatar/${encoded}?meta=1` : `/avatar/${encoded}?meta=1`;
+  return `${base}/avatar/${encoded}?meta=1`;
 }
 
 export async function refreshChatAvatar(host: ChatHost) {

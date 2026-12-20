@@ -31,6 +31,13 @@ export type UsageSessionQueryTarget = {
   } | null;
 };
 
+const metrics = new Map<string, (session: UsageSessionQueryTarget) => number>();
+for (const prefix of ["min", "max"]) {
+  metrics.set(prefix + "tokens", (session) => session.usage?.totalTokens ?? 0);
+  metrics.set(prefix + "cost", (session) => session.usage?.totalCost ?? 0);
+  metrics.set(prefix + "messages", (session) => session.usage?.messageCounts?.total ?? 0);
+}
+
 const QUERY_KEYS = new Set([
   "agent",
   "channel",
@@ -43,12 +50,7 @@ const QUERY_KEYS = new Set([
   "session",
   "id",
   "has",
-  "mintokens",
-  "maxtokens",
-  "mincost",
-  "maxcost",
-  "minmessages",
-  "maxmessages",
+  ...metrics.keys(),
 ]);
 
 const normalizeQueryText = (value: string): string => value.trim().toLowerCase();
@@ -99,42 +101,25 @@ export const extractQueryTerms = (query: string): UsageQueryTerm[] => {
   });
 };
 
-const getSessionText = (session: UsageSessionQueryTarget): string[] => {
-  const items: Array<string | undefined> = [session.label, session.key, session.sessionId];
-  return items.filter((item): item is string => Boolean(item)).map((item) => item.toLowerCase());
-};
+function lowercaseValues(values: Array<string | undefined>): string[] {
+  return values
+    .filter((value): value is string => Boolean(value))
+    .map((value) => value.toLowerCase());
+}
 
-const getSessionProviders = (session: UsageSessionQueryTarget): string[] => {
-  const providers = new Set<string>();
-  if (session.modelProvider) {
-    providers.add(session.modelProvider.toLowerCase());
-  }
-  if (session.providerOverride) {
-    providers.add(session.providerOverride.toLowerCase());
-  }
-  if (session.origin?.provider) {
-    providers.add(session.origin.provider.toLowerCase());
-  }
-  for (const entry of session.usage?.modelUsage ?? []) {
-    if (entry.provider) {
-      providers.add(entry.provider.toLowerCase());
-    }
-  }
-  return Array.from(providers);
-};
+const getSessionText = (session: UsageSessionQueryTarget) =>
+  lowercaseValues([session.label, session.key, session.sessionId]);
 
-const getSessionModels = (session: UsageSessionQueryTarget): string[] => {
-  const models = new Set<string>();
-  if (session.model) {
-    models.add(session.model.toLowerCase());
-  }
-  for (const entry of session.usage?.modelUsage ?? []) {
-    if (entry.model) {
-      models.add(entry.model.toLowerCase());
-    }
-  }
-  return Array.from(models);
-};
+const getSessionProviders = (session: UsageSessionQueryTarget) =>
+  lowercaseValues([
+    session.modelProvider,
+    session.providerOverride,
+    session.origin?.provider,
+    ...(session.usage?.modelUsage ?? []).map((entry) => entry.provider),
+  ]);
+
+const getSessionModels = (session: UsageSessionQueryTarget) =>
+  lowercaseValues([session.model, ...(session.usage?.modelUsage ?? []).map((entry) => entry.model)]);
 
 const getSessionTools = (session: UsageSessionQueryTarget): string[] =>
   (session.usage?.toolUsage?.tools ?? []).map((tool) => tool.name.toLowerCase());
@@ -152,6 +137,14 @@ export const matchesUsageQuery = (
   }
 
   const key = normalizeQueryText(term.key);
+  const metric = metrics.get(key);
+  if (metric) {
+    const threshold = parseQueryNumber(value);
+    if (threshold === null) {
+      return true;
+    }
+    return key.startsWith("min") ? metric(session) >= threshold : metric(session) <= threshold;
+  }
   switch (key) {
     case "agent":
       return session.agentId?.toLowerCase().includes(value) ?? false;
@@ -197,26 +190,6 @@ export const matchesUsageQuery = (
         default:
           return true;
       }
-    case "mintokens":
-    case "maxtokens":
-    case "mincost":
-    case "maxcost":
-    case "minmessages":
-    case "maxmessages": {
-      const threshold = parseQueryNumber(value);
-      if (threshold === null) {
-        return true;
-      }
-      let metric: number;
-      if (key.endsWith("tokens")) {
-        metric = session.usage?.totalTokens ?? 0;
-      } else if (key.endsWith("cost")) {
-        metric = session.usage?.totalCost ?? 0;
-      } else {
-        metric = session.usage?.messageCounts?.total ?? 0;
-      }
-      return key.startsWith("min") ? metric >= threshold : metric <= threshold;
-    }
     default:
       return true;
   }
@@ -250,14 +223,8 @@ export const filterSessionsByQuery = <TSession extends UsageSessionQueryTarget>(
         warnings.push(`Unknown has:${term.value}`);
       }
     }
-    if (
-      ["mintokens", "maxtokens", "mincost", "maxcost", "minmessages", "maxmessages"].includes(
-        normalizedKey,
-      )
-    ) {
-      if (term.value && parseQueryNumber(term.value) === null) {
-        warnings.push(`Invalid number for ${term.key}`);
-      }
+    if (metrics.has(normalizedKey) && term.value && parseQueryNumber(term.value) === null) {
+      warnings.push(`Invalid number for ${term.key}`);
     }
   }
 

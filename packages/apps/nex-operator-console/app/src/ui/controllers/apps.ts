@@ -14,14 +14,6 @@ export type InstalledAppMethod = {
   service?: string | null;
 };
 
-type AppsListResult = {
-  apps?: InstalledApp[];
-};
-
-type AppsMethodsResult = {
-  methods?: InstalledAppMethod[];
-};
-
 export type AppsState = {
   client: {
     request<T = unknown>(method: string, params?: unknown): Promise<T>;
@@ -36,20 +28,6 @@ export type AppsState = {
   appMethods: InstalledAppMethod[];
 };
 
-function normalizeApps(result: AppsListResult | undefined): InstalledApp[] {
-  if (!Array.isArray(result?.apps)) {
-    return [];
-  }
-  return result.apps;
-}
-
-function normalizeMethods(result: AppsMethodsResult | undefined): InstalledAppMethod[] {
-  if (!Array.isArray(result?.methods)) {
-    return [];
-  }
-  return result.methods;
-}
-
 function syncSelectedApp(state: AppsState) {
   const selected = state.selectedAppId.trim();
   if (selected && state.installedApps.some((app) => app.id === selected)) {
@@ -59,17 +37,14 @@ function syncSelectedApp(state: AppsState) {
 }
 
 export async function loadInstalledApps(state: AppsState) {
-  if (!state.client || !state.connected) {
-    return;
-  }
-  if (state.appsLoading) {
+  if (!state.client || !state.connected || state.appsLoading) {
     return;
   }
   state.appsLoading = true;
   state.appsError = null;
   try {
-    const result = await state.client.request<AppsListResult>("apps.list", {});
-    state.installedApps = normalizeApps(result);
+    const result = await state.client.request<{ apps?: InstalledApp[] }>("apps.list", {});
+    state.installedApps = Array.isArray(result?.apps) ? result.apps : [];
     syncSelectedApp(state);
     if (state.selectedAppId) {
       await loadInstalledAppMethods(state, state.selectedAppId);
@@ -98,8 +73,11 @@ export async function loadInstalledAppMethods(state: AppsState, id: string) {
   state.appMethodsLoading = true;
   state.appMethodsError = null;
   try {
-    const result = await state.client.request<AppsMethodsResult>("apps.methods", { id: trimmed });
-    state.appMethods = normalizeMethods(result);
+    const result = await state.client.request<{ methods?: InstalledAppMethod[] }>(
+      "apps.methods",
+      { id: trimmed },
+    );
+    state.appMethods = Array.isArray(result?.methods) ? result.methods : [];
   } catch (error) {
     state.appMethodsError = error instanceof Error ? error.message : String(error);
   } finally {
