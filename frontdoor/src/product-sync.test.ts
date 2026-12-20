@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { FrontdoorStore } from "./frontdoor-store.js";
 import { syncProductFromManifest } from "./product-sync.js";
 
-const AIX_MANIFEST_PATH = "/Users/tyler/nexus/home/projects/nexus/apps/aix/app/app.nexus.json";
+const AIX_MANIFEST_PATH = path.resolve(import.meta.dirname, "../../packages/apps/aix/app/app.nexus.json");
 
 describe("syncProductFromManifest", () => {
   const cleanupPaths: string[] = [];

@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { generateTypeScriptSdk } from "../../../../nex/sdk/sdk-codegen/typescript.ts";
+import { generateTypeScriptSdk } from "../../../nex/sdk/sdk-codegen/typescript.ts";
 
-const repoRoot = path.resolve(import.meta.dirname, "../..");
-const outputDir = path.resolve(repoRoot, "../../artifacts/sdk/ts/platform/frontdoor-sdk-ts");
+const repoRoot = path.resolve(import.meta.dirname, "../../..");
+const outputDir = path.resolve(repoRoot, "artifacts/sdk/ts/platform/frontdoor-sdk-ts");
 
 await generateTypeScriptSdk({
-  openApiPath: path.resolve(repoRoot, "../../api/frontdoor/openapi.yaml"),
+  openApiPath: path.resolve(repoRoot, "api/frontdoor/openapi.yaml"),
   outputDir,
   clientName: "createFrontdoorClient",
   stripPrefix: "frontdoor",

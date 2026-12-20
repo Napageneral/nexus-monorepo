@@ -4016,18 +4016,6 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     };
   }
 
-  function resolveServerProbeRuntimeUrl(server: ServerRecord): string | null {
-    const direct = resolveServerOperatorRuntimeUrl(server);
-    if (direct) {
-      return direct;
-    }
-    const host = resolveServerOperatorHost(server);
-    if (!host) {
-      return null;
-    }
-    return `http://${host.host}:${host.runtimePort}`;
-  }
-
   function resolveManagedServerPlatform(server: ServerRecord): { os: string; arch: string } | null {
     const serverCloudProvider = resolveCloudProviderForServer(server);
     if (!serverCloudProvider || !server.providerServerId) {
@@ -4048,7 +4036,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     return platform;
   }
 
-  async function resolveServerRuntimePlatform(server: ServerRecord, runtimeBearerToken?: string | null): Promise<{
+  async function resolveServerRuntimePlatform(server: ServerRecord, runtimeBearerToken: string): Promise<{
     os: string;
     arch: string;
   } | null> {
@@ -4063,32 +4051,35 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return managedPlatform;
     }
 
-    if (shouldUseDirectRuntimeOperatorApi(server)) {
-      return {
-        os: process.platform,
-        arch: process.arch,
-      };
-    }
-
-    const runtimeUrl = resolveServerProbeRuntimeUrl(server);
+    const runtimeUrl = resolveServerOperatorRuntimeUrl(server);
     if (!runtimeUrl) {
       return null;
     }
+    // Remote runtimes also support direct HTTP delivery. Only infer a local platform on loopback.
+    const hostname = URL.parse(runtimeUrl)?.hostname;
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
+      return { os: process.platform, arch: process.arch };
+    }
     try {
-      const response = await fetch(`${runtimeUrl.replace(/\/$/, "")}/health`, {
-        headers: runtimeBearerToken
-          ? {
-              authorization: `Bearer ${runtimeBearerToken}`,
-            }
-          : undefined,
+      // GET /health reports service status, not the runtime's OS and architecture.
+      const response = await fetch(`${runtimeUrl}/runtime/operations/runtime.health`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${runtimeBearerToken}`, "content-type": "application/json" },
+        body: "{}",
         signal: AbortSignal.timeout(5_000),
       });
       if (!response.ok) {
         return null;
       }
-      const body = await response.json() as { platform?: { os?: unknown; arch?: unknown } };
-      const os = readOptionalString(body?.platform?.os);
-      const arch = readOptionalString(body?.platform?.arch);
+      const body = await response.json() as {
+        ok?: boolean;
+        payload?: { platform?: { os?: unknown; arch?: unknown } };
+      };
+      if (body?.ok !== true) {
+        return null;
+      }
+      const os = readOptionalString(body.payload?.platform?.os);
+      const arch = readOptionalString(body.payload?.platform?.arch);
       if (!os || !arch) {
         return null;
       }

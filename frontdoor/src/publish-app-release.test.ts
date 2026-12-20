@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { FrontdoorStore } from "./frontdoor-store.js";
 import { publishAppRelease } from "./publish-app-release.js";
 
-const AIX_APP_ROOT = "/Users/tyler/nexus/home/projects/nexus/packages/apps/aix/app";
+const AIX_APP_ROOT = path.resolve(import.meta.dirname, "../../packages/apps/aix/app");
 const AIX_MANIFEST_PATH = path.join(AIX_APP_ROOT, "app.nexus.json");
-const SPIKE_APP_ROOT = "/Users/tyler/nexus/home/projects/nexus/packages/apps/spike/app";
+const SPIKE_APP_ROOT = path.resolve(import.meta.dirname, "../../packages/apps/spike/app");
 const SPIKE_MANIFEST_PATH = path.join(SPIKE_APP_ROOT, "app.nexus.json");
 
 describe("publishAppRelease", () => {

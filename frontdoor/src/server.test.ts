@@ -28,8 +28,8 @@ type Running = {
 
 const running: Running[] = [];
 const SEEDED_ACCOUNT_ID = "config-account:tenant-dev";
-const GLOWBOT_ADMIN_APP_ROOT = "/Users/tyler/nexus/home/projects/nexus/apps/glowbot/admin";
-const GLOWBOT_HUB_APP_ROOT = "/Users/tyler/nexus/home/projects/nexus/apps/glowbot/hub";
+const GLOWBOT_ADMIN_APP_ROOT = path.resolve(import.meta.dirname, "../../packages/apps/glowbot/admin");
+const GLOWBOT_HUB_APP_ROOT = path.resolve(import.meta.dirname, "../../packages/apps/glowbot/hub");
 
 async function listen(server: HttpServer): Promise<Running> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -317,6 +317,14 @@ async function login(
 function decodeJwtHeader(token: string): Record<string, unknown> {
   const headerPart = token.split(".")[0] ?? "";
   return JSON.parse(Buffer.from(headerPart, "base64url").toString("utf8")) as Record<string, unknown>;
+}
+
+function expectPackageOperatorToken(token: string): void {
+  expect(decodeJwtPayload(token)).toMatchObject({
+    tenant_id: "tenant-dev",
+    role: "operator",
+    client_id: "nexus-frontdoor-package-operator",
+  });
 }
 
 function decodeJwtPayload(token: string): Record<string, unknown> {
@@ -1165,7 +1173,7 @@ describe("frontdoor scaffold", () => {
     let seenAuthorization = "";
     const config = baseConfig("http://127.0.0.1:18789");
     seedProducts(config, [{ productId: "spike", displayName: "Spike" }]);
-    stageFakePackage(config, "spike", "1.2.3");
+    stageFakePackage(config, "spike", "1.2.3", "app", undefined, { os: "darwin", arch: "arm64" });
     const sshInstallSpy = vi.spyOn(sshHelper, "installPackageViaSSH").mockResolvedValue({ ok: true });
     const directInstallSpy = vi.spyOn(sshHelper, "installPackageViaRuntimeHttp").mockResolvedValue({ ok: true });
     const realFetch = globalThis.fetch;
@@ -1176,18 +1184,18 @@ describe("frontdoor scaffold", () => {
           : input instanceof URL
             ? input.toString()
             : input.url;
-      if (url === "http://10.0.0.5:18789/health") {
+      if (url === "http://10.0.0.5:18789/runtime/operations/runtime.health") {
         const authHeader = init?.headers && typeof Headers !== "undefined"
           ? new Headers(init.headers).get("authorization")
           : null;
         seenAuthorization = authHeader ?? "";
-        if (!seenAuthorization.startsWith("Bearer eyJ")) {
+        if (init?.method !== "POST" || init.body !== "{}" || !seenAuthorization.startsWith("Bearer eyJ")) {
           return new Response('{"ok":false,"error":"unauthorized"}', {
             status: 401,
             headers: { "content-type": "application/json" },
           });
         }
-        return new Response('{"status":"healthy","platform":{"os":"darwin","arch":"arm64"}}', {
+        return new Response('{"ok":true,"payload":{"platform":{"os":"darwin","arch":"arm64"}}}', {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -1229,7 +1237,7 @@ describe("frontdoor scaffold", () => {
     };
     expect(purchaseBody.ok).toBe(true);
     expect(purchaseBody.installed_server_id).toBe("tenant-dev");
-    expect(seenAuthorization.startsWith("Bearer eyJ")).toBe(true);
+    expectPackageOperatorToken(seenAuthorization.slice("Bearer ".length));
     expect(sshInstallSpy.mock.calls.length + directInstallSpy.mock.calls.length).toBe(1);
 
     const cachedPlatform = withStore(config, (store) => store.getServer("tenant-dev"));
@@ -1264,7 +1272,7 @@ describe("frontdoor scaffold", () => {
             : input instanceof URL
               ? input.toString()
               : input.url;
-        if (url === "http://10.0.0.5:18789/health") {
+        if (url === "http://10.0.0.5:18789/runtime/operations/runtime.health") {
           healthProbeCount += 1;
           return new Response('{"status":"unhealthy","error":"nex_runtime_unavailable"}', {
             status: 503,
@@ -1534,7 +1542,8 @@ describe("frontdoor scaffold", () => {
       unknown
     >;
     expect(claims.tenant_id).toBe("tenant-dev");
-    expect(claims.entity_id).toBe("entity-owner");
+    expect(claims.entity_id).toBe("system:frontdoor:u-owner");
+    expect(claims.sub).toBe(claims.entity_id);
     expect(claims.aud).toBe("runtime-api");
   });
 
@@ -1687,6 +1696,9 @@ describe("frontdoor scaffold", () => {
     );
     const frontdoor = createFrontdoorServer({
       config: baseConfig(runtime.origin),
+    });
+    withStore(frontdoor.config, (store) => {
+      store.upsertServerAppInstall({ serverId: "tenant-dev", appId: "console", status: "installed" });
     });
     const frontdoorRunning = await listen(frontdoor.server);
     const cookie = await login(frontdoorRunning.origin);
@@ -2911,10 +2923,8 @@ describe("frontdoor scaffold", () => {
     );
     expect(compliantProvider.archiveServer).toHaveBeenCalledWith("i-aws-tenant-dev");
     expect(compliantProvider.restoreServer).toHaveBeenCalledWith("i-aws-tenant-dev");
-    expect(compliantProvider.setProtection).toHaveBeenCalledWith("i-aws-tenant-dev", {
-      delete: false,
-      rebuild: false,
-    });
+    // AwsEc2Provider clears protection inside destroyServer after checking instance state.
+    expect(compliantProvider.setProtection).not.toHaveBeenCalled();
     expect(compliantProvider.destroyServer).toHaveBeenCalledWith("i-aws-tenant-dev");
   });
 
@@ -3979,6 +3989,9 @@ describe("frontdoor scaffold", () => {
     const frontdoor = createFrontdoorServer({
       config: baseConfig(runtime.origin),
     });
+    withStore(frontdoor.config, (store) => {
+      store.upsertServerAppInstall({ serverId: "tenant-dev", appId: "console", status: "installed" });
+    });
     const frontdoorRunning = await listen(frontdoor.server);
     const ownerCookie = await login(frontdoorRunning.origin);
 
@@ -4745,6 +4758,10 @@ describe("frontdoor scaffold", () => {
     const frontdoorRunning = await listen(frontdoor.server);
     const store = new FrontdoorStore(frontdoor.config.frontdoorStorePath as string);
     try {
+      store.updateServer("tenant-dev", {
+        serverClass: "compliant",
+        deploymentClass: "product_control_plane",
+      });
       await publishAppRelease({
         store,
         packageRoot: GLOWBOT_ADMIN_APP_ROOT,
@@ -5037,7 +5054,7 @@ describe("frontdoor scaffold", () => {
       runtimeUrl: runtime.origin,
     });
     const installToken = String(directInstallSpy.mock.calls[0]?.[0].runtimeBearerToken ?? "");
-    expect(installToken).toBe("runtime-auth-token-local");
+    expectPackageOperatorToken(installToken);
     expect(sshInstallSpy).not.toHaveBeenCalled();
   });
 
@@ -5085,8 +5102,7 @@ describe("frontdoor scaffold", () => {
     expect(installResp.status).toBe(200);
     expect(directInstallSpy).toHaveBeenCalledTimes(1);
     const installToken = String(directInstallSpy.mock.calls[0]?.[0].runtimeBearerToken ?? "");
-    expect(installToken.startsWith("eyJ")).toBe(true);
-    expect(installToken).not.toBe("runtime-auth-token-hosted");
+    expectPackageOperatorToken(installToken);
   });
 
   it("upgrades an installed adapter through the public Frontdoor route", async () => {
@@ -5149,7 +5165,7 @@ describe("frontdoor scaffold", () => {
       targetVersion: "0.1.1",
     });
     const upgradeToken = String(upgradeSpy.mock.calls[0]?.[0].runtimeBearerToken ?? "");
-    expect(upgradeToken).toBe("runtime-auth-token-local");
+    expectPackageOperatorToken(upgradeToken);
 
     const statusResp = await fetch(
       `${frontdoorRunning.origin}/api/servers/tenant-dev/adapters/confluence/install-status`,
@@ -5212,7 +5228,7 @@ describe("frontdoor scaffold", () => {
       packageId: "confluence",
     });
     const uninstallToken = String(uninstallSpy.mock.calls[0]?.[0].runtimeBearerToken ?? "");
-    expect(uninstallToken).toBe("runtime-auth-token-local");
+    expectPackageOperatorToken(uninstallToken);
 
     const statusResp = await fetch(
       `${frontdoorRunning.origin}/api/servers/tenant-dev/adapters/confluence/install-status`,
@@ -5277,12 +5293,7 @@ describe("frontdoor scaffold", () => {
       targetVersion: "2.0.0",
     });
     const appUpgradeToken = String(upgradeSpy.mock.calls[0]?.[0].runtimeBearerToken ?? "");
-    expect(appUpgradeToken).toContain(".");
-    expect(decodeJwtPayload(appUpgradeToken)).toMatchObject({
-      tenant_id: "tenant-dev",
-      role: "operator",
-      client_id: "nexus-frontdoor-package-operator",
-    });
+    expectPackageOperatorToken(appUpgradeToken);
   });
 
   it("installs the latest published app release when no explicit version is provided", async () => {
@@ -5338,12 +5349,7 @@ describe("frontdoor scaffold", () => {
       version: "1.2.3",
     });
     const appInstallToken = String(installSpy.mock.calls[0]?.[0].runtimeBearerToken ?? "");
-    expect(appInstallToken).toContain(".");
-    expect(decodeJwtPayload(appInstallToken)).toMatchObject({
-      tenant_id: "tenant-dev",
-      role: "operator",
-      client_id: "nexus-frontdoor-package-operator",
-    });
+    expectPackageOperatorToken(appInstallToken);
   });
 
   it("treats already-installed active runtime conflicts as idempotent success during app purchase", async () => {

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   createServer as createHttpServer,
   type Server as HttpServer,
@@ -248,6 +249,44 @@ afterEach(async () => {
 });
 
 describe("frontdoor OpenAPI contract conformance", () => {
+  it("resolves both SDK generators, the spec and outputs inside the umbrella checkout", () => {
+    const root = path.resolve(import.meta.dirname, "../../..");
+    const temp = fs.mkdtempSync(path.join(tmpdir(), "frontdoor-sdk-"));
+    const fixture = path.join(temp, "umbrella");
+    try {
+      // Run the real entrypoints against recording codegen modules without rewriting tracked SDKs.
+      const scripts = path.join(fixture, "frontdoor/scripts/sdk");
+      const codegen = path.join(fixture, "nex/sdk/sdk-codegen");
+      fs.mkdirSync(scripts, { recursive: true });
+      fs.mkdirSync(codegen, { recursive: true });
+      fs.writeFileSync(path.join(fixture, "package.json"), '{"type":"module"}');
+      const spec = "api/frontdoor/openapi.yaml";
+      expect(fs.statSync(path.join(root, spec)).isFile()).toBe(true);
+      for (const [lang, module, generate] of [
+        ["go", "go.ts", "generateGoSdk"],
+        ["ts", "typescript.ts", "generateTypeScriptSdk"],
+      ]) {
+        expect(fs.statSync(path.join(root, "nex/sdk/sdk-codegen", module)).isFile()).toBe(true);
+        fs.writeFileSync(
+          path.join(codegen, module),
+          `export function ${generate}(options) { console.log(JSON.stringify(options)); }`,
+        );
+        const script = path.join(scripts, `generate-frontdoor-sdk-${lang}.ts`);
+        fs.copyFileSync(path.join(root, "frontdoor/scripts/sdk", path.basename(script)), script);
+        const output = execFileSync(process.execPath, ["--import", "tsx", script], {
+          cwd: path.join(root, "frontdoor"),
+          encoding: "utf8",
+        });
+        expect(JSON.parse(output)).toMatchObject({
+          openApiPath: path.join(fixture, spec),
+          outputDir: path.join(fixture, `artifacts/sdk/${lang}/platform/frontdoor-sdk-${lang}`),
+        });
+      }
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
   it("matches representative success responses for the published first-wave routes", async () => {
     const runtime = await listen(
       createHttpServer((req, res) => {
