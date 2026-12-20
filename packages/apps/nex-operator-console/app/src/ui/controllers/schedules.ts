@@ -8,6 +8,15 @@ import type {
 } from "../types.ts";
 import type { ScheduleFormState } from "../ui-types.ts";
 
+export interface JobQueueEntry {
+  id: string;
+  job_definition_id: string;
+  queue_status: string;
+  attempt_count: number;
+  created_at: string;
+  lease_expires_at: string | null;
+}
+
 export type AutomationMeeseeksEntry = {
   id: string;
   agentId: string;
