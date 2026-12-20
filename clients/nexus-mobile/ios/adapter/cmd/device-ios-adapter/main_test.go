@@ -41,7 +41,7 @@ func TestInfoIncludesControlAndSetupOperations(t *testing.T) {
 }
 
 func TestSetupSubmitRequiresConfirmation(t *testing.T) {
-	pending, err := setupSubmit(context.Background(), nexadapter.AdapterSetupRequest{
+	pending, err := companion.SetupSubmit(context.Background(), nexadapter.AdapterSetupRequest{
 		SessionID: "sess-1",
 		Payload: map[string]any{
 			"confirm_companion_installed": "no",
@@ -55,7 +55,7 @@ func TestSetupSubmitRequiresConfirmation(t *testing.T) {
 		t.Fatalf("expected requires_input, got %q", pending.Status)
 	}
 
-	completed, err := setupSubmit(context.Background(), nexadapter.AdapterSetupRequest{
+	completed, err := companion.SetupSubmit(context.Background(), nexadapter.AdapterSetupRequest{
 		SessionID: "sess-2",
 		Payload: map[string]any{
 			"confirm_companion_installed": "yes",
@@ -75,7 +75,7 @@ func TestServeStartUpsertsEndpointAndHandlesInvoke(t *testing.T) {
 	var out strings.Builder
 	session := nexadapter.NewServeSession(input, &out)
 
-	if err := serveStart(context.Background(), "default", session); err != nil {
+	if err := companion.ServeStart(context.Background(), "default", session); err != nil {
 		t.Fatalf("serveStart() error: %v", err)
 	}
 
@@ -99,7 +99,7 @@ func TestServeStartRejectsUnknownCommand(t *testing.T) {
 	var out strings.Builder
 	session := nexadapter.NewServeSession(input, &out)
 
-	if err := serveStart(context.Background(), "default", session); err != nil {
+	if err := companion.ServeStart(context.Background(), "default", session); err != nil {
 		t.Fatalf("serveStart() error: %v", err)
 	}
 
