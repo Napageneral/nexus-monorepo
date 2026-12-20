@@ -14,25 +14,15 @@ type DeviceAuthStore = {
 const STORAGE_KEY = "nexus.device.auth";
 const LEGACY_STORAGE_KEY = "nexus.device.auth.v1";
 
-function normalizeRole(role: string): string {
-  return role.trim();
-}
-
 function normalizeScopes(scopes: string[] | undefined): string[] {
   if (!Array.isArray(scopes)) {
     return [];
   }
-  const out = new Set<string>();
-  for (const scope of scopes) {
-    const trimmed = scope.trim();
-    if (trimmed) {
-      out.add(trimmed);
-    }
-  }
-  return [...out].toSorted();
+  const unique = new Set(Array.from(scopes, (scope) => scope.trim()).filter(Boolean));
+  return [...unique].toSorted();
 }
 
-function readStore(): DeviceAuthStore | null {
+function readStore(deviceId: string): DeviceAuthStore | null {
   try {
     const raw =
       window.localStorage.getItem(STORAGE_KEY) ??
@@ -41,29 +31,29 @@ function readStore(): DeviceAuthStore | null {
       return null;
     }
     const parsed = JSON.parse(raw) as DeviceAuthStore;
-    if (!parsed || parsed.version !== 1) {
-      return null;
-    }
-    if (!parsed.deviceId || typeof parsed.deviceId !== "string") {
+    if (parsed?.version !== 1 || typeof parsed.deviceId !== "string" || !parsed.deviceId) {
       return null;
     }
     if (!parsed.tokens || typeof parsed.tokens !== "object") {
       return null;
     }
     if (!window.localStorage.getItem(STORAGE_KEY)) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+      persistStore(parsed);
     }
-    return parsed;
+    return parsed.deviceId === deviceId ? parsed : null;
   } catch {
     return null;
   }
 }
 
+function persistStore(store: DeviceAuthStore) {
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+}
+
 function writeStore(store: DeviceAuthStore) {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
-    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    persistStore(store);
   } catch {
     // best-effort
   }
@@ -73,16 +63,12 @@ export function loadDeviceAuthToken(params: {
   deviceId: string;
   role: string;
 }): DeviceAuthEntry | null {
-  const store = readStore();
-  if (!store || store.deviceId !== params.deviceId) {
+  const store = readStore(params.deviceId);
+  if (!store) {
     return null;
   }
-  const role = normalizeRole(params.role);
-  const entry = store.tokens[role];
-  if (!entry || typeof entry.token !== "string") {
-    return null;
-  }
-  return entry;
+  const entry = store.tokens[params.role.trim()];
+  return typeof entry?.token === "string" ? entry : null;
 }
 
 export function storeDeviceAuthToken(params: {
@@ -91,37 +77,30 @@ export function storeDeviceAuthToken(params: {
   token: string;
   scopes?: string[];
 }): DeviceAuthEntry {
-  const role = normalizeRole(params.role);
-  const next: DeviceAuthStore = {
-    version: 1,
-    deviceId: params.deviceId,
-    tokens: {},
-  };
-  const existing = readStore();
-  if (existing && existing.deviceId === params.deviceId) {
-    next.tokens = { ...existing.tokens };
-  }
+  const role = params.role.trim();
+  const deviceId = params.deviceId;
+  const tokens = { ...readStore(deviceId)?.tokens };
   const entry: DeviceAuthEntry = {
     token: params.token,
     role,
     scopes: normalizeScopes(params.scopes),
     updatedAtMs: Date.now(),
   };
-  next.tokens[role] = entry;
-  writeStore(next);
+  tokens[role] = entry;
+  writeStore({ version: 1, deviceId, tokens });
   return entry;
 }
 
 export function clearDeviceAuthToken(params: { deviceId: string; role: string }) {
-  const store = readStore();
-  if (!store || store.deviceId !== params.deviceId) {
+  const store = readStore(params.deviceId);
+  if (!store) {
     return;
   }
-  const role = normalizeRole(params.role);
+  const role = params.role.trim();
   if (!store.tokens[role]) {
     return;
   }
-  const next = { ...store, tokens: { ...store.tokens } };
-  delete next.tokens[role];
-  writeStore(next);
+  const tokens = { ...store.tokens };
+  delete tokens[role];
+  writeStore({ ...store, tokens });
 }

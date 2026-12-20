@@ -28,18 +28,11 @@ function base64UrlEncode(bytes: Uint8Array): string {
 function base64UrlDecode(input: string): Uint8Array {
   const normalized = input.replaceAll("-", "+").replaceAll("_", "/");
   const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
+  return Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
 }
 
 function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function fingerprintPublicKey(publicKey: Uint8Array): Promise<string> {
@@ -58,6 +51,11 @@ async function generateIdentity(): Promise<DeviceIdentity> {
   };
 }
 
+function storeIdentity(identity: StoredIdentity) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(identity));
+  localStorage.removeItem(LEGACY_STORAGE_KEY);
+}
+
 export async function loadOrCreateDeviceIdentity(): Promise<DeviceIdentity> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
@@ -69,29 +67,12 @@ export async function loadOrCreateDeviceIdentity(): Promise<DeviceIdentity> {
         typeof parsed.publicKey === "string" &&
         typeof parsed.privateKey === "string"
       ) {
-        const derivedId = await fingerprintPublicKey(base64UrlDecode(parsed.publicKey));
-        if (derivedId !== parsed.deviceId) {
-          const updated: StoredIdentity = {
-            ...parsed,
-            deviceId: derivedId,
-          };
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-          localStorage.removeItem(LEGACY_STORAGE_KEY);
-          return {
-            deviceId: derivedId,
-            publicKey: parsed.publicKey,
-            privateKey: parsed.privateKey,
-          };
+        const { publicKey, privateKey } = parsed;
+        const deviceId = await fingerprintPublicKey(base64UrlDecode(publicKey));
+        if (deviceId !== parsed.deviceId || !localStorage.getItem(STORAGE_KEY)) {
+          storeIdentity({ ...parsed, deviceId });
         }
-        if (!localStorage.getItem(STORAGE_KEY)) {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-          localStorage.removeItem(LEGACY_STORAGE_KEY);
-        }
-        return {
-          deviceId: parsed.deviceId,
-          publicKey: parsed.publicKey,
-          privateKey: parsed.privateKey,
-        };
+        return { deviceId, publicKey, privateKey };
       }
     }
   } catch {
@@ -99,15 +80,7 @@ export async function loadOrCreateDeviceIdentity(): Promise<DeviceIdentity> {
   }
 
   const identity = await generateIdentity();
-  const stored: StoredIdentity = {
-    version: 1,
-    deviceId: identity.deviceId,
-    publicKey: identity.publicKey,
-    privateKey: identity.privateKey,
-    createdAtMs: Date.now(),
-  };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
-  localStorage.removeItem(LEGACY_STORAGE_KEY);
+  storeIdentity({ version: 1, ...identity, createdAtMs: Date.now() });
   return identity;
 }
 

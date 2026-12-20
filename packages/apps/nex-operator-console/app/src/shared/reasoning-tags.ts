@@ -23,28 +23,14 @@ function findCodeRegions(text: string): CodeRegion[] {
   for (const match of text.matchAll(inlineRe)) {
     const start = match.index ?? 0;
     const end = start + match[0].length;
-    const insideFenced = regions.some((r) => start >= r.start && end <= r.end);
-    if (!insideFenced) {
-      regions.push({ start, end });
-    }
+    regions.push({ start, end });
   }
 
-  regions.sort((a, b) => a.start - b.start);
   return regions;
 }
 
 function isInsideCode(pos: number, regions: CodeRegion[]): boolean {
   return regions.some((r) => pos >= r.start && pos < r.end);
-}
-
-function applyTrim(value: string, mode: ReasoningTagTrim): string {
-  if (mode === "none") {
-    return value;
-  }
-  if (mode === "start") {
-    return value.trimStart();
-  }
-  return value.trim();
 }
 
 export function stripReasoningTagsFromText(
@@ -54,43 +40,21 @@ export function stripReasoningTagsFromText(
     trim?: ReasoningTagTrim;
   },
 ): string {
-  if (!text) {
-    return text;
-  }
-  if (!QUICK_TAG_RE.test(text)) {
+  if (!text || !QUICK_TAG_RE.test(text)) {
     return text;
   }
 
   const mode = options?.mode ?? "strict";
   const trimMode = options?.trim ?? "both";
-
-  let cleaned = text;
-  if (FINAL_TAG_RE.test(cleaned)) {
-    FINAL_TAG_RE.lastIndex = 0;
-    const finalMatches: Array<{ start: number; length: number; inCode: boolean }> = [];
-    const preCodeRegions = findCodeRegions(cleaned);
-    for (const match of cleaned.matchAll(FINAL_TAG_RE)) {
-      const start = match.index ?? 0;
-      finalMatches.push({
-        start,
-        length: match[0].length,
-        inCode: isInsideCode(start, preCodeRegions),
-      });
-    }
-
-    for (let i = finalMatches.length - 1; i >= 0; i--) {
-      const m = finalMatches[i];
-      if (!m.inCode) {
-        cleaned = cleaned.slice(0, m.start) + cleaned.slice(m.start + m.length);
-      }
-    }
-  } else {
-    FINAL_TAG_RE.lastIndex = 0;
+  let codeRegions = findCodeRegions(text);
+  const cleaned = text.replace(FINAL_TAG_RE, (tag, index) =>
+    isInsideCode(index, codeRegions) ? tag : "",
+  );
+  // Removing a final tag can shift offsets or join code delimiters.
+  if (cleaned !== text) {
+    codeRegions = findCodeRegions(cleaned);
   }
 
-  const codeRegions = findCodeRegions(cleaned);
-
-  THINKING_TAG_RE.lastIndex = 0;
   let result = "";
   let lastIndex = 0;
   let inThinking = false;
@@ -105,13 +69,8 @@ export function stripReasoningTagsFromText(
 
     if (!inThinking) {
       result += cleaned.slice(lastIndex, idx);
-      if (!isClose) {
-        inThinking = true;
-      }
-    } else if (isClose) {
-      inThinking = false;
     }
-
+    inThinking = !isClose;
     lastIndex = idx + match[0].length;
   }
 
@@ -119,5 +78,8 @@ export function stripReasoningTagsFromText(
     result += cleaned.slice(lastIndex);
   }
 
-  return applyTrim(result, trimMode);
+  if (trimMode === "none") {
+    return result;
+  }
+  return trimMode === "start" ? result.trimStart() : result.trim();
 }

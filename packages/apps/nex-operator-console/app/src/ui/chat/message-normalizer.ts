@@ -4,6 +4,13 @@
 
 import type { NormalizedMessage, MessageContentItem } from "../types/chat-types.ts";
 
+const toolResultRoles = ["toolresult", "tool_result"];
+const toolRoles = [...toolResultRoles, "tool", "function"];
+
+function isToolResult(value: unknown): boolean {
+  return typeof value === "string" && toolResultRoles.includes(value.toLowerCase());
+}
+
 /**
  * Normalize a raw message object into a consistent structure.
  */
@@ -15,16 +22,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   // Some tool events come through as assistant role with tool_* items in the content array.
   const hasToolId = typeof m.toolCallId === "string" || typeof m.tool_call_id === "string";
 
-  const contentRaw = m.content;
-  const contentItems = Array.isArray(contentRaw) ? contentRaw : null;
-  const hasToolContent =
-    Array.isArray(contentItems) &&
-    contentItems.some((item) => {
-      const x = item as Record<string, unknown>;
-      const t = (typeof x.type === "string" ? x.type : "").toLowerCase();
-      return t === "toolresult" || t === "tool_result";
-    });
-
+  const hasToolContent = Array.isArray(m.content) && m.content.some((item) => isToolResult(item.type));
   const hasToolName = typeof m.toolName === "string" || typeof m.tool_name === "string";
 
   if (hasToolId || hasToolContent || hasToolName) {
@@ -57,27 +55,8 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
  * Normalize role for grouping purposes.
  */
 export function normalizeRoleForGrouping(role: string): string {
-  const lower = role.toLowerCase();
-  // Preserve original casing when it's already a core role.
-  if (role === "user" || role === "User") {
-    return role;
-  }
-  if (role === "assistant") {
-    return "assistant";
-  }
-  if (role === "system") {
-    return "system";
-  }
-  // Keep tool-related roles distinct so the UI can style/toggle them.
-  if (
-    lower === "toolresult" ||
-    lower === "tool_result" ||
-    lower === "tool" ||
-    lower === "function"
-  ) {
-    return "tool";
-  }
-  return role;
+  // Keep tool-related roles distinct and preserve the casing of all other roles.
+  return toolRoles.includes(role.toLowerCase()) ? "tool" : role;
 }
 
 /**
@@ -85,6 +64,5 @@ export function normalizeRoleForGrouping(role: string): string {
  */
 export function isToolResultMessage(message: unknown): boolean {
   const m = message as Record<string, unknown>;
-  const role = typeof m.role === "string" ? m.role.toLowerCase() : "";
-  return role === "toolresult" || role === "tool_result";
+  return isToolResult(m.role);
 }
