@@ -147,18 +147,28 @@ export interface AwsEc2ProviderConfig {
 // Hetzner Cloud API response types (internal)
 // ---------------------------------------------------------------------------
 
-type HetznerCreateServerResponse = {
-  server?: {
-    id?: number;
-    public_net?: {
-      ipv4?: { ip?: string };
-    };
-    private_net?: Array<{ ip?: string }>;
-  };
+type HetznerResponse = {
   error?: { message?: string; code?: string };
 };
 
-type HetznerGetServerResponse = {
+function decodeHetznerResponse<T extends HetznerResponse>(
+  response: Response,
+  raw: string,
+  operation: string,
+): T {
+  let parsed: T;
+  try {
+    parsed = (raw ? JSON.parse(raw) : {}) as T;
+  } catch {
+    throw new Error(`hetzner_${operation}_invalid_response: ${raw.slice(0, 200)}`);
+  }
+  if (!response.ok) {
+    throw new Error(parsed.error?.message ?? `hetzner_${operation}_failed_${response.status}`);
+  }
+  return parsed;
+}
+
+type HetznerServerResponse = HetznerResponse & {
   server?: {
     id?: number;
     status?: string;
@@ -167,10 +177,9 @@ type HetznerGetServerResponse = {
     };
     private_net?: Array<{ ip?: string }>;
   };
-  error?: { message?: string; code?: string };
 };
 
-type HetznerActionResponse = {
+type HetznerActionResponse = HetznerResponse & {
   action?: {
     id?: number;
     command?: string;
@@ -180,7 +189,6 @@ type HetznerActionResponse = {
     id?: number;
     type?: string;
   };
-  error?: { message?: string; code?: string };
 };
 
 // ---------------------------------------------------------------------------
@@ -251,6 +259,11 @@ export class HetznerProvider implements CloudProvider {
     return [...HETZNER_ARM64_PLANS];
   }
 
+  #headers(json = false): Record<string, string> {
+    const authorization = `Bearer ${this.apiToken}`;
+    return json ? { authorization, "content-type": "application/json" } : { authorization };
+  }
+
   private async postServerAction(
     providerServerId: string,
     actionPath: string,
@@ -260,25 +273,11 @@ export class HetznerProvider implements CloudProvider {
       `${HETZNER_API_BASE}/servers/${encodeURIComponent(providerServerId)}/actions/${actionPath}`,
       {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${this.apiToken}`,
-          "content-type": "application/json",
-        },
+        headers: this.#headers(true),
         body: body ? JSON.stringify(body) : undefined,
       },
     );
-    const raw = await response.text();
-    let parsed: HetznerActionResponse = {};
-    try {
-      parsed = raw ? (JSON.parse(raw) as HetznerActionResponse) : {};
-    } catch {
-      throw new Error(`hetzner_${actionPath}_invalid_response: ${raw.slice(0, 200)}`);
-    }
-    if (!response.ok) {
-      const msg = parsed.error?.message ?? `hetzner_${actionPath}_failed_${response.status}`;
-      throw new Error(msg);
-    }
-    return parsed;
+    return decodeHetznerResponse<HetznerActionResponse>(response, await response.text(), actionPath);
   }
 
   private async waitForState(
@@ -340,26 +339,11 @@ export class HetznerProvider implements CloudProvider {
 
     const response = await fetch(`${HETZNER_API_BASE}/servers`, {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${this.apiToken}`,
-        "content-type": "application/json",
-      },
+      headers: this.#headers(true),
       body: JSON.stringify(body),
     });
 
-    const raw = await response.text();
-    let parsed: HetznerCreateServerResponse;
-    try {
-      parsed = raw ? (JSON.parse(raw) as HetznerCreateServerResponse) : {};
-    } catch {
-      throw new Error(`hetzner_create_server_invalid_response: ${raw.slice(0, 200)}`);
-    }
-
-    if (!response.ok) {
-      const msg = parsed.error?.message ?? `hetzner_create_server_failed_${response.status}`;
-      throw new Error(msg);
-    }
-
+    const parsed = decodeHetznerResponse<HetznerServerResponse>(response, await response.text(), "create_server");
     const server = parsed.server;
     if (!server?.id) {
       throw new Error("hetzner_create_server_missing_id");
@@ -399,28 +383,14 @@ export class HetznerProvider implements CloudProvider {
   async getServerStatus(providerServerId: string): Promise<ProviderServerStatus> {
     const response = await fetch(`${HETZNER_API_BASE}/servers/${encodeURIComponent(providerServerId)}`, {
       method: "GET",
-      headers: {
-        authorization: `Bearer ${this.apiToken}`,
-      },
+      headers: this.#headers(),
     });
 
     if (response.status === 404) {
       return { state: "error" };
     }
 
-    const raw = await response.text();
-    let parsed: HetznerGetServerResponse;
-    try {
-      parsed = raw ? (JSON.parse(raw) as HetznerGetServerResponse) : {};
-    } catch {
-      throw new Error(`hetzner_get_server_invalid_response: ${raw.slice(0, 200)}`);
-    }
-
-    if (!response.ok) {
-      const msg = parsed.error?.message ?? `hetzner_get_server_failed_${response.status}`;
-      throw new Error(msg);
-    }
-
+    const parsed = decodeHetznerResponse<HetznerServerResponse>(response, await response.text(), "get_server");
     const server = parsed.server;
     const hetznerStatus = server?.status ?? "";
     const state: ProviderServerStatus["state"] = HETZNER_STATUS_MAP[hetznerStatus] ?? "error";
@@ -492,9 +462,7 @@ export class HetznerProvider implements CloudProvider {
   async destroyServer(providerServerId: string): Promise<void> {
     const response = await fetch(`${HETZNER_API_BASE}/servers/${encodeURIComponent(providerServerId)}`, {
       method: "DELETE",
-      headers: {
-        authorization: `Bearer ${this.apiToken}`,
-      },
+      headers: this.#headers(),
     });
 
     // 404 is OK — server already gone.

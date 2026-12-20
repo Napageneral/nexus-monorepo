@@ -679,6 +679,16 @@ type StoredRecoveryPointRow = {
   created_at_ms: number;
 };
 
+type StoredControlPlaneRouteRow = {
+  app_id: string;
+  display_name: string;
+  base_url: string;
+  auth_token_ref: string;
+  status: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+};
+
 type StoredManagedProfileRow = {
   managed_profile_id: string;
   app_id: string;
@@ -698,6 +708,31 @@ type StoredManagedProfileRow = {
   config_json: string | null;
   created_at_ms: number;
   updated_at_ms: number;
+};
+
+type StoredApiTokenRow = {
+  token_id: string;
+  user_id: string;
+  account_id: string;
+  display_name: string;
+  scopes: string;
+  last_used_ms: number | null;
+  expires_at_ms: number | null;
+  created_at_ms: number;
+  revoked_at_ms: number | null;
+};
+
+type StoredInviteRow = {
+  invite_id: string;
+  account_id: string;
+  created_by_user_id: string;
+  role: string;
+  scopes_json: string;
+  expires_at_ms: number;
+  created_at_ms: number;
+  redeemed_by_user_id: string | null;
+  redeemed_at_ms: number | null;
+  revoked_at_ms: number | null;
 };
 
 type StoredSubscriptionRow = {
@@ -811,6 +846,34 @@ function recoveryPointFromRow(row: StoredRecoveryPointRow): ServerRecoveryPointR
     label: row.label,
     notes: row.notes,
     createdAtMs: row.created_at_ms,
+  };
+}
+
+function apiTokenFields(row: StoredApiTokenRow) {
+  return {
+    userId: row.user_id,
+    accountId: row.account_id,
+    displayName: row.display_name,
+    scopes: row.scopes,
+    lastUsedMs: row.last_used_ms ?? null,
+    expiresAtMs: row.expires_at_ms ?? null,
+    createdAtMs: row.created_at_ms,
+    revokedAtMs: row.revoked_at_ms ?? null,
+  };
+}
+
+function inviteFromRow(row: StoredInviteRow): InviteView {
+  return {
+    inviteId: row.invite_id,
+    accountId: row.account_id,
+    createdByUserId: row.created_by_user_id,
+    role: row.role,
+    scopes: parseJsonArray(row.scopes_json),
+    expiresAtMs: row.expires_at_ms,
+    createdAtMs: row.created_at_ms,
+    redeemedByUserId: row.redeemed_by_user_id ?? undefined,
+    redeemedAtMs: row.redeemed_at_ms ?? undefined,
+    revokedAtMs: row.revoked_at_ms ?? undefined,
   };
 }
 
@@ -2354,9 +2417,7 @@ export class FrontdoorStore {
       return null;
     }
     if (managedProfileId) {
-      const row = this.db
-        .prepare(
-          `
+      return this.#readOne(`
           SELECT
             managed_profile_id, app_id, adapter_id,
             auth_method_id, flow_kind, service, display_name, status,
@@ -2370,18 +2431,9 @@ export class FrontdoorStore {
             AND auth_method_id = ?
             AND status = ?
           LIMIT 1
-        `,
-        )
-        .get(
-          managedProfileId,
-          appId,
-          adapterId,
-          authMethodId,
-          status,
-        ) as
-        | StoredManagedProfileRow
-        | undefined;
-      return row ? this.mapPlatformManagedConnectionProfileRow(row) : null;
+        `, [managedProfileId, appId, adapterId, authMethodId, status],
+        (row: StoredManagedProfileRow) => this.mapPlatformManagedConnectionProfileRow(row),
+      );
     }
     const rows = this.db
       .prepare(
@@ -2401,15 +2453,7 @@ export class FrontdoorStore {
     return this.mapPlatformManagedConnectionProfileRow(rows[0]);
   }
 
-  private mapProductControlPlaneRouteRow(row: {
-    app_id: string;
-    display_name: string;
-    base_url: string;
-    auth_token_ref: string;
-    status: string;
-    created_at_ms: number;
-    updated_at_ms: number;
-  }): ProductControlPlaneRouteRecord {
+  private mapProductControlPlaneRouteRow(row: StoredControlPlaneRouteRow): ProductControlPlaneRouteRecord {
     return {
       appId: row.app_id,
       displayName: row.display_name,
@@ -2466,28 +2510,13 @@ export class FrontdoorStore {
     if (!normalizedAppId) {
       return null;
     }
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         SELECT
           ${insertColumns("app_id display_name base_url auth_token_ref status created_at_ms updated_at_ms")}
         FROM frontdoor_product_control_plane_routes
         WHERE app_id = ?
         LIMIT 1
-      `,
-      )
-      .get(normalizedAppId) as
-      | {
-          app_id: string;
-          display_name: string;
-          base_url: string;
-          auth_token_ref: string;
-          status: string;
-          created_at_ms: number;
-          updated_at_ms: number;
-        }
-      | undefined;
-    return row ? this.mapProductControlPlaneRouteRow(row) : null;
+      `, [normalizedAppId], (row: StoredControlPlaneRouteRow) => this.mapProductControlPlaneRouteRow(row));
   }
 
   getStuckProvisioningServers(timeoutMs: number): ServerRecord[] {
@@ -2544,81 +2573,31 @@ export class FrontdoorStore {
   }
 
   getApiTokenByHash(hash: string): ApiTokenRecord | null {
-    const row = this.db
-      .prepare(
-        `
+    return this.#readOne(`
         SELECT
           token_id, token_hash, user_id, account_id, display_name,
           scopes, last_used_ms, expires_at_ms, created_at_ms, revoked_at_ms
         FROM frontdoor_api_tokens
         WHERE token_hash = ? AND revoked_at_ms IS NULL
         LIMIT 1
-      `,
-      )
-      .get(hash) as
-      | {
-          token_id: string;
-          token_hash: string;
-          user_id: string;
-          account_id: string;
-          display_name: string;
-          scopes: string;
-          last_used_ms: number | null;
-          expires_at_ms: number | null;
-          created_at_ms: number;
-          revoked_at_ms: number | null;
-        }
-      | undefined;
-    if (!row) {
-      return null;
-    }
-    return {
+      `, [hash], (row: StoredApiTokenRow & { token_hash: string }) => ({
       tokenId: row.token_id,
       tokenHash: row.token_hash,
-      userId: row.user_id,
-      accountId: row.account_id,
-      displayName: row.display_name,
-      scopes: row.scopes,
-      lastUsedMs: row.last_used_ms ?? null,
-      expiresAtMs: row.expires_at_ms ?? null,
-      createdAtMs: row.created_at_ms,
-      revokedAtMs: row.revoked_at_ms ?? null,
-    };
+      ...apiTokenFields(row),
+    }));
   }
 
   listApiTokens(userId: string): Omit<ApiTokenRecord, "tokenHash">[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT
           token_id, user_id, account_id, display_name,
           scopes, last_used_ms, expires_at_ms, created_at_ms, revoked_at_ms
         FROM frontdoor_api_tokens
         WHERE user_id = ?
         ORDER BY created_at_ms DESC
-      `,
-      )
-      .all(userId) as Array<{
-      token_id: string;
-      user_id: string;
-      account_id: string;
-      display_name: string;
-      scopes: string;
-      last_used_ms: number | null;
-      expires_at_ms: number | null;
-      created_at_ms: number;
-      revoked_at_ms: number | null;
-    }>;
-    return rows.map((row) => ({
+      `, [userId], (row: StoredApiTokenRow) => ({
       tokenId: row.token_id,
-      userId: row.user_id,
-      accountId: row.account_id,
-      displayName: row.display_name,
-      scopes: row.scopes,
-      lastUsedMs: row.last_used_ms ?? null,
-      expiresAtMs: row.expires_at_ms ?? null,
-      createdAtMs: row.created_at_ms,
-      revokedAtMs: row.revoked_at_ms ?? null,
+      ...apiTokenFields(row),
     }));
   }
 
@@ -3944,40 +3923,13 @@ export class FrontdoorStore {
   }
 
   listInvites(accountId: string): InviteView[] {
-    const rows = this.db
-      .prepare(
-        `
+    return this.#readMany(`
         SELECT
           ${insertColumns("invite_id account_id created_by_user_id role scopes_json expires_at_ms created_at_ms redeemed_by_user_id redeemed_at_ms revoked_at_ms")}
         FROM frontdoor_invites
         WHERE account_id = ?
         ORDER BY created_at_ms DESC
-      `,
-      )
-      .all(accountId) as Array<{
-      invite_id: string;
-      account_id: string;
-      created_by_user_id: string;
-      role: string;
-      scopes_json: string;
-      expires_at_ms: number;
-      created_at_ms: number;
-      redeemed_by_user_id: string | null;
-      redeemed_at_ms: number | null;
-      revoked_at_ms: number | null;
-    }>;
-    return rows.map((row) => ({
-      inviteId: row.invite_id,
-      accountId: row.account_id,
-      createdByUserId: row.created_by_user_id,
-      role: row.role,
-      scopes: parseJsonArray(row.scopes_json),
-      expiresAtMs: row.expires_at_ms,
-      createdAtMs: row.created_at_ms,
-      redeemedByUserId: row.redeemed_by_user_id ?? undefined,
-      redeemedAtMs: row.redeemed_at_ms ?? undefined,
-      revokedAtMs: row.revoked_at_ms ?? undefined,
-    }));
+      `, [accountId], inviteFromRow);
   }
 
   revokeInvite(inviteId: string): boolean {
@@ -4012,21 +3964,7 @@ export class FrontdoorStore {
         LIMIT 1
       `,
       )
-      .get(inviteId) as
-      | {
-          invite_id: string;
-          account_id: string;
-          created_by_user_id: string;
-          role: string;
-          scopes_json: string;
-          token_hash: string;
-          expires_at_ms: number;
-          created_at_ms: number;
-          redeemed_by_user_id: string | null;
-          redeemed_at_ms: number | null;
-          revoked_at_ms: number | null;
-        }
-      | undefined;
+      .get(inviteId) as (StoredInviteRow & { token_hash: string }) | undefined;
     if (!row) {
       throw new Error("invite_not_found");
     }
@@ -4076,16 +4014,9 @@ export class FrontdoorStore {
     return {
       accountId: row.account_id,
       invite: {
-        inviteId: row.invite_id,
-        accountId: row.account_id,
-        createdByUserId: row.created_by_user_id,
-        role: row.role,
-        scopes: parseJsonArray(row.scopes_json),
-        expiresAtMs: row.expires_at_ms,
-        createdAtMs: row.created_at_ms,
+        ...inviteFromRow(row),
         redeemedByUserId: params.userId,
         redeemedAtMs: current,
-        revokedAtMs: row.revoked_at_ms ?? undefined,
       },
     };
   }
