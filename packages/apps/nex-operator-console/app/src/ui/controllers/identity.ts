@@ -77,10 +77,15 @@ export type IdentityMergeCandidate = {
 
 type IdentityClient = { request: <T>(method: string, params?: unknown) => Promise<T> };
 
+type IdentityPanel =
+  | "entities" | "contacts" | "channels" | "groups" | "policies" | "mergeCandidates"
+  | "entity" | "entityContacts" | "group" | "groupMembers";
+
 type IdentityState = {
   client: IdentityClient | null;
   identityLoading: boolean;
   identityError: string | null;
+  identityPanelErrors?: Partial<Record<IdentityPanel, string>>;
   identityMergeBusyId: string | null;
   identityEntities: IdentityEntity[];
   identityContacts: IdentityContact[];
@@ -105,6 +110,16 @@ function hasClient(state: IdentityState): state is IdentityState & { client: Ide
   return false;
 }
 
+function panelValue<T>(state: IdentityState, panel: IdentityPanel, result: PromiseSettledResult<T>) {
+  const errors = (state.identityPanelErrors ??= {});
+  if (result.status === "rejected") {
+    errors[panel] = result.reason instanceof Error ? result.reason.message : String(result.reason);
+    return undefined;
+  }
+  delete errors[panel];
+  return result.value;
+}
+
 export async function loadIdentitySurface(state: IdentityState) {
   if (!hasClient(state)) return;
 
@@ -112,7 +127,7 @@ export async function loadIdentitySurface(state: IdentityState) {
   state.identityError = null;
 
   try {
-    const [entitiesRes, contactsRes, channelsRes, groupsRes, policiesRes, mergeRes] = await Promise.all([
+    const results = await Promise.allSettled([
       state.client.request<{ entities?: IdentityEntity[] }>("entities.list", { limit: 100 }),
       state.client.request<{ contacts?: IdentityContact[] }>("contacts.list", { limit: 100 }),
       state.client.request<{ channels?: IdentityChannel[] }>("channels.list", { limit: 100 }),
@@ -123,12 +138,18 @@ export async function loadIdentitySurface(state: IdentityState) {
       }),
     ]);
 
-    state.identityEntities = entitiesRes?.entities ?? [];
-    state.identityContacts = contactsRes?.contacts ?? [];
-    state.identityChannels = channelsRes?.channels ?? [];
-    state.identityGroups = groupsRes?.groups ?? [];
-    state.identityPolicies = policiesRes?.policies ?? [];
-    state.identityMergeCandidates = mergeRes?.candidates ?? [];
+    const [entities, contacts, channels, groups, policies, merges] = results;
+    state.identityEntities = panelValue(state, "entities", entities)?.entities ?? [];
+    state.identityContacts = panelValue(state, "contacts", contacts)?.contacts ?? [];
+    state.identityChannels = panelValue(state, "channels", channels)?.channels ?? [];
+    state.identityGroups = panelValue(state, "groups", groups)?.groups ?? [];
+    state.identityPolicies = panelValue(state, "policies", policies)?.policies ?? [];
+    state.identityMergeCandidates = panelValue(state, "mergeCandidates", merges)?.candidates ?? [];
+
+    // A page-level error replaces every table, including successful ones.
+    if (results.every((result) => result.status === "rejected")) {
+      state.identityError = "Unable to load any identity panels.";
+    }
   } catch (error) {
     state.identityError = error instanceof Error ? error.message : String(error);
   } finally {
@@ -161,6 +182,8 @@ export async function resolveIdentityMergeCandidate(
 }
 
 export function clearIdentityEntityDetail(state: IdentityState) {
+  delete state.identityPanelErrors?.entity;
+  delete state.identityPanelErrors?.entityContacts;
   state.identitySelectedEntityId = null;
   state.identitySelectedEntity = null;
   state.identitySelectedEntityContacts = [];
@@ -173,6 +196,8 @@ export function loadIdentityEntityDetail(state: IdentityState, id: string) {
 }
 
 export function clearIdentityGroupDetail(state: IdentityState) {
+  delete state.identityPanelErrors?.group;
+  delete state.identityPanelErrors?.groupMembers;
   state.identitySelectedGroupId = null;
   state.identitySelectedGroup = null;
   state.identityGroupMembers = [];
@@ -196,34 +221,39 @@ async function loadIdentityDetail(state: IdentityState, id: string, target: "ent
   const loading = target === "entity" ? "identityEntityDetailLoading" : "identityGroupDetailLoading";
   state[selected] = trimmed;
   state[loading] = true;
-  state.identityError = null;
   state.requestUpdate?.();
 
   try {
     if (target === "entity") {
-      const [entityRes, contactsRes] = await Promise.all([
+      const [entityRes, contactsRes] = await Promise.allSettled([
         state.client.request<{ entity?: IdentityEntity }>("entities.get", { id: trimmed }),
         state.client.request<{ contacts?: IdentityContact[] }>("contacts.list", {
           entity_id: trimmed,
           limit: 200,
         }),
       ]);
-      state.identitySelectedEntity = entityRes?.entity ?? null;
-      state.identitySelectedEntityContacts = contactsRes?.contacts ?? [];
+      if (state[selected] !== trimmed) return;
+      state.identitySelectedEntity = panelValue(state, "entity", entityRes)?.entity ?? null;
+      state.identitySelectedEntityContacts =
+        panelValue(state, "entityContacts", contactsRes)?.contacts ?? [];
     } else {
-      const [groupRes, membersRes] = await Promise.all([
+      const [groupRes, membersRes] = await Promise.allSettled([
         state.client.request<{ group?: IdentityGroup }>("groups.get", { id: trimmed }),
         state.client.request<{ members?: IdentityGroupMember[] }>("groups.members.list", {
           group_id: trimmed,
         }),
       ]);
-      state.identitySelectedGroup = groupRes?.group ?? null;
-      state.identityGroupMembers = membersRes?.members ?? [];
+      if (state[selected] !== trimmed) return;
+      state.identitySelectedGroup = panelValue(state, "group", groupRes)?.group ?? null;
+      state.identityGroupMembers =
+        panelValue(state, "groupMembers", membersRes)?.members ?? [];
     }
   } catch (error) {
     state.identityError = error instanceof Error ? error.message : String(error);
   } finally {
-    state[loading] = false;
-    state.requestUpdate?.();
+    if (state[selected] === trimmed) {
+      state[loading] = false;
+      state.requestUpdate?.();
+    }
   }
 }
