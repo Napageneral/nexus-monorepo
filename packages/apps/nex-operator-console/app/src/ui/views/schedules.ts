@@ -54,20 +54,29 @@ function selectedJobDefinition(props: ScheduleProps): JobDefinition | null {
 
 function renderForm(props: ScheduleProps) {
   const selectedJob = selectedJobDefinition(props);
+  function textField(
+    field: "name" | "expression" | "timezone" | "activeFrom" | "activeUntil",
+    label: string,
+    placeholder: string,
+  ) {
+    return html`
+      <label class="field">
+        <span>${label}</span>
+        <input
+          .value=${props.form[field]}
+          @input=${(e: Event) => props.onFormChange({ [field]: (e.target as HTMLInputElement).value })}
+          placeholder=${placeholder}
+        />
+      </label>
+    `;
+  }
+
   return html`
     <section class="card">
       <div class="card-title">New Schedule</div>
       <div class="card-sub">Bind a job definition to a runtime-owned execution schedule.</div>
       <div class="form-grid" style="margin-top: 16px;">
-        <label class="field">
-          <span>Name</span>
-          <input
-            .value=${props.form.name}
-            @input=${(e: Event) =>
-              props.onFormChange({ name: (e.target as HTMLInputElement).value })}
-            placeholder="Morning summary"
-          />
-        </label>
+        ${textField("name", "Name", "Morning summary")}
         <label class="field">
           <span>Job Definition</span>
           <select
@@ -81,42 +90,10 @@ function renderForm(props: ScheduleProps) {
             )}
           </select>
         </label>
-        <label class="field">
-          <span>Cron Expression</span>
-          <input
-            .value=${props.form.expression}
-            @input=${(e: Event) =>
-              props.onFormChange({ expression: (e.target as HTMLInputElement).value })}
-            placeholder="0 7 * * *"
-          />
-        </label>
-        <label class="field">
-          <span>Timezone</span>
-          <input
-            .value=${props.form.timezone}
-            @input=${(e: Event) =>
-              props.onFormChange({ timezone: (e.target as HTMLInputElement).value })}
-            placeholder="America/Chicago"
-          />
-        </label>
-        <label class="field">
-          <span>Active From</span>
-          <input
-            .value=${props.form.activeFrom}
-            @input=${(e: Event) =>
-              props.onFormChange({ activeFrom: (e.target as HTMLInputElement).value })}
-            placeholder="2026-03-10T08:00:00Z"
-          />
-        </label>
-        <label class="field">
-          <span>Active Until</span>
-          <input
-            .value=${props.form.activeUntil}
-            @input=${(e: Event) =>
-              props.onFormChange({ activeUntil: (e.target as HTMLInputElement).value })}
-            placeholder="2026-12-31T23:59:59Z"
-          />
-        </label>
+        ${textField("expression", "Cron Expression", "0 7 * * *")}
+        ${textField("timezone", "Timezone", "America/Chicago")}
+        ${textField("activeFrom", "Active From", "2026-03-10T08:00:00Z")}
+        ${textField("activeUntil", "Active Until", "2026-12-31T23:59:59Z")}
         <label class="field checkbox">
           <span>Enabled</span>
           <input

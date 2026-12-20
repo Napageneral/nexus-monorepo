@@ -56,32 +56,24 @@ function readReviewUrlState(): ReviewUrlState {
   };
 }
 
-function writeReviewUrlState(patch: Partial<ReviewUrlState>): void {
+function writeReviewUrlState(active: boolean, batchId?: string | null, itemId?: string | null): void {
   if (typeof window === "undefined") {
     return;
   }
   const url = new URL(window.location.href);
-  if ("reviewActive" in patch) {
-    if (patch.reviewActive) {
-      url.searchParams.set("memory_tab", "review");
-    } else {
-      url.searchParams.delete("memory_tab");
+  const update = (key: string, value: string | null | undefined) => {
+    if (value === undefined) {
+      return;
     }
-  }
-  if ("batchId" in patch) {
-    if (patch.batchId) {
-      url.searchParams.set("memory_batch", patch.batchId);
+    if (value) {
+      url.searchParams.set(key, value);
     } else {
-      url.searchParams.delete("memory_batch");
+      url.searchParams.delete(key);
     }
-  }
-  if ("itemId" in patch) {
-    if (patch.itemId) {
-      url.searchParams.set("memory_item", patch.itemId);
-    } else {
-      url.searchParams.delete("memory_item");
-    }
-  }
+  };
+  update("memory_tab", active ? "review" : null);
+  update("memory_batch", batchId);
+  update("memory_item", itemId);
   window.history.replaceState({}, "", url.toString());
 }
 
@@ -438,11 +430,11 @@ export function restoreSemanticReviewRoute(state: SemanticReviewControllerState)
 }
 
 export function setSemanticReviewRouteActive(active: boolean): void {
-  writeReviewUrlState(
-    active
-      ? { reviewActive: true }
-      : { reviewActive: false, batchId: null, itemId: null },
-  );
+  if (active) {
+    writeReviewUrlState(true);
+  } else {
+    writeReviewUrlState(false, null, null);
+  }
 }
 
 export async function loadSemanticReviewBatches(
@@ -472,11 +464,7 @@ export async function loadSemanticReviewBatches(
       batches[0] ??
       null;
     state.semanticReviewSelectedBatchId = selectedBatch?.id ?? null;
-    writeReviewUrlState({
-      reviewActive: true,
-      batchId: selectedBatch?.id ?? null,
-      itemId: selectedBatch ? urlState.itemId : null,
-    });
+    writeReviewUrlState(true, selectedBatch?.id ?? null, selectedBatch ? urlState.itemId : null);
     if (selectedBatch) {
       await loadSemanticReviewBatch(state, selectedBatch.id, {
         keepItemSelection: options.keepSelection === true,
@@ -496,6 +484,10 @@ function clearSelectedBatch(state: SemanticReviewControllerState): void {
   state.semanticReviewSelectedBatch = null;
   state.semanticReviewItems = [];
   state.semanticReviewSelectedItemId = null;
+  clearSelectedItem(state);
+}
+
+function clearSelectedItem(state: SemanticReviewControllerState): void {
   state.semanticReviewSelectedItem = null;
   state.semanticReviewEvidenceSet = null;
   state.semanticReviewEvidenceMembers = [];
@@ -530,19 +522,11 @@ export async function loadSemanticReviewBatch(
       (requestedItemId && items.find((item) => item.id === requestedItemId)) ??
       firstUndecided(items);
     state.semanticReviewSelectedItemId = selectedItem?.id ?? null;
-    writeReviewUrlState({
-      reviewActive: true,
-      batchId,
-      itemId: selectedItem?.id ?? null,
-    });
+    writeReviewUrlState(true, batchId, selectedItem?.id ?? null);
     if (selectedItem) {
       await loadSemanticReviewItem(state, selectedItem.id);
     } else {
-      state.semanticReviewSelectedItem = null;
-      state.semanticReviewEvidenceSet = null;
-      state.semanticReviewEvidenceMembers = [];
-      state.semanticReviewEvidenceBundle = null;
-      clearAttachmentPreview(state);
+      clearSelectedItem(state);
     }
   } catch (error) {
     state.semanticReviewError = errorText(error);
@@ -612,11 +596,8 @@ export async function loadSemanticReviewItem(
       ? JSON.stringify(item.decision.corrected_output, null, 2)
       : "";
     state.semanticReviewDecisionError = null;
-    writeReviewUrlState({
-      reviewActive: true,
-      batchId: item?.batch_id ?? state.semanticReviewSelectedBatchId,
-      itemId: item?.id ?? null,
-    });
+    const batchId = item?.batch_id ?? state.semanticReviewSelectedBatchId ?? null;
+    writeReviewUrlState(true, batchId, item?.id ?? null);
     if (item) {
       await loadSemanticEvidence(state, item.input_set_id, item.current_head);
     }

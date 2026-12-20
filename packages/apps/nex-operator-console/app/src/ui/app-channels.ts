@@ -113,115 +113,78 @@ export function handleNostrProfileToggleAdvanced(host: NexusApp) {
   };
 }
 
-export async function handleNostrProfileSave(host: NexusApp) {
+export function handleNostrProfileSave(host: NexusApp) {
+  return submitNostrProfile(host, "saving");
+}
+
+export function handleNostrProfileImport(host: NexusApp) {
+  return submitNostrProfile(host, "importing");
+}
+
+async function submitNostrProfile(host: NexusApp, busy: "saving" | "importing") {
   const state = host.nostrProfileFormState;
-  if (!state || state.saving) {
+  if (!state || state[busy]) {
     return;
   }
   const accountId = resolveNostrAccountId(host);
+  const saving = busy === "saving";
+  const failure = saving ? "Profile update failed" : "Profile import failed";
 
   host.nostrProfileFormState = {
     ...state,
-    saving: true,
+    [busy]: true,
     error: null,
     success: null,
-    fieldErrors: {},
+    ...(saving ? { fieldErrors: {} } : {}),
   };
 
   try {
-    const response = await fetch(buildNostrProfileUrl(accountId), {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(state.values),
+    const response = await fetch(buildNostrProfileUrl(accountId, saving ? "" : "/import"), {
+      method: saving ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(saving ? state.values : { autoMerge: true }),
     });
     const data = (await response.json().catch(() => null)) as {
       ok?: boolean;
       error?: string;
       details?: unknown;
       persisted?: boolean;
-    } | null;
-
-    if (!response.ok || data?.ok === false || !data) {
-      const errorMessage = data?.error ?? `Profile update failed (${response.status})`;
-      host.nostrProfileFormState = {
-        ...state,
-        saving: false,
-        error: errorMessage,
-        success: null,
-        fieldErrors: parseValidationErrors(data?.details),
-      };
-      return;
-    }
-
-    if (!data.persisted) {
-      host.nostrProfileFormState = {
-        ...state,
-        saving: false,
-        error: "Profile publish failed on all relays.",
-        success: null,
-      };
-      return;
-    }
-
-    host.nostrProfileFormState = {
-      ...state,
-      saving: false,
-      error: null,
-      success: "Profile published to relays.",
-      fieldErrors: {},
-      original: { ...state.values },
-    };
-    await loadChannels(host, true);
-  } catch (err) {
-    host.nostrProfileFormState = {
-      ...state,
-      saving: false,
-      error: `Profile update failed: ${String(err)}`,
-      success: null,
-    };
-  }
-}
-
-export async function handleNostrProfileImport(host: NexusApp) {
-  const state = host.nostrProfileFormState;
-  if (!state || state.importing) {
-    return;
-  }
-  const accountId = resolveNostrAccountId(host);
-
-  host.nostrProfileFormState = {
-    ...state,
-    importing: true,
-    error: null,
-    success: null,
-  };
-
-  try {
-    const response = await fetch(buildNostrProfileUrl(accountId, "/import"), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ autoMerge: true }),
-    });
-    const data = (await response.json().catch(() => null)) as {
-      ok?: boolean;
-      error?: string;
       imported?: NostrProfile;
       merged?: NostrProfile;
       saved?: boolean;
     } | null;
 
     if (!response.ok || data?.ok === false || !data) {
-      const errorMessage = data?.error ?? `Profile import failed (${response.status})`;
       host.nostrProfileFormState = {
         ...state,
-        importing: false,
-        error: errorMessage,
+        [busy]: false,
+        error: data?.error ?? `${failure} (${response.status})`,
         success: null,
+        ...(saving ? { fieldErrors: parseValidationErrors(data?.details) } : {}),
       };
+      return;
+    }
+
+    if (saving) {
+      if (!data.persisted) {
+        host.nostrProfileFormState = {
+          ...state,
+          saving: false,
+          error: "Profile publish failed on all relays.",
+          success: null,
+        };
+        return;
+      }
+
+      host.nostrProfileFormState = {
+        ...state,
+        saving: false,
+        error: null,
+        success: "Profile published to relays.",
+        fieldErrors: {},
+        original: { ...state.values },
+      };
+      await loadChannels(host, true);
       return;
     }
 
@@ -248,8 +211,8 @@ export async function handleNostrProfileImport(host: NexusApp) {
   } catch (err) {
     host.nostrProfileFormState = {
       ...state,
-      importing: false,
-      error: `Profile import failed: ${String(err)}`,
+      [busy]: false,
+      error: `${failure}: ${String(err)}`,
       success: null,
     };
   }

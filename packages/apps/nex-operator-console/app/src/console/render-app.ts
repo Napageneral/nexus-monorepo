@@ -117,19 +117,23 @@ function flattenMemorySearchResult(result: AppViewState["memorySearchResult"]) {
 }
 
 // ─── Agent wizard state helpers ──────────────────────────────────────
+function createWizardForm(): AgentCreateForm {
+  return {
+    name: "",
+    description: "",
+    model: "sonnet",
+    selectedApps: new Set<string>(),
+    actionPolicy: "full",
+    budget: "5",
+    maxSteps: "100",
+    memory: "persistent",
+  };
+}
+
 function getWizardState(state: AppViewState): { active: boolean; step: AgentCreateStep; form: AgentCreateForm } {
   const s = state as any;
   if (!s._consoleWizardForm) {
-    s._consoleWizardForm = {
-      name: "",
-      description: "",
-      model: "sonnet" as const,
-      selectedApps: new Set<string>(),
-      actionPolicy: "full" as const,
-      budget: "5",
-      maxSteps: "100",
-      memory: "persistent" as const,
-    };
+    s._consoleWizardForm = createWizardForm();
   }
   return {
     active: s._consoleWizardActive ?? false,
@@ -142,16 +146,7 @@ function openWizard(state: AppViewState) {
   const s = state as any;
   s._consoleWizardActive = true;
   s._consoleWizardStep = 1;
-  s._consoleWizardForm = {
-    name: "",
-    description: "",
-    model: "sonnet",
-    selectedApps: new Set<string>(),
-    actionPolicy: "full",
-    budget: "5",
-    maxSteps: "100",
-    memory: "persistent",
-  };
+  s._consoleWizardForm = createWizardForm();
   s.tab = "__console_force__";
   state.setTab("agents" as any);
 }
@@ -192,8 +187,7 @@ function consoleBasePath(state: AppViewState): string {
 
 function pathForConsoleTab(state: AppViewState, tab: ConsoleActiveView): string {
   const base = consoleBasePath(state);
-  const segment = tab === "settings" ? "settings" : tab;
-  return `${base}/${segment}`;
+  return `${base}/${tab}`;
 }
 
 function resolveConsoleRouteFromLocation(state: AppViewState): ConsoleActiveView | null {
@@ -225,8 +219,6 @@ function resolveConsoleRouteFromLocation(state: AppViewState): ConsoleActiveView
         return "records";
       }
       return "connectors";
-    case "agents":
-      return "agents";
     case "monitor":
     case "system":
       if (legacyView === "settings") {
@@ -236,14 +228,12 @@ function resolveConsoleRouteFromLocation(state: AppViewState): ConsoleActiveView
     case "jobs":
     case "operations":
       return "jobs";
+    case "agents":
     case "records":
-      return "records";
     case "identity":
-      return "identity";
     case "memory":
-      return "memory";
     case "settings":
-      return "settings";
+      return head;
     default:
       return null;
   }
@@ -288,21 +278,7 @@ function ensureConsoleRoute(state: AppViewState, tab: ConsoleActiveView) {
 
 function pathForIdentitySubTab(state: AppViewState, subTab: IdentityPageProps["subTab"]) {
   const root = identityBasePath(state);
-  switch (subTab) {
-    case "contacts":
-      return `${root}/contacts`;
-    case "channels":
-      return `${root}/channels`;
-    case "groups":
-      return `${root}/groups`;
-    case "policies":
-      return `${root}/policies`;
-    case "merges":
-      return `${root}/merges`;
-    case "entities":
-    default:
-      return root;
-  }
+  return subTab !== "entities" && IDENTITY_SUBTABS.has(subTab) ? `${root}/${subTab}` : root;
 }
 
 function resolveIdentityRouteFromLocation(state: AppViewState): {
