@@ -1,5 +1,5 @@
 import type { IconName } from "../ui/icons.js";
-
+import { html } from "lit";
 // ─── Console tab definitions ─────────────────────────────────────────
 
 export type ConsoleTab =
@@ -85,4 +85,23 @@ export function consoleTabFromLegacy(legacyTab: string): ConsoleTab {
     default:
       return "connectors";
   }
+}
+
+export function renderSubTabs<T extends string>(
+  tabs: ReadonlyArray<{ key: T; label: string }>,
+  active: T,
+  onChange: (tab: T) => void,
+) {
+  return html`
+    <div class="console-detail-tabs">
+      ${tabs.map(
+        (tab) => html`
+          <button
+            class="console-detail-tab ${active === tab.key ? "console-detail-tab--active" : ""}"
+            @click=${() => onChange(tab.key)}
+          >${tab.label}</button>
+        `,
+      )}
+    </div>
+  `;
 }
