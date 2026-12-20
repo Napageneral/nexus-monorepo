@@ -69,10 +69,17 @@ function applySessionDefaults(host: RuntimeHost, defaults?: SessionDefaultsSnaps
   host.assistantAgentId = defaultAgentId;
 }
 
-export function connectRuntime(host: RuntimeHost) {
-  host.lastError = null;
+export function disconnectRuntime(host: RuntimeHost) {
+  const previous = host.client;
+  host.client = null;
   host.hello = null;
   host.connected = false;
+  previous?.stop();
+}
+
+export function connectRuntime(host: RuntimeHost) {
+  disconnectRuntime(host);
+  host.lastError = null;
   host.aclRequests = [];
   host.aclRequestsError = null;
   host.aclRequestsResolvingId = null;
@@ -81,14 +88,14 @@ export function connectRuntime(host: RuntimeHost) {
   host.ingressCredentialCreating = false;
   host.ingressCredentialBusyId = null;
 
-  host.client?.stop();
-  host.client = new RuntimeBrowserClient({
+  const client = new RuntimeBrowserClient({
     url: host.settings.runtimeUrl,
     token: host.settings.token.trim() ? host.settings.token : undefined,
     password: host.password.trim() ? host.password : undefined,
     clientName: "nexus-operator-console",
     mode: "webchat",
     onHello: (hello) => {
+      if (host.client !== client) return;
       host.connected = true;
       host.lastError = null;
       host.hello = hello;
@@ -105,18 +112,23 @@ export function connectRuntime(host: RuntimeHost) {
       void refreshActiveTab(host as unknown as Parameters<typeof refreshActiveTab>[0]);
     },
     onClose: ({ code, reason }) => {
+      if (host.client !== client) return;
       host.connected = false;
       // Code 1012 = Service Restart (expected during config saves, don't show as error)
       if (code !== 1012) {
         host.lastError = `disconnected (${code}): ${reason || "no reason"}`;
       }
     },
-    onEvent: (evt) => handleRuntimeEvent(host, evt),
+    onEvent: (evt) => {
+      if (host.client === client) handleRuntimeEvent(host, evt);
+    },
     onGap: ({ expected, received }) => {
+      if (host.client !== client) return;
       host.lastError = `event gap detected (expected seq ${expected}, got ${received}); refresh recommended`;
     },
   });
-  host.client.start();
+  host.client = client;
+  client.start();
 }
 
 export function handleRuntimeEvent(host: RuntimeHost, evt: RuntimeEventFrame) {

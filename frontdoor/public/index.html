@@ -761,6 +761,7 @@
           <div id="provisionSpinner" style="width:24px;height:24px;border:3px solid var(--border);border-top-color:var(--accent,#3b82f6);border-radius:50%;animation:spin 0.8s linear infinite;flex-shrink:0;"></div>
           <div>
             <div id="provisionTitle" style="font-weight:600;font-size:15px;">Setting up your server…</div>
+            <button id="retryProvision" class="small hidden">Check again</button>
             <div id="provisionDetail" style="color:var(--text-muted);font-size:13px;margin-top:2px;">This usually takes 30–60 seconds. You can stay on this page.</div>
           </div>
         </div>
@@ -1092,8 +1093,19 @@
         const method = opts.method || 'GET';
         const headers = { ...(opts.headers || {}) };
         if (opts.body && !headers['content-type']) headers['content-type'] = 'application/json';
-        const r = await fetch(path, { ...opts, method, headers });
-        return { ok: r.ok, status: r.status, body: await readJson(r) };
+        const { timeoutMs = method === 'GET' ? 15000 : 0, ...request } = opts;
+        const deadline = new AbortController();
+        const timer = timeoutMs && setTimeout(() => deadline.abort(), timeoutMs);
+        try {
+          const signal = opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal;
+          const r = await fetch(path, { ...request, method, headers, signal });
+          return { ok: r.ok, status: r.status, body: await readJson(r) };
+        } catch (error) {
+          if (!timeoutMs) throw error;
+          return { ok: false, status: 0, body: { error: method === 'GET' ? 'read_failed' : 'outcome_unknown' } };
+        } finally {
+          clearTimeout(timer);
+        }
       }
 
       /* ── URL Params ── */
@@ -1179,6 +1191,7 @@
       }
 
       function showView(name) {
+        if (name !== 'serverDetail') clearServerDetail();
         selectPanel('view', views, name);
 
         // Update sidebar active state
@@ -1251,10 +1264,19 @@
         window.location.href = `/api/auth/oidc/start?${q.toString()}`;
       }
 
-      async function signOut() {
-        await api('/api/auth/logout', { method: 'POST', body: '{}' });
+      function endSession() {
+        stopProvisionPolling();
+        clearServerDetail();
         state.session = null;
+        state.selectedServerId = '';
+        state.servers = [];
         applyAuthUi();
+      }
+
+      async function signOut() {
+        endSession();
+        const result = await api('/api/auth/logout', { method: 'POST', body: '{}', timeoutMs: 15000 });
+        if (!result.ok) alert('Sign out could not be confirmed. Refresh to check your session.');
       }
 
       /* ── Product-branded auth gate ── */
@@ -1282,11 +1304,11 @@
       /* ═════════════════════════════════════════════════════════════
          SESSION + DATA LOADING
          ═════════════════════════════════════════════════════════════ */
-      async function refreshSession() {
+      async function refreshSession(revision) {
         const r = await api('/api/auth/session');
+        if (revision !== navigation) return false;
         if (!r.ok || !r.body?.authenticated) {
-          state.session = null;
-          applyAuthUi();
+          endSession();
           return false;
         }
         state.session = r.body;
@@ -1295,17 +1317,15 @@
       }
 
       async function loadItems(key, path, render) {
+        const session = state.session;
         const r = path && await api(path);
+        if (session !== state.session) return;
         state[key] = r?.ok && Array.isArray(r.body?.items) ? r.body.items : [];
         if (render) render();
       }
 
       function loadServers() {
         return loadItems('servers', state.session && '/api/servers');
-      }
-
-      function loadServerApps(serverId) {
-        return loadItems('serverApps', serverId && `/api/servers/${encodeURIComponent(serverId)}/apps`);
       }
 
       function loadOwnedApps() {
@@ -1358,12 +1378,54 @@
         await loadItems('invoices', `/api/billing/${encodeURIComponent(wid)}/invoices`, renderInvoices);
       }
 
-      async function setActiveServer(serverId) {
-        if (!serverId) return false;
-        const r = await api('/api/servers/select', { method: 'POST', body: JSON.stringify({ server_id: serverId }) });
-        if (!r.ok) return false;
-        state.selectedServerId = serverId;
-        return true;
+      let navigation = 0;
+      let archiveTarget = '';
+      let selection = Promise.resolve();
+      function setActiveServer(serverId, revision) {
+        // Selection changes the session. Never let a later POST overtake it.
+        selection = selection.then(async () => {
+          if (!serverId || revision !== navigation || !state.session) return false;
+          const result = await api('/api/servers/select', {
+            method: 'POST', body: JSON.stringify({ server_id: serverId }), timeoutMs: 15000,
+          });
+          if (revision !== navigation) return false;
+          if (result.status === 0) {
+            // The write may have landed. Reconcile without resubmitting it.
+            const session = await api('/api/auth/session');
+            if (revision !== navigation || !session.body?.authenticated ||
+                session.body.active_server_id !== serverId) return false;
+          } else if (!result.ok || result.body?.server_id !== serverId) return false;
+          state.selectedServerId = serverId;
+          return true;
+        });
+        return selection;
+      }
+
+      function enableServerActions(enabled) {
+        el('viewServerDetail').querySelectorAll('button:not(#backToServers), input').forEach(node => {
+          node.disabled = !enabled;
+        });
+      }
+
+      function clearServerDetail() {
+        ++navigation;
+        state.serverDetail = null;
+        state.serverApps = [];
+        archiveTarget = '';
+        el('deleteServerModal').classList.add('hidden');
+        el('serverDetailName').value = '';
+        for (const id of ['serverDetailBadge', 'serverDetailId', 'deleteServerModalName',
+          'serverDetailTier', 'serverAppGrid', 'serverInstallableApps']) el(id).replaceChildren();
+        el('saveServerNameBtn').textContent = 'Save Name';
+        el('restoreServerBtn').textContent = 'Restore Server';
+        el('confirmDeleteServerBtn').textContent = 'Archive Server';
+        enableServerActions(false);
+        return navigation;
+      }
+
+      function displayedServer() {
+        const id = state.serverDetail?.server_id;
+        return id && id === state.selectedServerId && el('serverDetailId').textContent === id ? id : '';
       }
 
       /* ═════════════════════════════════════════════════════════════
@@ -1422,20 +1484,27 @@
          RENDER: SERVER DETAIL VIEW
          ═════════════════════════════════════════════════════════════ */
       async function openServerDetail(serverId) {
-        state.selectedServerId = serverId;
-        await setActiveServer(serverId);
+        const revision = clearServerDetail();
         showView('serverDetail');
-
-        // Load server detail
-        const sr = await api(`/api/servers/${encodeURIComponent(serverId)}`);
-        if (!sr.ok) return;
-        state.serverDetail = sr.body.server;
-
-        // Load apps on this server
-        await loadServerApps(serverId);
-
-        // Render
-        const server = state.serverDetail;
+        el('serverDetailTier').textContent = 'Loading server…';
+        const selected = await setActiveServer(serverId, revision);
+        if (revision !== navigation) return;
+        if (!selected) {
+          el('serverDetailTier').textContent = 'Could not confirm server selection. Refresh to check.';
+          return;
+        }
+        const path = '/api/servers/' + encodeURIComponent(serverId);
+        const [detail, apps] = await Promise.all([api(path), api(path + '/apps')]);
+        if (revision !== navigation || state.selectedServerId !== serverId) return;
+        const server = detail.body?.server;
+        if (!detail.ok || server?.server_id !== serverId || !apps.ok ||
+            apps.body?.server_id !== serverId || !Array.isArray(apps.body.items)) {
+          el('serverDetailTier').textContent = 'Could not load this server. Go back and try again.';
+          return;
+        }
+        state.serverDetail = server;
+        state.serverApps = apps.body.items;
+        enableServerActions(true);
         const name = asText(server.generated_name || server.display_name || server.server_id);
         // Prefer generated name as displayed name; display_name is user-editable override
         const editableName = asText(server.display_name && server.display_name !== server.server_id ? server.display_name : name);
@@ -1456,6 +1525,7 @@
       }
 
       function renderServerApps() {
+        const serverId = displayedServer();
         const grid = el('serverAppGrid');
         grid.innerHTML = '';
         // Sort: console always first (slot 1), then other apps alphabetically
@@ -1526,9 +1596,9 @@
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
             const entryPath = btn.dataset.entryPath;
-            if (entryPath) {
+            if (entryPath && serverId && serverId === displayedServer()) {
               const target = new URL(entryPath, window.location.origin);
-              target.searchParams.set('server_id', state.selectedServerId);
+              target.searchParams.set('server_id', serverId);
               window.location.assign(target.toString());
             }
           });
@@ -1583,20 +1653,22 @@
       }
 
       function bindInstall(grid, attribute, key, remove = false) {
+        const serverId = displayedServer();
+        const revision = navigation;
         grid.querySelectorAll(`[data-${attribute}]`).forEach(btn => {
           btn.addEventListener('click', async (e) => {
             e.stopPropagation();
             const appId = btn.dataset[key];
             if (!appId) return;
-            if (remove && (!state.selectedServerId || !confirm(`Uninstall ${appId} from this server?`))) return;
+            if (!serverId || revision !== navigation || displayedServer() !== serverId) return;
+            if (remove && !confirm(`Uninstall ${appId} from this server?`)) return;
+            if (revision !== navigation || displayedServer() !== serverId) return;
             btn.disabled = true;
             btn.textContent = remove ? 'Uninstalling...' : 'Installing...';
-            const path = `/api/servers/${encodeURIComponent(state.selectedServerId)}/apps/${encodeURIComponent(appId)}/install`;
-            await api(path, remove ? { method: 'DELETE' } : { method: 'POST', body: '{}' });
-            await loadServerApps(state.selectedServerId);
-            await loadServers();
-            renderServerApps();
-            renderInstallableApps();
+            const path = `/api/servers/${encodeURIComponent(serverId)}/apps/${encodeURIComponent(appId)}/install`;
+            await api(path, remove ? { method: 'DELETE', timeoutMs: 120000 } :
+              { method: 'POST', body: '{}', timeoutMs: 120000 });
+            if (revision === navigation) await reloadPanel(serverId, revision);
           });
         });
       }
@@ -1740,15 +1812,17 @@
       }
 
       async function purchase(btn, appId, app, detail) {
+        const revision = navigation;
         btn.disabled = true;
         btn.textContent = 'Subscribing...';
         const serverId = await ensureServerForAppInstall(app);
-        if (serverId) {
+        if (serverId && revision === navigation) {
           const r = await api(`/api/apps/${encodeURIComponent(appId)}/purchase`, {
             method: 'POST',
             body: JSON.stringify({ server_id: serverId, install: true })
           });
           await Promise.all([loadOwnedApps(), loadAppCatalog(), loadServers()]);
+          if (revision !== navigation) return;
           if (detail) return showProductDetail(appId);
           if (r.ok && r.body?.installed_server_id) return openServerDetail(r.body.installed_server_id);
         }
@@ -1943,6 +2017,7 @@
       let entryIntentApplied = false;
 
       async function maybeResolveEntryIntent() {
+        const revision = navigation;
         if (entryIntentApplied || !state.session || !initialAppHint) return;
         entryIntentApplied = true;
 
@@ -1952,7 +2027,7 @@
         else if (state.selectedServerId) params.set('server_id', state.selectedServerId);
 
         const resolved = await api(`/api/entry/resolve?${params.toString()}`);
-        if (!resolved.ok) return;
+        if (revision !== navigation || !resolved.ok) return;
 
         const action = asText(resolved.body?.action || '');
         const recommendedServer = asText(resolved.body?.recommended_server_id || '');
@@ -1964,10 +2039,21 @@
             ...(recommendedServer ? { server_id: recommendedServer } : {}),
             ...(initialServerHint ? { server_id: initialServerHint } : {}),
           };
-          const executed = await api('/api/entry/execute', { method: 'POST', body: JSON.stringify(payload) });
-          if (executed.ok) {
+          const executed = await api('/api/entry/execute', {
+            method: 'POST', body: JSON.stringify(payload), timeoutMs: 120000,
+          });
+          if (revision !== navigation) return;
+          if (executed.ok && executed.body?.app_id === initialAppHint) {
             await Promise.all([loadServers(), loadOwnedApps(), loadAppCatalog()]);
-            const landServerId = asText(executed.body?.server_id || recommendedServer || '');
+            if (revision !== navigation) return;
+            // Cloud provisioning returns the server directly, without an
+            // automatic provisioning record. Never infer it from selection.
+            const createdId = asText(executed.body.server_id);
+            if (createdId && provisioning && !provisioning.requestId && !provisioning.serverId &&
+                provisioning.product === initialAppHint) {
+              provisioning.serverId = createdId;
+            }
+            const landServerId = createdId || recommendedServer;
             if (landServerId) {
               await openServerDetail(landServerId);
               return;
@@ -1978,7 +2064,7 @@
         // If we have a recommended server with the app installed, open it
         if (recommendedServer) {
           await loadServers();
-          await openServerDetail(recommendedServer);
+          if (revision === navigation) await openServerDetail(recommendedServer);
           return;
         }
       }
@@ -2121,10 +2207,11 @@
         const body = { plan, server_class: serverClass === 'compliant' ? 'compliant' : 'standard' };
         if (name) body.display_name = name;
         const res = await api('/api/servers/create', {
-          method: 'POST',
+          method: 'POST', timeoutMs: 120000,
           body: JSON.stringify(body),
         });
         if (!res.ok) {
+          if (res.status === 0) throw new Error('Outcome unknown. Refresh before creating another server.');
           const errorText = asText(res.body?.error || 'Unknown error');
           throw new Error(errorText);
         }
@@ -2135,6 +2222,8 @@
       }
 
       async function submitCreateServer() {
+        const sessionId = state.session?.session_id;
+        const revision = navigation;
         const btn = el('submitCreateServerBtn');
         const name = el('serverNameInput').value.trim();
         const serverClass = asText(state.createServerClass || 'standard').toLowerCase() === 'compliant' ? 'compliant' : 'standard';
@@ -2144,8 +2233,8 @@
           const newServerId = await createServerForClass(serverClass, { displayName: name });
 
           hideCreateServerModal();
-          if (newServerId) {
-            startProvisionPolling(initialAppHint || '');
+          if (newServerId && state.session && sessionId === state.session.session_id && revision === navigation) {
+            startProvisionPolling(initialAppHint, { serverId: newServerId });
             await openServerDetail(newServerId);
           }
         } catch (err) {
@@ -2292,16 +2381,19 @@
          SAVE SERVER NAME
          ═════════════════════════════════════════════════════════════ */
       el('saveServerNameBtn').addEventListener('click', async () => {
-        if (!state.selectedServerId) return;
+        const serverId = displayedServer();
+        const revision = navigation;
+        if (!serverId) return;
         const newName = asText(el('serverDetailName').value);
         if (!newName) return;
-        const nameResult = await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}`, {
-          method: 'PATCH',
+        const nameResult = await api(`/api/servers/${encodeURIComponent(serverId)}`, {
+          method: 'PATCH', timeoutMs: 15000,
           body: JSON.stringify({ display_name: newName })
         });
+        if (revision !== navigation) return;
         if (nameResult.ok) {
           el('saveServerNameBtn').textContent = 'Saved!';
-          setTimeout(() => { el('saveServerNameBtn').textContent = 'Save Name'; }, 1500);
+          setTimeout(() => { if (revision === navigation) el('saveServerNameBtn').textContent = 'Save Name'; }, 1500);
         }
         await loadServers();
       });
@@ -2310,52 +2402,61 @@
          DELETE SERVER
          ═════════════════════════════════════════════════════════════ */
       el('deleteServerBtn').addEventListener('click', () => {
-        if (!state.selectedServerId || !state.serverDetail) return;
+        archiveTarget = displayedServer();
+        if (!archiveTarget) return;
         const name = asText(state.serverDetail.generated_name || state.serverDetail.display_name || state.selectedServerId);
-        el('deleteServerModalName').textContent = `Server: ${name}`;
+        el('deleteServerModalName').textContent = `Server: ${name} (${archiveTarget})`;
         el('deleteServerModal').classList.remove('hidden');
       });
 
       el('cancelDeleteServerBtn').addEventListener('click', () => {
+        archiveTarget = '';
         el('deleteServerModal').classList.add('hidden');
       });
 
-      function bindServerAction(id, action, pending, label) {
+      async function reloadPanel(serverId, revision) {
+        await loadServers();
+        if (revision === navigation && displayedServer() === serverId) await openServerDetail(serverId);
+      }
+
+      function bindServerAction(id, action, pending) {
         const btn = el(id);
+        const label = btn.textContent;
         btn.addEventListener('click', async () => {
-          if (!state.selectedServerId) return;
-          btn.disabled = true;
+          const revision = navigation;
+          const serverId = action === 'archive' ? archiveTarget : displayedServer();
+          if (!serverId || serverId !== displayedServer() || btn.disabled) return;
+          const destroy = action === 'destroy';
+          if (destroy && !confirm(`Destroy server ${serverId} permanently? This is irreversible.`)) return;
+          if (revision !== navigation || displayedServer() !== serverId) return;
+          archiveTarget = '';
+          el('deleteServerModal').classList.add('hidden');
+          enableServerActions(false);
           btn.textContent = pending;
-          const server = encodeURIComponent(state.selectedServerId);
-          const r = await api(`/api/servers/${server}/${action}`, { method: 'POST', body: '{}' });
-          if (action === 'archive') el('deleteServerModal').classList.add('hidden');
-          btn.disabled = false;
+          const result = await api(`/api/servers/${encodeURIComponent(serverId)}/${action}`, {
+            method: 'POST', body: destroy ? JSON.stringify({ confirm: true }) : '{}', timeoutMs: 120000,
+          });
+          if (revision !== navigation || displayedServer() !== serverId) return;
           btn.textContent = label;
-          if (r.ok) {
+          if (result.status === 0) {
+            el('serverDetailTier').textContent = 'Action outcome unknown. Refresh before trying again.';
+            return;
+          }
+          if (!result.ok) {
+            await openServerDetail(serverId);
+          } else if (destroy) {
+            state.selectedServerId = '';
+            showView('servers');
             await loadServers();
-            await openServerDetail(state.selectedServerId);
+            renderServerGrid();
+          } else {
+            await reloadPanel(serverId, revision);
           }
         });
       }
-      bindServerAction('confirmDeleteServerBtn', 'archive', 'Archiving...', 'Archive Server');
-      bindServerAction('restoreServerBtn', 'restore', 'Restoring...', 'Restore Server');
-
-      el('destroyServerBtn').addEventListener('click', async () => {
-        if (!state.selectedServerId) return;
-        const confirmed = confirm('Destroy this server permanently? This is irreversible.');
-        if (!confirmed) return;
-        const r = await api(`/api/servers/${encodeURIComponent(state.selectedServerId)}/destroy`, {
-          method: 'POST',
-          body: JSON.stringify({ confirm: true })
-        });
-        if (r.ok) {
-          state.selectedServerId = null;
-          state.serverDetail = null;
-          await loadServers();
-          showView('servers');
-          renderServerGrid();
-        }
-      });
+      bindServerAction('confirmDeleteServerBtn', 'archive', 'Archiving...');
+      bindServerAction('restoreServerBtn', 'restore', 'Restoring...');
+      bindServerAction('destroyServerBtn', 'destroy', 'Destroying...');
 
       /* ═════════════════════════════════════════════════════════════
          BACK TO SERVERS
@@ -2419,8 +2520,7 @@
       /* ═════════════════════════════════════════════════════════════
          PROVISIONING STATUS POLLING
          ═════════════════════════════════════════════════════════════ */
-      let provisionPollTimer = null;
-      let provisionIntentProductId = '';
+      let provisioning = null;
 
       function showProvisionBanner(message, detail) {
         const banner = el('provisionBanner');
@@ -2433,7 +2533,7 @@
         el('provisionBanner').classList.add('hidden');
       }
 
-      function showAppReadyModal(appId) {
+      function showAppReadyModal(appId, serverId) {
         const overlay = el('appReadyOverlay');
         overlay.classList.remove('hidden');
         const displayName = appId ? appId.charAt(0).toUpperCase() + appId.slice(1) : 'Your app';
@@ -2441,7 +2541,9 @@
         el('appReadyDesc').textContent = 'Your server has been provisioned and ' + displayName + ' is installed.';
         el('appReadyLaunchBtn').onclick = function() {
           overlay.classList.add('hidden');
-          window.location.href = '/app/' + encodeURIComponent(appId) + '/';
+          const target = new URL('/app/' + encodeURIComponent(appId) + '/', location.origin);
+          if (serverId) target.searchParams.set('server_id', serverId);
+          window.location.href = target.href;
         };
         el('appReadyDismissBtn').onclick = function() {
           overlay.classList.add('hidden');
@@ -2449,113 +2551,128 @@
         };
       }
 
-      async function pollProvisionStatus() {
-        try {
-          const sessionResp = await api('/api/auth/session');
-          if (!sessionResp.ok || !sessionResp.body?.authenticated) return;
+      function stopProvisionPolling() {
+        if (provisioning) {
+          clearTimeout(provisioning.timer);
+          provisioning.controller.abort();
+          provisioning = null;
+        }
+        hideProvisionBanner();
+        el('retryProvision').onclick = null;
+        el('retryProvision').classList.add('hidden');
+        el('appReadyOverlay').classList.add('hidden');
+      }
 
-          const prov = sessionResp.body.latest_provisioning;
-          const provStatus = asText(prov?.status).toLowerCase();
-          const hasServer = !!sessionResp.body.active_server_id;
-
-          if (hasServer || provStatus === 'ready' || provStatus === 'complete') {
-            // Provisioning completed!
-            hideProvisionBanner();
-            if (provisionPollTimer) {
-              clearInterval(provisionPollTimer);
-              provisionPollTimer = null;
-            }
-            // Clean up provisioning URL params
-            const cleanUrl = new URL(window.location.href);
-            if (cleanUrl.searchParams.has('provisioning')) {
-              cleanUrl.searchParams.delete('provisioning');
-              cleanUrl.searchParams.delete('product');
-              window.history.replaceState({}, '', cleanUrl.pathname + (cleanUrl.search || ''));
-            }
-            // Refresh everything so dashboard shows the new server
-            await refreshAll();
-            // Show the "app ready" modal
-            if (provisionIntentProductId) {
-              showAppReadyModal(provisionIntentProductId);
-            }
-            return;
-          }
-
-          if (provStatus === 'failed') {
-            hideProvisionBanner();
-            if (provisionPollTimer) {
-              clearInterval(provisionPollTimer);
-              provisionPollTimer = null;
-            }
-            const errText = asText(prov?.error_text || 'Unknown error');
-            showProvisionBanner('Server setup failed', 'Error: ' + errText + '. You can try again from the dashboard.');
-            el('provisionSpinner').style.display = 'none';
-            return;
-          }
-
-          // Still provisioning — update banner
-          const stage = asText(prov?.stage).toLowerCase();
-          if (stage === 'run_command') {
-            showProvisionBanner('Setting up your server…', 'Starting your server runtime. This usually takes 30–60 seconds.');
-          } else if (stage) {
-            showProvisionBanner('Setting up your server…', 'Stage: ' + stage);
-          }
-        } catch {
-          // Ignore polling errors
+      function finishWaiting(job, failed) {
+        stopProvisionPolling();
+        el('provisionSpinner').style.display = 'none';
+        if (failed) {
+          showProvisionBanner('Server setup failed', 'Check the server status from the dashboard.');
+        } else {
+          showProvisionBanner('Still waiting for setup', 'Check again without creating another server.');
+          el('retryProvision').classList.remove('hidden');
+          el('retryProvision').onclick = () => startProvisionPolling(job.product, job);
         }
       }
 
-      function startProvisionPolling(productId) {
-        provisionIntentProductId = productId || '';
-        // Force the Servers tab so the provisioning banner is visible
-        showView('servers');
-        showProvisionBanner();
-        if (provisionPollTimer) clearInterval(provisionPollTimer);
-        provisionPollTimer = setInterval(pollProvisionStatus, 3000);
-        // Also poll immediately after a short delay
-        setTimeout(pollProvisionStatus, 1000);
+      async function pollProvisionStatus(job) {
+        if (provisioning !== job) return;
+        if (Date.now() >= job.until) return finishWaiting(job, false);
+        const read = path => api(path, {
+          signal: job.controller.signal, timeoutMs: Math.max(1, Math.min(15000, job.until - Date.now())),
+        });
+        const session = await read('/api/auth/session');
+        if (provisioning !== job) return;
+        if (session.status === 401 || session.status === 403 ||
+            (session.ok && (!session.body?.authenticated || session.body.session_id !== job.sessionId))) {
+          return endSession();
+        }
+        let status = '';
+        if (session.ok && Date.now() < job.until) {
+          // A redirect may precede creation of the request. Pin the first ID
+          // once, then use the scoped endpoint even if "latest" changes.
+          if (!job.serverId && !job.requestId) {
+            const latest = session.body.latest_provisioning;
+            job.requestId = asText(latest?.requestId || latest?.request_id);
+          }
+          if (job.serverId || job.requestId) {
+            const path = job.serverId
+              ? '/api/servers/' + encodeURIComponent(job.serverId)
+              : '/api/servers/provisioning/status?request_id=' + encodeURIComponent(job.requestId);
+            const result = await read(path);
+            if (provisioning !== job) return;
+            if (result.status === 401 || result.status === 403) return endSession();
+            const record = job.serverId ? result.body?.server : result.body?.request;
+            if (result.ok && (job.serverId ? record?.server_id === job.serverId : record?.request_id === job.requestId)) {
+              status = asText(record.status).toLowerCase();
+            }
+          }
+        }
+        if (['failed', 'destroyed', 'destroy_pending', 'archived', 'suspended', 'cancelled'].includes(status)) {
+          return finishWaiting(job, true);
+        }
+        if (Date.now() >= job.until) return finishWaiting(job, false);
+        if (job.serverId ? status === 'running' : ['ready', 'complete'].includes(status)) {
+          const cleanUrl = new URL(location.href);
+          if (cleanUrl.searchParams.has('provisioning')) {
+            cleanUrl.searchParams.delete('provisioning');
+            cleanUrl.searchParams.delete('product');
+            history.replaceState(history.state, '', cleanUrl);
+          }
+          const refreshed = await refreshAll(job);
+          if (provisioning !== job) return;
+          stopProvisionPolling();
+          if (refreshed && job.product) showAppReadyModal(job.product, job.serverId);
+          return;
+        }
+        job.timer = setTimeout(() => pollProvisionStatus(job), Math.min(3000, job.until - Date.now()));
       }
 
-      /* ═════════════════════════════════════════════════════════════
-         BOOTSTRAP
-         ═════════════════════════════════════════════════════════════ */
-      async function refreshAll() {
-        const ok = await refreshSession();
-        if (!ok) return;
+      function startProvisionPolling(product, { serverId = '', requestId = '' } = {}) {
+        stopProvisionPolling();
+        if (!state.session) return;
+        const job = {
+          product, serverId, requestId, sessionId: state.session.session_id,
+          until: Date.now() + 300000, controller: new AbortController(),
+        };
+        provisioning = job;
+        showView('servers');
+        el('provisionSpinner').style.display = '';
+        showProvisionBanner();
+        job.timer = setTimeout(() => pollProvisionStatus(job), 1000);
+      }
 
+      async function refreshAll(completing = null) {
+        const revision = clearServerDetail();
+        await selection;
+        if (revision !== navigation || !(await refreshSession(revision))) return false;
+        if (completing && (completing !== provisioning || state.session.session_id !== completing.sessionId)) return false;
         await Promise.all([loadServers(), loadOwnedApps(), loadAppCatalog()]);
-
-        // Set selected server to the session's active one
-        const activeServerId = asText(state.session?.active_server_id || '');
+        if (revision !== navigation || (completing && completing !== provisioning)) return false;
+        const activeServerId = asText(state.session?.active_server_id);
+        state.selectedServerId = '';
         if (activeServerId && state.servers.some(s => s.server_id === activeServerId)) {
           state.selectedServerId = activeServerId;
-        } else if (state.servers.length > 0) {
-          state.selectedServerId = state.servers[0].server_id;
-          await setActiveServer(state.selectedServerId);
+        } else if (state.servers.length && !completing) {
+          await setActiveServer(state.servers[0].server_id, revision);
+          if (revision !== navigation) return false;
         }
-
         renderServerGrid();
         showView('servers');
+        if (completing) return true;
 
-        // Check if provisioning is in progress (new user, server being created).
-        // If user has no servers, provisioning may be happening in the background.
-        // The provision record might not exist yet (background task is starting).
-        const isProvisioningRedirect = initialUrlParams.get('provisioning') === '1';
-        if (state.session && state.servers.length === 0 && !provisionPollTimer) {
+        if (!provisioning && !state.servers.length) {
           const prov = state.session.latest_provisioning;
-          const provStatus = asText(prov?.status).toLowerCase();
-          const intentApp = initialAppHint || asText(prov?.product_id || '');
-          if (provStatus === 'provisioning' || provStatus === 'run_command' || provStatus === 'queued') {
-            startProvisionPolling(intentApp);
-          } else if (isProvisioningRedirect || (!prov && initialAppHint)) {
-            // Redirected from OIDC with provisioning=1, or no provision record yet
-            // but user came from a product page — wait for background provisioning
-            startProvisionPolling(intentApp || initialAppHint);
+          const waiting = ['provisioning', 'run_command', 'queued'].includes(asText(prov?.status));
+          const redirect = new URL(location.href).searchParams.get('provisioning') === '1';
+          if (waiting || (redirect && prov?.status !== 'failed') || (!prov && initialAppHint)) {
+            startProvisionPolling(initialAppHint || asText(prov?.product_id), {
+              requestId: asText(prov?.requestId || prov?.request_id),
+            });
           }
         }
-
-        // Resolve entry intent if applicable
         await maybeResolveEntryIntent();
+        return true;
       }
 
       // Apply product branding to auth gate if ?app= parameter present

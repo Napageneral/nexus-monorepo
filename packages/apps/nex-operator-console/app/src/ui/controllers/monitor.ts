@@ -122,6 +122,9 @@ function normalizeMonitorStats(
   };
 }
 
+const historyReads = new WeakMap<MonitorState, symbol>();
+const statsReads = new WeakMap<MonitorState, symbol>();
+
 export async function loadMonitorHistory(
   state: MonitorState,
   filters?: {
@@ -135,6 +138,10 @@ export async function loadMonitorHistory(
   },
 ): Promise<void> {
   if (!state.client || !state.connected) return;
+  const client = state.client;
+  const read = Symbol();
+  historyReads.set(state, read);
+  const current = () => historyReads.get(state) === read && state.client === client && state.connected;
   try {
     state.monitorHistoryLoading = true;
     state.monitorHistoryError = null;
@@ -142,31 +149,42 @@ export async function loadMonitorHistory(
       "monitor.operations.list",
       filters ?? {},
     );
+    if (!current()) return;
     state.monitorHistoryOps = Array.isArray(result?.operations)
       ? result.operations.map(normalizeMonitorOperation)
       : [];
     state.monitorHistoryTotal = toNumber(result?.total);
   } catch (error) {
+    if (!current()) return;
     state.monitorHistoryError = error instanceof Error ? error.message : String(error);
   } finally {
-    state.monitorHistoryLoading = false;
-    state.requestUpdate?.();
+    if (current()) {
+      state.monitorHistoryLoading = false;
+      state.requestUpdate?.();
+    }
   }
 }
 
 export async function loadMonitorStats(state: MonitorState): Promise<void> {
   if (!state.client || !state.connected) return;
+  const client = state.client;
+  const read = Symbol();
+  statsReads.set(state, read);
+  const current = () => statsReads.get(state) === read && state.client === client && state.connected;
   try {
     state.monitorStatsLoading = true;
     const result = await state.client.request<RawMonitorOperationsStatsResult>(
       "monitor.operations.stats",
       {},
     );
+    if (!current()) return;
     state.monitorStats = normalizeMonitorStats(result ?? null);
   } catch {
     // Stats are supplementary; history remains available when this request fails.
   } finally {
-    state.monitorStatsLoading = false;
-    state.requestUpdate?.();
+    if (current()) {
+      state.monitorStatsLoading = false;
+      state.requestUpdate?.();
+    }
   }
 }

@@ -84,12 +84,24 @@ export function connectToVPS(opts: SshConnectOpts): Promise<SshClient> {
 
 export function scpFile(opts: ScpFileOpts): Promise<void> {
   return new Promise((resolve, reject) => {
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      opts.client.destroy();
+      reject(new Error("scp_timeout"));
+    }, 120_000);
     opts.client.sftp((err, sftp) => {
+      if (expired) {
+        sftp?.end();
+        return;
+      }
       if (err) {
+        clearTimeout(timer);
         reject(new Error(`sftp_session_failed: ${err.message}`));
         return;
       }
       sftp.fastPut(opts.localPath, opts.remotePath, (putErr) => {
+        clearTimeout(timer);
         sftp.end();
         if (putErr) {
           reject(new Error(`scp_write_failed: ${putErr.message}`));
@@ -152,18 +164,58 @@ async function hashFileSha256(filePath: string): Promise<string> {
 
 type PackageResult = { ok: true } | { ok: false; error: string; detail?: string };
 
+// Only pre-dispatch staging can be retried safely. Once dispatched, a lost
+// response does not tell us whether the runtime applied the operation.
+async function postPackage(
+  url: string,
+  operation: "install" | "upgrade" | "uninstall",
+  request: RequestInit,
+  operationId: string,
+): Promise<PackageResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120_000);
+  try {
+    const response = await fetch(url, { ...request, signal: controller.signal, redirect: "error" });
+    if (response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return { ok: true };
+    }
+    const reader = response.body?.getReader();
+    let detail = "";
+    if (reader) {
+      const decoder = new TextDecoder();
+      try {
+        while (detail.length < 200) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          detail += decoder.decode(value.subarray(0, 800), { stream: true });
+        }
+        detail += decoder.decode();
+      } finally {
+        void reader.cancel().catch(() => {});
+      }
+    }
+    return { ok: false, error: `runtime_${operation}_failed`, detail: detail.slice(0, 200) };
+  } catch {
+    const reason = controller.signal.aborted ? "timeout" : "transport";
+    return { ok: false, error: `runtime_${operation}_indeterminate`, detail: `${reason}: ${operationId}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function packageHeaders(token: string) {
   return { "content-type": "application/json", authorization: `Bearer ${token}` };
 }
 
-function uninstallRequest(opts: PackageTarget) {
+function uninstallRequest(opts: PackageTarget, operationId: string) {
   return {
     method: "POST",
     headers: packageHeaders(opts.runtimeBearerToken),
     body: JSON.stringify({
       kind: opts.kind,
       package_id: opts.packageId,
-      operation_id: `op-${randomUUID()}`,
+      operation_id: operationId,
     }),
   };
 }
@@ -287,18 +339,9 @@ export async function installPackageViaSSH(opts: SshInstallOptions): Promise<Pac
       }
 
       const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
-      const installRes = await fetch(`${runtimeUrl}/api/operator/packages/install`, deliveryRequest(
+      return postPackage(`${runtimeUrl}/api/operator/packages/install`, "install", deliveryRequest(
         opts, operationId, staged.remoteTarball, sha256, stats.size, { version: opts.version },
-      ));
-
-      if (installRes.ok) {
-        return { ok: true };
-      }
-
-      const errBody = await installRes.text();
-      lastError = `runtime_install_api_${installRes.status}: ${errBody.slice(0, 200)}`;
-
-      return { ok: false, error: "runtime_install_failed", detail: lastError };
+      ), operationId);
     } catch (err) {
       lastError = String(err);
       if (attempt < maxRetries) {
@@ -336,18 +379,10 @@ async function deliverViaHttp(
     const sha256 = await hashFileSha256(opts.localTarballPath);
     const stats = fs.statSync(opts.localTarballPath);
     const url = `${opts.runtimeUrl.replace(/\/$/, "")}/api/operator/packages/${operation}`;
-    const response = await fetch(url, deliveryRequest(
+    return postPackage(url, operation, deliveryRequest(
       opts, operationId, stagedPath, sha256, stats.size,
       operation === "install" ? { version } : { target_version: version },
-    ));
-    if (response.ok) {
-      return { ok: true };
-    }
-    return {
-      ok: false,
-      error: `runtime_${operation}_failed`,
-      detail: (await response.text()).slice(0, 200),
-    };
+    ), operationId);
   } catch (err) {
     return { ok: false, error: `runtime_${operation}_unreachable`, detail: String(err) };
   }
@@ -373,19 +408,9 @@ export async function upgradePackageViaSSH(opts: SshUpgradeOptions): Promise<Pac
     }
 
     const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
-    const upgradeRes = await fetch(`${runtimeUrl}/api/operator/packages/upgrade`, deliveryRequest(
+    return postPackage(`${runtimeUrl}/api/operator/packages/upgrade`, "upgrade", deliveryRequest(
       opts, operationId, staged.remoteTarball, sha256, stats.size, { target_version: opts.targetVersion },
-    ));
-
-    if (upgradeRes.ok) {
-      return { ok: true };
-    }
-
-    return {
-      ok: false,
-      error: "runtime_upgrade_failed",
-      detail: (await upgradeRes.text()).slice(0, 200),
-    };
+    ), operationId);
   } catch (err) {
     return { ok: false, error: "ssh_delivery_failed", detail: String(err) };
   }
@@ -413,17 +438,7 @@ export async function uninstallPackageViaRuntimeHttp(opts: HttpTarget): Promise<
 }
 
 async function uninstallPackage(opts: PackageTarget, runtimeUrl: () => string): Promise<PackageResult> {
-  try {
-    const url = `${runtimeUrl()}/api/operator/packages/uninstall`;
-    const uninstallRes = await fetch(url, uninstallRequest(opts));
-
-    if (!uninstallRes.ok) {
-      const errBody = await uninstallRes.text();
-      return { ok: false, error: "runtime_uninstall_failed", detail: errBody.slice(0, 200) };
-    }
-  } catch (err) {
-    return { ok: false, error: "runtime_uninstall_unreachable", detail: String(err) };
-  }
-
-  return { ok: true };
+  const url = `${runtimeUrl()}/api/operator/packages/uninstall`;
+  const operationId = `op-${randomUUID()}`;
+  return postPackage(url, "uninstall", uninstallRequest(opts, operationId), operationId);
 }
