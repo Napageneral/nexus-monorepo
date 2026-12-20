@@ -67,24 +67,26 @@ export type PollBackfillConfig<TClient, TCursor, TPage, TItem> = {
 
 async function emitPage<TClient, TCursor, TPage, TItem>(
   config: PollConfig<TClient, TCursor, TPage, TItem> | PollBackfillConfig<TClient, TCursor, TPage, TItem>,
-  state: PageArgs<TClient, TCursor, TPage>,
+  state: Omit<PageArgs<TClient, TCursor, TPage>, "page">,
+  page: TPage,
   emit: EmitFunc,
 ) {
   let emitted = 0;
   let itemCount = 0;
-  for (const item of config.items(state.page)) {
+  for (const item of config.items(page)) {
     itemCount += 1;
-    const result = await config.toRecord({ ...state, item });
-    for (const record of asRecords(result)) {
+    const result = await config.toRecord({ ...state, page, item });
+    const records = !result ? [] : Array.isArray(result) ? result : [result];
+    for (const record of records) {
       emit(record);
       emitted += 1;
     }
     if (config.nextCursor) {
-      state.cursor = await config.nextCursor({ ...state, item });
+      state.cursor = await config.nextCursor({ ...state, page, item });
     }
   }
   if (config.pageCursor) {
-    state.cursor = await config.pageCursor({ ...state });
+    state.cursor = await config.pageCursor({ ...state, page });
   }
   return { emitted, itemCount };
 }
@@ -94,30 +96,18 @@ export function pollMonitor<TClient, TCursor, TPage, TItem>(
 ): (ctx: DefinedAdapterContext<TClient>, emit: EmitFunc) => Promise<void> {
   return async (ctx, emit) => {
     const connectionId = requireConnectionId(ctx);
-    let cursor = config.initialCursor
+    const cursor = config.initialCursor
       ? await config.initialCursor({ ctx, connectionId })
       : undefined;
+    // Retry from the last completed item even when a later item fails.
+    const state = { ctx, connectionId, cursor };
     const idleMs = Math.max(0, Math.trunc(config.idleMs ?? 0));
     const errorDelayMs = Math.max(0, Math.trunc(config.errorDelayMs ?? 1_000));
 
     while (!ctx.signal.aborted) {
       try {
-        const page = await config.poll({
-          ctx,
-          connectionId,
-          cursor,
-          signal: ctx.signal,
-        });
-
-        const state = { ctx, connectionId, cursor, page };
-        let emitted: number;
-        try {
-          emitted = (await emitPage(config, state, emit)).emitted;
-        } finally {
-          // Retry from the last completed item even when a later item fails.
-          cursor = state.cursor;
-        }
-
+        const page = await config.poll({ ...state, signal: ctx.signal });
+        const { emitted } = await emitPage(config, state, page, emit);
         if (emitted > 0) {
           ctx.log.debug("emitted %d records", emitted);
         }
@@ -142,46 +132,22 @@ export function pollBackfill<TClient, TCursor, TPage, TItem>(
 ): (ctx: DefinedAdapterContext<TClient>, args: { since: Date }, emit: EmitFunc) => Promise<void> {
   return async (ctx, args, emit) => {
     const connectionId = requireConnectionId(ctx);
-    let cursor = config.initialCursor
+    const cursor = config.initialCursor
       ? await config.initialCursor({ ctx, connectionId, since: args.since })
       : undefined;
+    const state = { ctx, connectionId, cursor };
 
     while (!ctx.signal.aborted) {
-      const page = await config.poll({
-        ctx,
-        connectionId,
-        cursor,
-        since: args.since,
-        signal: ctx.signal,
-      });
-
-      const state = { ctx, connectionId, cursor, page };
-      const { itemCount } = await emitPage(config, state, emit);
-      cursor = state.cursor;
-
+      const page = await config.poll({ ...state, since: args.since, signal: ctx.signal });
+      const { itemCount } = await emitPage(config, state, page, emit);
       const hasMore = config.hasMore
-        ? await config.hasMore({
-            ctx,
-            connectionId,
-            cursor,
-            page,
-            itemCount,
-          })
+        ? await config.hasMore({ ...state, page, itemCount })
         : itemCount > 0;
       if (!hasMore) {
         return;
       }
     }
   };
-}
-
-function asRecords(
-  value: AdapterInboundRecord | AdapterInboundRecord[] | null | undefined,
-): AdapterInboundRecord[] {
-  if (!value) {
-    return [];
-  }
-  return Array.isArray(value) ? value : [value];
 }
 
 function requireConnectionId<TClient>(ctx: DefinedAdapterContext<TClient>): string {

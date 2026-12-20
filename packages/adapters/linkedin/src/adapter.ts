@@ -28,18 +28,6 @@ type LinkedInOrganizationSummary = {
   raw: UnknownRecord;
 };
 
-type LinkedInMethodTarget = {
-  connection_id?: string;
-  channel?: {
-    platform?: string;
-    space_id?: string;
-    container_kind?: string;
-    container_id?: string;
-    thread_id?: string;
-  };
-  reply_to_id?: string;
-};
-
 const LINKEDIN_DEFAULT_VERSION = "202601";
 const LINKEDIN_DEFAULT_API_BASE = "https://api.linkedin.com/rest";
 const LINKEDIN_IMAGE_READY_ATTEMPTS = 10;
@@ -84,16 +72,8 @@ function asPositiveInt(value: unknown): number | undefined {
   return normalized > 0 ? normalized : undefined;
 }
 
-function requireObjectPayload(ctx: { payload?: UnknownRecord }): UnknownRecord {
-  return ctx.payload ?? {};
-}
-
-function readRuntimeConfig(ctx: AdapterContext): UnknownRecord {
-  return asRecord(ctx.runtime?.config) ?? {};
-}
-
 function configString(ctx: AdapterContext, name: string): string | undefined {
-  return asString(readRuntimeConfig(ctx)[name]);
+  return asString(asRecord(ctx.runtime?.config)?.[name]);
 }
 
 function configValue(versionOverride: string | undefined, fallback: string): string {
@@ -137,16 +117,9 @@ function organizationIdFromUrn(organizationUrn: string): string {
 
 function mimeTypeForPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
-  switch (ext) {
-    case ".png":
-      return "image/png";
-    case ".gif":
-      return "image/gif";
-    case ".jpg":
-    case ".jpeg":
-    default:
-      return "image/jpeg";
-  }
+  if (ext === ".png") return "image/png";
+  if (ext === ".gif") return "image/gif";
+  return "image/jpeg";
 }
 
 function localizedText(record: UnknownRecord | undefined): string | undefined {
@@ -189,11 +162,9 @@ export function resolveLinkedInOrganizationInput(params: {
 function resolveOrganizationUrn(
   ctx: AdapterContext,
   payload?: UnknownRecord,
-  target?: LinkedInMethodTarget,
 ): string {
   return resolveLinkedInOrganizationInput({
     payloadOrganizationUrn: asString(payload?.organizationUrn),
-    targetContainerId: asString(target?.channel?.container_id),
     configOrganizationUrn: configString(ctx, "organizationUrn"),
   });
 }
@@ -335,6 +306,16 @@ function normalizeOrganizationSummary(
   };
 }
 
+function recordElements(value: unknown): UnknownRecord[] {
+  return asArray(value).map(asRecord).filter((entry): entry is UnknownRecord => Boolean(entry));
+}
+
+function summarizePage(data: unknown, summarize: (entry: UnknownRecord) => UnknownRecord) {
+  const record = asRecord(data) ?? {};
+  const elements = recordElements(record.elements).map(summarize);
+  return { paging: asRecord(record.paging) ?? null, elements, raw: data };
+}
+
 async function listAdministeredOrganizations(client: LinkedInClient): Promise<LinkedInOrganizationSummary[]> {
   const { data: aclData } = await requestLinkedIn(client, "/organizationAcls", {
     query: {
@@ -344,9 +325,7 @@ async function listAdministeredOrganizations(client: LinkedInClient): Promise<Li
       start: 0,
     },
   });
-  const aclElements = asArray(asRecord(aclData)?.elements)
-    .map((entry) => asRecord(entry))
-    .filter((entry): entry is UnknownRecord => Boolean(entry));
+  const aclElements = recordElements(asRecord(aclData)?.elements);
 
   const uniqueIDs = [...new Set(
     aclElements
@@ -647,12 +626,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
       response: {
         organizations: "LinkedIn administered organizations",
       },
-      handler: async (ctx) => {
-        const organizations = await listAdministeredOrganizations(ctx.client!);
-        return {
-          organizations,
-        };
-      },
+      handler: async (ctx) => ({ organizations: await listAdministeredOrganizations(ctx.client!) }),
     }),
     "linkedin.posts.list": method({
       description: "List LinkedIn posts for an organization author.",
@@ -666,7 +640,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
         elements: "LinkedIn posts",
       },
       handler: async (ctx, req) => {
-        const payload = requireObjectPayload(req);
+        const payload = req.payload ?? {};
         const organizationUrn = resolveOrganizationUrn(ctx, payload);
         const count = asPositiveInt(payload.count) ?? 25;
         const start = asPositiveInt(payload.start) ?? 0;
@@ -679,17 +653,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
             viewContext: "AUTHOR",
           },
         });
-        const record = asRecord(data) ?? {};
-        const elements = asArray(record.elements)
-          .map((entry) => asRecord(entry))
-          .filter((entry): entry is UnknownRecord => Boolean(entry))
-          .map((entry) => summarizePost(entry));
-        return {
-          organizationUrn,
-          paging: asRecord(record.paging) ?? null,
-          elements,
-          raw: data,
-        };
+        return { organizationUrn, ...summarizePage(data, summarizePost) };
       },
     }),
     "linkedin.posts.get": method({
@@ -702,7 +666,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
         post: "LinkedIn post",
       },
       handler: async (ctx, req) => {
-        const payload = requireObjectPayload(req);
+        const payload = req.payload ?? {};
         const postUrn = normalizeEntityUrn(String(payload.postUrn ?? ""), "postUrn");
         const { data } = await requestLinkedIn(
           ctx.client!,
@@ -730,7 +694,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
         postUrn: "Created LinkedIn post URN",
       },
       handler: async (ctx, req) => {
-        const payload = requireObjectPayload(req);
+        const payload = req.payload ?? {};
         const organizationUrn = resolveOrganizationUrn(ctx, payload);
         const commentary = asString(payload.commentary);
         const imagePath = asString(payload.imagePath);
@@ -760,7 +724,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
         elements: "LinkedIn comments",
       },
       handler: async (ctx, req) => {
-        const payload = requireObjectPayload(req);
+        const payload = req.payload ?? {};
         const postUrn = normalizeEntityUrn(String(payload.postUrn ?? ""), "postUrn");
         const count = asPositiveInt(payload.count) ?? 25;
         const start = asPositiveInt(payload.start) ?? 0;
@@ -771,17 +735,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
             query: { count, start },
           },
         );
-        const record = asRecord(data) ?? {};
-        const elements = asArray(record.elements)
-          .map((entry) => asRecord(entry))
-          .filter((entry): entry is UnknownRecord => Boolean(entry))
-          .map((entry) => summarizeComment(entry));
-        return {
-          postUrn,
-          paging: asRecord(record.paging) ?? null,
-          elements,
-          raw: data,
-        };
+        return { postUrn, ...summarizePage(data, summarizeComment) };
       },
     }),
     "linkedin.socialMetadata.get": method({
@@ -794,7 +748,7 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
         socialMetadata: "LinkedIn social metadata",
       },
       handler: async (ctx, req) => {
-        const payload = requireObjectPayload(req);
+        const payload = req.payload ?? {};
         const entityUrn = normalizeEntityUrn(String(payload.entityUrn ?? ""), "entityUrn");
         const { data } = await requestLinkedIn(
           ctx.client!,

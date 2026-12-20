@@ -636,52 +636,29 @@ export const reliabilityIncidentsAdapter = defineAdapter({
       commands: [INCIDENT_CAPTURE_COMMAND, INCIDENT_CAPTURE_BATCH_COMMAND],
       permissions: {},
     });
+    const invalidRequest = (message: string) => ({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message },
+    });
+    const emit = async (record: AdapterInboundRecord) => session.emitRecordIngest(record);
     await session.serve({
       onInvoke: async (frame) => {
         if (frame.endpoint_id !== connectionId) {
-          return {
-            ok: false,
-            error: { code: "INVALID_REQUEST", message: "unknown reliability incident endpoint" },
-          };
+          return invalidRequest("unknown reliability incident endpoint");
         }
         try {
           const payload = asRecord(frame.payload);
           if (frame.command === INCIDENT_CAPTURE_COMMAND) {
             const event = normalizeIncidentTransition(readIncidentInput(payload), config.source_id);
-            const result = await captureNormalizedEvent(
-              ctx,
-              config,
-              event,
-              async (record) => session.emitRecordIngest(record),
-            );
-            return { ok: true, payload: result };
+            return { ok: true, payload: await captureNormalizedEvent(ctx, config, event, emit) };
           }
           if (frame.command === INCIDENT_CAPTURE_BATCH_COMMAND) {
-            const batch = readIncidentBatch(payload);
-            const result = await captureBatch(
-              ctx,
-              config,
-              batch.events,
-              async (record) => session.emitRecordIngest(record),
-              batch.options,
-            );
-            return { ok: true, payload: result };
+            const { events, options } = readIncidentBatch(payload);
+            return { ok: true, payload: await captureBatch(ctx, config, events, emit, options) };
           }
-          return {
-            ok: false,
-            error: {
-              code: "INVALID_REQUEST",
-              message: `unknown reliability incident command: ${frame.command}`,
-            },
-          };
+          return invalidRequest(`unknown reliability incident command: ${frame.command}`);
         } catch (error) {
-          return {
-            ok: false,
-            error: {
-              code: "INVALID_REQUEST",
-              message: error instanceof Error ? error.message : "invalid reliability incident payload",
-            },
-          };
+          return invalidRequest(error instanceof Error ? error.message : "invalid reliability incident payload");
         }
       },
     });
