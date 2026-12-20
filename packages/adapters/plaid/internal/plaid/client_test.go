@@ -402,6 +402,35 @@ func TestTransactionSyncRejectsValidPrefixWithTrailingGarbage(t *testing.T) {
 	}
 }
 
+func TestHTTPClientTimeout(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+
+	for _, timeout := range []time.Duration{0, -time.Second, 5 * time.Second, time.Minute} {
+		supplied := server.Client()
+		supplied.Timeout = timeout
+		client, err := NewClient(Config{
+			BaseURL: server.URL, ClientID: "test", Secret: "test", HTTPClient: supplied,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := timeout
+		if want <= 0 {
+			want = 30 * time.Second
+		}
+		if client.httpClient.Timeout != want || supplied.Timeout != timeout {
+			t.Errorf("supplied %v: adapter timeout %v, want %v, caller now %v", timeout, client.httpClient.Timeout, want, supplied.Timeout)
+		}
+		if _, _, err := client.post(context.Background(), "/item/get", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestHTTPRedirectsAreNeverFollowedWithCredentials(t *testing.T) {
 	t.Parallel()
 	var forwarded atomic.Int32
