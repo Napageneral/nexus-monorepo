@@ -41,6 +41,12 @@ export type AdapterServeSessionOptions = {
   log?: ServeSessionLogger;
 };
 
+function requiredId(value: string, field: string): string {
+  const id = value.trim();
+  if (!id) throw new Error(`${field} is required`);
+  return id;
+}
+
 export class AdapterServeEndpointRegistry {
   private readonly endpoints = new Map<string, AdapterServeEndpoint>();
   private readonly session: AdapterServeSession;
@@ -56,10 +62,7 @@ export class AdapterServeEndpointRegistry {
   }
 
   async remove(endpointId: string): Promise<void> {
-    const parsed = endpointId.trim();
-    if (!parsed) {
-      throw new Error("endpointId is required");
-    }
+    const parsed = requiredId(endpointId, "endpointId");
     this.endpoints.delete(parsed);
     await this.session.removeEndpoint(parsed);
   }
@@ -117,22 +120,11 @@ export class AdapterServeSession {
   }
 
   async removeEndpoint(endpointId: string): Promise<void> {
-    const parsed = endpointId.trim();
-    if (!parsed) {
-      throw new Error("endpointId is required");
-    }
-    await this.send({
-      type: "endpoint.remove",
-      endpoint_id: parsed,
-    });
+    await this.send({ type: "endpoint.remove", endpoint_id: requiredId(endpointId, "endpointId") });
   }
 
   async emitRecordIngest(record: Record<string, unknown>): Promise<void> {
-    const frame: AdapterServeRecordIngestFrame = {
-      type: "record.ingest",
-      record,
-    };
-    await this.send(frame);
+    await this.send({ type: "record.ingest", record } satisfies AdapterServeRecordIngestFrame);
   }
 
   async respondInvokeResult(params: {
@@ -141,18 +133,13 @@ export class AdapterServeSession {
     payload?: unknown;
     error?: AdapterServeInvokeError | string | null;
   }): Promise<void> {
-    const requestID = params.request_id.trim();
-    if (!requestID) {
-      throw new Error("request_id is required");
-    }
-    const frame: AdapterServeOutputFrame = {
+    await this.send({
       type: "invoke.result",
-      request_id: requestID,
+      request_id: requiredId(params.request_id, "request_id"),
       ok: params.ok === true,
       payload: params.payload,
       error: normalizeInvokeError(params.error),
-    };
-    await this.send(frame);
+    });
   }
 
   async serve(handlers: AdapterServeHandlers): Promise<void> {
@@ -168,28 +155,22 @@ export class AdapterServeSession {
         await handlers.onCancel?.(frame);
         continue;
       }
-      if (frame.type === "invoke.request") {
-        if (!handlers.onInvoke) {
-          continue;
-        }
-        try {
-          const result = await handlers.onInvoke(frame);
-          if (result === undefined) {
-            continue;
-          }
-          await this.respondInvokeResult({
-            request_id: frame.request_id,
-            ok: result.ok,
-            payload: result.payload,
-            error: result.error,
-          });
-        } catch (error) {
-          await this.respondInvokeResult({
-            request_id: frame.request_id,
-            ok: false,
-            error: { message: errorToString(error) },
-          });
-        }
+      if (frame.type !== "invoke.request" || !handlers.onInvoke) continue;
+      try {
+        const result = await handlers.onInvoke(frame);
+        if (result === undefined) continue;
+        await this.respondInvokeResult({
+          request_id: frame.request_id,
+          ok: result.ok,
+          payload: result.payload,
+          error: result.error,
+        });
+      } catch (error) {
+        await this.respondInvokeResult({
+          request_id: frame.request_id,
+          ok: false,
+          error: { message: errorToString(error) },
+        });
       }
     }
   }
@@ -224,13 +205,8 @@ export function createAdapterServeSession(opts: AdapterServeSessionOptions): Ada
 function normalizeInvokeError(
   value: AdapterServeInvokeError | string | null | undefined,
 ): AdapterServeInvokeError | string | undefined {
-  if (value === null || value === undefined) {
-    return undefined;
-  }
-  if (typeof value === "string") {
-    return value;
-  }
-  return AdapterServeInvokeErrorSchema.parse(value);
+  if (value == null) return undefined;
+  return typeof value === "string" ? value : AdapterServeInvokeErrorSchema.parse(value);
 }
 
 function errorToString(err: unknown): string {

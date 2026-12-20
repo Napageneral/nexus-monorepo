@@ -656,12 +656,31 @@ function writeMethod(
   });
 }
 
+const readPolicy = {
+  action: "read",
+  connection_required: true,
+  mutates_remote: false,
+} as const;
+
+const shipmentFields = ["id", "name", "status", "updated_at", "transportation_mode"];
+
+function snapshotResponse(name: "bundle" | "network") {
+  const digest = `${name}_sha256`;
+  return {
+    type: "object",
+    properties: {
+      [name]: { type: "object", additionalProperties: true },
+      [digest]: { type: "string", pattern: "^[0-9a-f]{64}$" },
+    },
+    required: [name, digest],
+    additionalProperties: false,
+  };
+}
+
 const methods = {
   "flexport.status": method<FlexportAdapterClient>({
     description: "Read the adapter's token, poll, and write-authority status without calling Flexport.",
-    action: "read",
-    connection_required: true,
-    mutates_remote: false,
+    ...readPolicy,
     params: EMPTY_PARAMS,
     response: { type: "object", additionalProperties: true },
     handler: async (ctx, req) => {
@@ -671,9 +690,7 @@ const methods = {
   }),
   "flexport.shipments.list": method<FlexportAdapterClient>({
     description: "List Flexport shipments, most recently updated first (default and maximum 100).",
-    action: "read",
-    connection_required: true,
-    mutates_remote: false,
+    ...readPolicy,
     params: {
       type: "object",
       properties: { limit: { type: "integer", minimum: 1, maximum: 100 } },
@@ -686,14 +703,8 @@ const methods = {
           type: "array",
           items: {
             type: "object",
-            properties: {
-              id: { type: ["string", "null"] },
-              name: { type: ["string", "null"] },
-              status: { type: ["string", "null"] },
-              updated_at: { type: ["string", "null"] },
-              transportation_mode: { type: ["string", "null"] },
-            },
-            required: ["id", "name", "status", "updated_at", "transportation_mode"],
+            properties: Object.fromEntries(shipmentFields.map((field) => [field, { type: ["string", "null"] }])),
+            required: [...shipmentFields],
             additionalProperties: false,
           },
         },
@@ -710,36 +721,22 @@ const methods = {
       }
       const rows = await requireClient(ctx).api.listShipments(limit);
       return {
-        shipments: rows.slice(0, limit).map((row) => ({
-          id: textValue(row.id) ?? null,
-          name: textValue(row.name) ?? null,
-          status: textValue(row.status) ?? null,
-          updated_at: textValue(row.updated_at) ?? null,
-          transportation_mode: textValue(row.transportation_mode) ?? null,
-        })),
+        shipments: rows.slice(0, limit).map((row) =>
+          Object.fromEntries(shipmentFields.map((field) => [field, textValue(row[field]) ?? null])),
+        ),
       };
     },
   }),
   "flexport.shipments.bundle": method<FlexportAdapterClient>({
     description: "Read one shipment's bundle (shipment, containers, legs, customs entries, invoices, documents).",
-    action: "read",
-    connection_required: true,
-    mutates_remote: false,
+    ...readPolicy,
     params: {
       type: "object",
       properties: { shipment_id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$" } },
       required: ["shipment_id"],
       additionalProperties: false,
     },
-    response: {
-      type: "object",
-      properties: {
-        bundle: { type: "object", additionalProperties: true },
-        bundle_sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
-      },
-      required: ["bundle", "bundle_sha256"],
-      additionalProperties: false,
-    },
+    response: snapshotResponse("bundle"),
     handler: async (ctx, req) => {
       const payload = asRecord(req.payload);
       refuseUnexpected(payload, ["shipment_id"], "flexport.shipments.bundle");
@@ -750,19 +747,9 @@ const methods = {
   }),
   "flexport.network.get": method<FlexportAdapterClient>({
     description: "Read MoonSleep's Flexport network: own company, company entities, companies, and locations.",
-    action: "read",
-    connection_required: true,
-    mutates_remote: false,
+    ...readPolicy,
     params: EMPTY_PARAMS,
-    response: {
-      type: "object",
-      properties: {
-        network: { type: "object", additionalProperties: true },
-        network_sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
-      },
-      required: ["network", "network_sha256"],
-      additionalProperties: false,
-    },
+    response: snapshotResponse("network"),
     handler: async (ctx, req) => {
       refuseUnexpected(asRecord(req.payload), [], "flexport.network.get");
       const snapshot = networkSnapshot(await requireClient(ctx).api.network());

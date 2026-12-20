@@ -448,11 +448,19 @@ function transactionalRecord(
   client: MailchimpClient,
   message: UnknownRecord,
 ): AdapterInboundRecord {
-  const messageId = transactionalMessageId(message);
-  const recipientHash = normalizedEmailHash(message.email);
-  const subject = textValue(message.subject) ?? "Mailchimp Transactional message";
-  const state = transactionalDeliveryState(message.state);
-  const providerMessage = withoutFields(message, ["email"]);
+  return transactionalEnvelope(client, transactionalMessageId(message), message, "search");
+}
+
+function transactionalEnvelope(
+  client: MailchimpClient,
+  messageId: string,
+  row: UnknownRecord,
+  source: "search" | "export",
+): AdapterInboundRecord {
+  const exported = source === "export";
+  const recipientHash = exported ? exportRowRecipientHash(row) : normalizedEmailHash(row.email);
+  const subject = (exported ? exportRowSubject(row) : textValue(row.subject)) ?? "Mailchimp Transactional message";
+  const provider = withoutFields(row, exported ? ["Email Address", "email"] : ["email"]);
   return {
     operation: "record.ingest",
     routing: {
@@ -468,18 +476,18 @@ function transactionalRecord(
     },
     payload: {
       external_record_id: `mailchimp:${client.connectionId}:transactional:${messageId}`,
-      timestamp: messageTimestamp(message),
+      timestamp: exported ? exportTimestamp(row) : messageTimestamp(row),
       content: subject,
       content_type: "text",
       recipients: recipientHash ? [`email-sha256:${recipientHash}`] : [],
-      payload: { provider_message: providerMessage },
+      payload: exported ? { provider_export_row: provider } : { provider_message: provider },
       metadata: {
         source_channel: "mailchimp_transactional",
         provider_message_id: messageId,
         recipient_email_sha256: recipientHash ?? null,
-        delivery_state: state,
+        delivery_state: transactionalDeliveryState(exported ? row.Status ?? row.status : row.state),
         direction: "moonsleep_to_customer",
-        revision_hash: sha256(stableJson(providerMessage)),
+        revision_hash: sha256(stableJson(provider)),
         read_only_source: true,
       },
     },
@@ -528,40 +536,7 @@ function transactionalExportRecord(
   row: UnknownRecord,
   providerMessageRef: string,
 ): AdapterInboundRecord {
-  const recipientHash = exportRowRecipientHash(row);
-  const sanitized = withoutFields(row, ["Email Address", "email"]);
-  const subject = exportRowSubject(row) ?? "Mailchimp Transactional message";
-  return {
-    operation: "record.ingest",
-    routing: {
-      ...accountRouting(client),
-      container_kind: "direct",
-      container_id: `transactional:${providerMessageRef}`,
-      container_name: subject,
-      thread_id: `transactional:${providerMessageRef}`,
-      metadata: {
-        source_channel: "mailchimp_transactional",
-        recipient_email_sha256: recipientHash ?? null,
-      },
-    },
-    payload: {
-      external_record_id: `mailchimp:${client.connectionId}:transactional:${providerMessageRef}`,
-      timestamp: exportTimestamp(row),
-      content: subject,
-      content_type: "text",
-      recipients: recipientHash ? [`email-sha256:${recipientHash}`] : [],
-      payload: { provider_export_row: sanitized },
-      metadata: {
-        source_channel: "mailchimp_transactional",
-        provider_message_id: providerMessageRef,
-        recipient_email_sha256: recipientHash ?? null,
-        delivery_state: transactionalDeliveryState(row.Status ?? row.status),
-        direction: "moonsleep_to_customer",
-        revision_hash: sha256(stableJson(sanitized)),
-        read_only_source: true,
-      },
-    },
-  };
+  return transactionalEnvelope(client, providerMessageRef, row, "export");
 }
 
 // The provider message ref an export row lands under. A row that carries the provider

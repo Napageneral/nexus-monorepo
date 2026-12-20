@@ -271,13 +271,7 @@ function setupConfig(payloadValue: unknown): {
   snapshot: SnapshotRef;
 } {
   const payload = asRecord(payloadValue);
-  const allowed = new Set([
-    "snapshot_root",
-    "object_root",
-    "account_id",
-    "account_label",
-    "confirm_read_only_capture",
-  ]);
+  const allowed = new Set(setupFields().map((field) => field.name));
   const unexpected = Object.keys(payload).filter((name) => !allowed.has(name));
   if (unexpected.length > 0) {
     throw new Error(`Alibaba browser snapshot setup contains unexpected fields: ${unexpected.join(",")}`);
@@ -378,27 +372,20 @@ function selectedBackfillRows(
   const named = lstatSync(selectionPath);
   const expectedUid = process.geteuid?.();
   const expectedGid = process.getegid?.();
-  if (
-    !named.isFile()
-    || named.isSymbolicLink()
-    || named.nlink !== 1
-    || (named.mode & 0o777) !== 0o400
-    || (expectedUid !== undefined && named.uid !== expectedUid)
-    || (expectedGid !== undefined && named.gid !== expectedGid)
-  ) {
+  function unsafeSelection(file: Stats): boolean {
+    return !file.isFile()
+      || file.isSymbolicLink()
+      || file.nlink !== 1
+      || (file.mode & 0o777) !== 0o400
+      || (expectedUid !== undefined && file.uid !== expectedUid)
+      || (expectedGid !== undefined && file.gid !== expectedGid);
+  }
+  if (unsafeSelection(named)) {
     throw new Error("Alibaba backfill selection custody is unsafe");
   }
   const bytes = readBoundFile(selectionPath, MAX_BACKFILL_SELECTION_BYTES);
   const afterRead = lstatSync(selectionPath);
-  if (
-    !sameIdentity(named, afterRead)
-    || !afterRead.isFile()
-    || afterRead.isSymbolicLink()
-    || afterRead.nlink !== 1
-    || (afterRead.mode & 0o777) !== 0o400
-    || (expectedUid !== undefined && afterRead.uid !== expectedUid)
-    || (expectedGid !== undefined && afterRead.gid !== expectedGid)
-  ) {
+  if (!sameIdentity(named, afterRead) || unsafeSelection(afterRead)) {
     throw new Error("Alibaba backfill selection changed during read");
   }
   let parsed: unknown;
@@ -502,51 +489,41 @@ function readJson(path: string, maxBytes: number): UnknownRecord {
   return JSON.parse(readBoundFile(path, maxBytes).toString("utf8")) as UnknownRecord;
 }
 
+function jsonLines(bytes: Buffer): string[] {
+  return bytes.toString("utf8").split(/\n+/).filter(Boolean);
+}
+
 function parseJsonl<T>(bytes: Buffer): T[] {
-  return bytes
-    .toString("utf8")
-    .split(/\n+/)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as T);
+  return jsonLines(bytes).map((line) => JSON.parse(line) as T);
+}
+
+function providerEvidence(json: string) {
+  return {
+    provider_object_json: json,
+    provider_object_sha256: sha256Bytes(Buffer.from(json, "utf8")),
+  };
 }
 
 function parseMessageJsonl(bytes: Buffer): AlibabaMessage[] {
-  return bytes
-    .toString("utf8")
-    .split(/\n+/)
-    .filter(Boolean)
-    .map((line) => ({
-      ...(JSON.parse(line) as Omit<AlibabaMessage, "provider_object_json" | "provider_object_sha256">),
-      provider_object_json: line,
-      provider_object_sha256: sha256Bytes(Buffer.from(line, "utf8")),
-    }));
+  return jsonLines(bytes).map((line) => ({
+    ...(JSON.parse(line) as Omit<AlibabaMessage, "provider_object_json" | "provider_object_sha256">),
+    ...providerEvidence(line),
+  }));
 }
 
 function parseAttachmentJsonl(bytes: Buffer): AlibabaAttachment[] {
-  return bytes
-    .toString("utf8")
-    .split(/\n+/)
-    .filter(Boolean)
-    .map((line) => {
-      const parsed = JSON.parse(line) as Omit<
-        AlibabaAttachment,
-        "provider_object_json" | "provider_object_sha256"
-      >;
-      const {
-        // Capture-local filesystem coordinates are transport metadata, not
-        // Alibaba provider evidence. They remain available to the bounded
-        // attachment resolver but must never enter an immutable record payload.
-        localPath: _localPath,
-        objectPath: _objectPath,
-        ...portableProviderObject
-      } = parsed;
-      const providerObjectJson = stableJson(portableProviderObject);
-      return {
-        ...parsed,
-        provider_object_json: providerObjectJson,
-        provider_object_sha256: sha256Bytes(Buffer.from(providerObjectJson, "utf8")),
-      };
-    });
+  return jsonLines(bytes).map((line) => {
+    const parsed = JSON.parse(line) as Omit<AlibabaAttachment, "provider_object_json" | "provider_object_sha256">;
+    const {
+      // Capture-local filesystem coordinates are transport metadata, not
+      // Alibaba provider evidence. They remain available to the bounded
+      // attachment resolver but must never enter an immutable record payload.
+      localPath: _localPath,
+      objectPath: _objectPath,
+      ...portableProviderObject
+    } = parsed;
+    return { ...parsed, ...providerEvidence(stableJson(portableProviderObject)) };
+  });
 }
 
 function sha256Bytes(bytes: Uint8Array): string {
@@ -720,7 +697,6 @@ function loadSnapshot(ref: SnapshotRef): LoadedSnapshot {
   const attachmentsByMessage = new Map<string, AlibabaAttachment[]>();
   const attachments = parseAttachmentJsonl(attachmentBytes);
   const messagesById = new Map(messages.map((message) => [message.messageId, message]));
-  const messageIds = new Set(messages.map((message) => message.messageId));
   const orphanAttachments: AlibabaAttachment[] = [];
   const attachmentIdentities = new Set<string>();
   for (const attachment of attachments) {
@@ -731,7 +707,7 @@ function loadSnapshot(ref: SnapshotRef): LoadedSnapshot {
     attachmentIdentities.add(identity);
     const messageId = textValue(attachment.messageId);
     const parentCaptured = attachment.parentMessageCaptured === true
-      || (attachment.parentMessageCaptured == null && Boolean(messageId && messageIds.has(messageId)));
+      || (attachment.parentMessageCaptured == null && Boolean(messageId && messagesById.has(messageId)));
     if (!parentCaptured) {
       orphanAttachments.push(attachment);
       continue;
