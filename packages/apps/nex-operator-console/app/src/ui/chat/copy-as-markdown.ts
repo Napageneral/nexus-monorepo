@@ -1,6 +1,7 @@
 import { html, type TemplateResult } from "lit";
 import { icons } from "../icons.ts";
 
+const resets = new WeakMap<HTMLButtonElement, number>();
 const COPIED_FOR_MS = 1500;
 const ERROR_FOR_MS = 2000;
 const COPY_LABEL = "Copy as markdown";
@@ -39,30 +40,31 @@ export function renderCopyAsMarkdownButton(markdown: string): TemplateResult {
           return;
         }
 
+        window.clearTimeout(resets.get(btn));
+        resets.delete(btn);
+        delete btn.dataset.copied;
+        delete btn.dataset.error;
+        setButtonLabel(btn, COPY_LABEL);
         btn.dataset.copying = "1";
         btn.setAttribute("aria-busy", "true");
         btn.disabled = true;
 
         const copied = await copyTextToClipboard(markdown);
-        if (!btn.isConnected) {
-          return;
-        }
-
         delete btn.dataset.copying;
         btn.removeAttribute("aria-busy");
         btn.disabled = false;
+        if (!btn.isConnected) return;
 
         const flag = copied ? "copied" : "error";
         btn.dataset[flag] = "1";
         setButtonLabel(btn, copied ? COPIED_LABEL : ERROR_LABEL);
 
-        window.setTimeout(() => {
-          if (!btn.isConnected) {
-            return;
-          }
+        const reset = window.setTimeout(() => {
+          resets.delete(btn);
           delete btn.dataset[flag];
           setButtonLabel(btn, COPY_LABEL);
         }, copied ? COPIED_FOR_MS : ERROR_FOR_MS);
+        resets.set(btn, reset);
       }}
     >
       <span class="chat-copy-btn__icon" aria-hidden="true">

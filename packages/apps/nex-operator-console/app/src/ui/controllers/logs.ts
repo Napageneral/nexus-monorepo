@@ -76,23 +76,31 @@ export function parseLogLine(line: string): LogEntry {
   }
 }
 
+// A manual reload supersedes a poll, even if both start from the same cursor.
+const pending = new WeakMap<LogsState, object>();
+
 export async function loadLogs(state: LogsState, opts?: { reset?: boolean; quiet?: boolean }) {
   if (!state.client || !state.connected) {
     return;
   }
-  if (state.logsLoading && !opts?.quiet) {
+  if (state.logsLoading || (opts?.quiet && pending.has(state))) {
     return;
   }
+  const client = state.client;
+  const token = {};
+  pending.set(state, token);
+  const current = () => pending.get(state) === token && state.client === client && state.connected;
   if (!opts?.quiet) {
     state.logsLoading = true;
   }
   state.logsError = null;
   try {
-    const res = await state.client.request("logs.tail", {
+    const res = await client.request("logs.tail", {
       cursor: opts?.reset ? undefined : (state.logsCursor ?? undefined),
       limit: state.logsLimit,
       maxBytes: state.logsMaxBytes,
     });
+    if (!current()) return;
     const payload = res as {
       file?: string;
       cursor?: number;
@@ -118,8 +126,9 @@ export async function loadLogs(state: LogsState, opts?: { reset?: boolean; quiet
     state.logsTruncated = Boolean(payload.truncated);
     state.logsLastFetchAt = Date.now();
   } catch (err) {
-    state.logsError = String(err);
+    if (current()) state.logsError = String(err);
   } finally {
+    if (pending.get(state) === token) pending.delete(state);
     if (!opts?.quiet) {
       state.logsLoading = false;
     }
