@@ -15,8 +15,8 @@ This contract is evidence projection only. It cannot send Alibaba messages, chan
 | --- | --- | --- | --- |
 | Person/contact | `person` | `alibaba:person:ali:<ali_id>`; account-only fallback is review-required | Stable Ali ID may seed one platform contact. Equal names or employers never merge people. |
 | Organization | `organization` | provider organization id when present; otherwise a normalized-name evidence id | Name-only rows remain `name_only_review_required`, `merge_eligible: false`. |
-| Conversation/channel | `conversation` | `alibaba:conversation:<cid>` | Always remains a channel identity; never becomes a person. |
-| Participation | `participation` | SHA-256 of person identity plus conversation identity | Observed channel membership only. |
+| Conversation | `conversation` | `alibaba:conversation:<cid>` | Identifies the conversation, never a person. |
+| Participation | `participation` | SHA-256 of person identity plus conversation identity | Observed participation in this conversation only. |
 | Employment/membership | `membership` | SHA-256 of person identity plus organization identity | Always `review_state: proposed` and `automatic_promotion_allowed: false`. |
 
 Every row has `schema_version: 1`, `provider: alibaba`, a stable `provider_identity_id`, and exact `source_provenance` entries with source snapshot, source row identity, capture timestamp, and SHA-256 of the sanitized source fields used. Arrays are unique and deterministically sorted. Replaying identical sealed evidence produces byte-identical JSONL.
@@ -33,7 +33,7 @@ The sanitized message projection retains `senderAliId`, `receiverAliId`, `sender
 - `payload.metadata.adapter_contacts`: provider-stable people observed in that conversation, with aliases;
 - immutable message identity based on provider message id; revisions remain hash-bound to sanitized provider evidence.
 
-The local connection never substitutes for an outbound supplier recipient. A direct v2 message with no stable author/recipient resolution fails closed. A group conversation may truthfully use its channel audience rather than invent a person receiver.
+The local connection never substitutes for an outbound supplier recipient. A direct v2 message with no stable author/recipient resolution fails closed. For a group message, the conversation audience can be the recipient.
 
 Older outbound rows may omit `receiverAliId`. For a direct conversation only, the adapter uses the conversation contact's stable Ali ID as the authoritative counterparty. It does not count every observed participant because the sealed directory also legitimately contains MoonSleep's own provider person identity. If the direct conversation contact is absent or ambiguous, ingestion fails closed.
 
@@ -43,7 +43,7 @@ All names observed for one stable Ali ID are retained in `name_history`; the cur
 
 ## Fixtures and acceptance cases
 
-The executable fixture in `scripts/alibaba/automation/identity-directory.test.mjs` and adapter fixture in `src/adapter.test.ts` cover:
+The [MoonSleep capture fixture](https://github.com/caseychuping1/moonsleep-v1/blob/main/scripts/alibaba/automation/identity-directory.test.mjs) and [adapter fixture](../src/adapter.test.ts) cover:
 
 1. direct Janet Liu conversation;
 2. Janet Liu and Aim Feng as distinct contacts at Yangzhou Dulala Crafts Ltd.;

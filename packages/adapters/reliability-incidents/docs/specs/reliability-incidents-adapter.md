@@ -26,13 +26,13 @@ The adapter owns:
 - canonical record routing and searchable content
 - freshness and connection health
 
-Nex owns durable records, revisions, channel/thread identity, indexing, search, downstream events, jobs, and approval-gated orchestration.
+Nex owns durable records, revisions, Conversation and thread identities, indexing, search, downstream events, jobs, and approval-gated orchestration.
 
 ## Record model
 
 - platform: `reliability-incidents`
 - space: `source_id`
-- channel container: `incidents:<source_id>`
+- Conversation container: `incidents:<source_id>`
 - thread: `incident_id`
 - external record id: `<source_id>:<event_id>`
 - sender: `detector:<detector_id>`

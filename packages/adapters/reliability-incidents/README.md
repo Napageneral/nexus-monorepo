@@ -2,7 +2,7 @@
 
 The Reliability Incidents adapter is a first-party Nex source adapter for portable operational reliability evidence.
 
-Each source instance becomes one Nex reliability channel. Each incident becomes a thread. Each lifecycle transition becomes one immutable external record. An exact replay is suppressed. Same-event corrections are retained as Nex record revisions; operator-visible corrections should use a new `updated` event so the correction is independently searchable in the incident timeline.
+Each source instance has one Nex Conversation. Each incident has its own thread within that Conversation. Each lifecycle transition becomes one immutable external record. An exact replay is suppressed. Same-event corrections are retained as Nex record revisions; operator-visible corrections should use a new `updated` event so the correction is independently searchable in the incident timeline.
 
 The adapter is push-based and exposes two source-owned commands through `adapter.serve.start`:
 

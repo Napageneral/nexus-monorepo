@@ -108,7 +108,7 @@ verifying the same SHA-256.
 
 ## Active Docs
 
-- [docs/README.md](/Users/tyler/nexus/home/projects/nexus/packages/adapters/shopify/docs/README.md)
-- [ADAPTER_SPEC_SHOPIFY.md](/Users/tyler/nexus/home/projects/nexus/packages/adapters/shopify/docs/specs/ADAPTER_SPEC_SHOPIFY.md)
-- [SHOPIFY_ADAPTER_WORKPLAN.md](/Users/tyler/nexus/home/projects/nexus/packages/adapters/shopify/docs/workplans/SHOPIFY_ADAPTER_WORKPLAN.md)
-- [SHOPIFY_ADAPTER_VALIDATION.md](/Users/tyler/nexus/home/projects/nexus/packages/adapters/shopify/docs/validation/SHOPIFY_ADAPTER_VALIDATION.md)
+- [Testing](./TESTING.md)
+- [ADAPTER_SPEC_SHOPIFY.md](./docs/specs/ADAPTER_SPEC_SHOPIFY.md)
+- [SHOPIFY_ADAPTER_WORKPLAN.md](./docs/workplans/SHOPIFY_ADAPTER_WORKPLAN.md)
+- [SHOPIFY_ADAPTER_VALIDATION.md](./docs/validation/SHOPIFY_ADAPTER_VALIDATION.md)

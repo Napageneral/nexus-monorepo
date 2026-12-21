@@ -15,10 +15,14 @@ pointers, and the permanent prohibition on a schema field named `kind`.
 The target model has three layers:
 
 1. Nex core objects own universal identity and semantics;
-2. domain Facet Definitions, Facet Attachments, and independent Resources add
-   business meaning; and
+2. domain Property definitions, Property values, and independent Resources
+   add business meaning; and
 3. read models and workspaces compose those objects for human use without
    becoming new authorities.
+
+A Property definition describes a versioned schema. A Property value applies
+one exact revision of that schema to a subject. The registry IDs remain
+`nex.facet_definition` and `nex.facet_attachment`.
 
 The human-readable catalog at `docs/object-registry.md` is generated:
 
@@ -46,7 +50,7 @@ Its owner records whether it may project into an established canonical owner or
 is readback-only, plus the unresolved generalization or migration decision.
 
 A `read_model` may have a stable route or projection handle, but its fields and
-relationships must resolve to their owning core objects, Facet Attachments, or
+relationships must resolve to their owning core objects, Property values, or
 domain Resources. Product nouns such as Customer Issue, Partner, and Customer
 Thread do not become Resources merely because operators need durable views of
 them.
