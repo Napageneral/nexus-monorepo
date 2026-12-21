@@ -31,10 +31,20 @@ type SyncResult struct {
 // 3. Sync messages from chat.db to messages (incremental via watermark)
 // 4. Sync attachments from chat.db to attachments
 // 5. Build conversations from messages
-// 6. Update watermark
+// 6. Return the pre-scan watermark only after all required writes succeed
 //
 // Returns SyncResult with counts and the max message ROWID for watermark updates
 func FullSync(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64) (*SyncResult, error) {
+	// Never acknowledge arrivals that raced the message scan. Rows seen by
+	// later steps beyond this boundary replay safely under their GUIDs.
+	maxRowID, err := chatDB.GetMaxMessageRowID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get max message ROWID: %w", err)
+	}
+	// A rebuilt source can be entirely below the saved lookback range.
+	if maxRowID <= sinceRowID {
+		sinceRowID = 0
+	}
 	result := &SyncResult{}
 
 	// Step 1: Sync handles (must run first for FK references)
@@ -93,11 +103,6 @@ func FullSync(chatDB *ChatDB, warehouseDB *sql.DB, sinceRowID int64) (*SyncResul
 	}
 	result.ConversationsCount = conversationsCount
 
-	// Step 7: Get max message ROWID for watermark update
-	maxRowID, err := chatDB.GetMaxMessageRowID()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get max message ROWID: %w", err)
-	}
 	result.MaxMessageRowID = maxRowID
 
 	return result, nil
