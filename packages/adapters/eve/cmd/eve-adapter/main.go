@@ -15,8 +15,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"os"
@@ -574,10 +576,38 @@ func (w *stagedChunkWriter) finish() (*stagedBackfillManifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(w.manifest.ManifestPath, raw, 0o644); err != nil {
+	if err := publishStagedManifest(w.manifest.ManifestPath, raw); err != nil {
 		return nil, err
 	}
 	return &w.manifest, nil
+}
+
+// Publish only a complete manifest, even when the caller reuses a stage directory.
+func publishStagedManifest(path string, raw []byte) error {
+	// Preserve the creation mask and never widen a private manifest on replacement.
+	mode := os.FileMode(0o644)
+	if info, err := os.Lstat(path); err == nil {
+		mode &= info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	var suffix [12]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(path), fmt.Sprintf(".manifest-%x.tmp", suffix))
+	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(raw)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	return nil
 }
 
 func resolveStagedBackfillSince(payload map[string]any) (time.Time, error) {
