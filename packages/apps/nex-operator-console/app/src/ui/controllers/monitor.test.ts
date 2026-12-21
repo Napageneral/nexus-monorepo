@@ -5,11 +5,11 @@ import {
   normalizeMonitorOperation,
 } from "./monitor.ts";
 
-type ClientRequestMock = ReturnType<typeof vi.fn>;
+type MonitorClient = NonNullable<Parameters<typeof loadMonitorHistory>[0]["client"]>;
 
-function makeState(requestMock: ClientRequestMock) {
+function makeState(request: MonitorClient["request"]) {
   return {
-    client: { request: requestMock },
+    client: { request },
     connected: true,
     monitorHistoryOps: [],
     monitorHistoryTotal: 0,

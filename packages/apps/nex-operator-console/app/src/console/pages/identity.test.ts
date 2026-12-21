@@ -165,7 +165,6 @@ describe("renderIdentityPage", () => {
           groupMembers: [
             {
               id: "member-1",
-              group_id: "group-owner",
               entity_id: "entity-1",
               entity_name: "Tyler Brandt",
               entity_type: "person",

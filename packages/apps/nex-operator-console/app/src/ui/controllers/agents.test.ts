@@ -6,14 +6,13 @@ import {
   updateAgent,
   type AgentsState,
 } from "./agents.ts";
+import { RuntimeBrowserClient } from "../runtime";
 
-type ClientRequestMock = ReturnType<typeof vi.fn>;
-
-function makeState(requestMock: ClientRequestMock): AgentsState {
+function makeState(request: RuntimeBrowserClient["request"]): AgentsState {
+  const client = new RuntimeBrowserClient({ url: "ws://localhost" });
+  client.request = request;
   return {
-    client: {
-      request: requestMock as NonNullable<AgentsState["client"]>["request"],
-    },
+    client,
     connected: true,
     agentsLoading: false,
     agentsError: null,
