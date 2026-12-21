@@ -793,24 +793,25 @@ export function createFlexportClient(options: FlexportClientOptions) {
    * On a token issued less than 10 min earlier it is an authentication failure, not an expiry:
    * auth_failed_at then holds back every new token request for an hour.
    */
-  async function retireToken(rejected: HeldToken, authFailedAt: number | undefined): Promise<void> {
+  async function retireToken(rejected: HeldToken, authFailedAt: number | undefined): Promise<boolean> {
     if (memoToken?.token === rejected.token) memoToken = undefined;
-    if (!textValue(options.stateDir)) return;
+    if (!textValue(options.stateDir)) return false;
     try {
       const file = paths().tokenCache();
-      await withExclusiveLock(`${file}.lock`, async () => {
+      return await withExclusiveLock(`${file}.lock`, async () => {
         const cache = parseTokenCache(readPrivateJson(file));
-        if (!cache || cache.credential_fingerprint !== fingerprint) return;
+        if (!cache || cache.credential_fingerprint !== fingerprint) return false;
         const retire = cache.access_token === rejected.token;
-        if (!retire && authFailedAt === undefined) return;
+        if (!retire && authFailedAt === undefined) return true;
         writePrivateJson(file, {
           ...cache,
           ...(retire ? { access_token: null, expires_at: null, issued_at: null } : {}),
           ...(authFailedAt !== undefined ? { auth_failed_at: isoAt(authFailedAt) } : {}),
         } satisfies TokenCache);
+        return true;
       });
     } catch {
-      // The next token read refuses an unsafe cache with its own message.
+      return false;
     }
   }
 
@@ -983,9 +984,12 @@ export function createFlexportClient(options: FlexportClientOptions) {
         if (response.status === 401) {
           // A fresh token refused is an authentication failure that a new token will not fix.
           const authFailure = token.issuedAt !== undefined && now() - token.issuedAt < AUTH_FAILURE_TOKEN_AGE_MS;
-          await retireToken(token, authFailure ? now() : undefined);
+          const updated = await retireToken(token, authFailure ? now() : undefined);
+          const suffix = !updated
+            ? "; token cache update failed"
+            : authFailure ? "; Flexport refused a fresh token, token requests paused for 1 h" : "";
           throw new FlexportError(
-            authFailure ? `${failure}; Flexport refused a fresh token, token requests paused for 1 h` : failure,
+            failure + suffix,
             { status: 401, abortsPass: true },
           );
         }

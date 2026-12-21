@@ -774,3 +774,21 @@ test("token status for health reads no network and creates no directories", asyn
     assert.equal(fake.requests.length, 0);
   });
 });
+
+test("a failed 401 cache update aborts the pass without claiming a persisted pause", async () => {
+  await withFake(async (fake, dir) => {
+    const client = clientFor(fake, dir);
+    await client.listShipments();
+    chmodSync(tokenCachePath(dir), 0o644);
+    fake.inject({ path: "/shipments", status: 401, body: {} });
+    await assert.rejects(client.listShipments(), (error: FlexportError) => {
+      assert.equal(error.status, 401);
+      assert.equal(error.abortsPass, true);
+      assert.match(error.message, /token cache update failed/);
+      assert.doesNotMatch(error.message, /paused|\.json|0600/);
+      return true;
+    });
+    assert.equal(fake.tokenRequests, 1);
+    assert.equal(readCache(dir).auth_failed_at, null);
+  });
+});

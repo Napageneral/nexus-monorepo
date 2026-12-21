@@ -29,6 +29,6 @@ export async function loadAssistantIdentity(
     state.assistantAvatar = normalized.avatar;
     state.assistantAgentId = normalized.agentId ?? null;
   } catch {
-    // Ignore errors; keep last known identity.
+    console.warn("[console] Could not refresh assistant identity, keeping the last known value");
   }
 }

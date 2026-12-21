@@ -76,7 +76,7 @@ export async function loadOrCreateDeviceIdentity(): Promise<DeviceIdentity> {
       }
     }
   } catch {
-    // fall through to regenerate
+    console.warn("[console] Could not restore device identity, generating a new one");
   }
 
   const identity = await generateIdentity();

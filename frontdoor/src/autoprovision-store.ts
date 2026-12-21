@@ -202,8 +202,11 @@ export class AutoProvisionStore {
     `);
     try {
       this.db.exec("ALTER TABLE frontdoor_tenants ADD COLUMN runtime_auth_token TEXT");
-    } catch {
-      // Already exists.
+    } catch (error) {
+      if (!(error instanceof Error && error.message.startsWith("duplicate column name: "))) {
+        this.db.close();
+        throw error;
+      }
     }
   }
 
