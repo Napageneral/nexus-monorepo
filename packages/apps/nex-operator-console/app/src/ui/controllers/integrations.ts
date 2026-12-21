@@ -20,7 +20,7 @@ export type AdapterAuthField = {
   options?: AdapterAuthFieldOption[];
 };
 
-export type AdapterAuthMethod =
+export type AdapterAuthMethod = { id: string } & (
   | {
       type: "oauth2";
       label: string;
@@ -49,7 +49,7 @@ export type AdapterAuthMethod =
       icon: string;
       service: string;
       fields?: AdapterAuthField[];
-    };
+    });
 
 export type AdapterAuthManifest = {
   methods: AdapterAuthMethod[];
@@ -69,6 +69,8 @@ export type AdapterConnectionEntry = {
   name: string;
   status: AdapterConnectionStatus;
   authMethod: AdapterConnectionAuthMethod;
+  authMethodId?: string | null;
+  live_sync?: LiveSync;
   auth?: AdapterAuthManifest;
   account: string | null;
   lastSync: number | null;
@@ -134,13 +136,18 @@ type AdapterConnectionsBackfillResult = {
   existing_run?: boolean;
 };
 
+type LiveSync = {
+  configured: boolean;
+  running: boolean;
+  state: "disabled" | "configured_not_running" | "running";
+};
+
 type AdapterConnectionsLivesyncResult = {
   connectionId: string;
-  enabled: boolean;
-  status?: string;
-  account?: string;
-  service?: string;
+  live_sync: LiveSync;
 };
+
+export type SetupMethod = { adapter: string; authMethodId: string };
 
 export type IntegrationsState = {
   client: {
@@ -209,86 +216,27 @@ function normalizeAdapterConnections(
       } satisfies AdapterConnectionIdentity;
     })
     .filter((entry): entry is AdapterConnectionIdentity => Boolean(entry))
-    .toSorted((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function mergeAdapterConnections(
-  entry: AdapterConnectionEntry,
-  discovered: AdapterConnectionIdentity[],
-): AdapterConnectionIdentity[] {
-  const merged = new Map<string, AdapterConnectionIdentity>();
-  for (const connection of discovered) {
-    merged.set(connection.id, connection);
-  }
-  const active = trimOrEmpty(entry.account);
-  const metadataRef =
-    typeof entry.metadata?.credential_ref === "string" && entry.metadata.credential_ref.trim()
-      ? entry.metadata.credential_ref.trim()
-      : null;
-  if (active) {
-    const previous = merged.get(active);
-    merged.set(active, {
-      id: active,
-      displayName: previous?.displayName ?? null,
-      credentialRef: previous?.credentialRef ?? metadataRef,
-      status: previous?.status ?? entry.status,
-    });
-  }
-  return [...merged.values()].toSorted((a, b) => a.id.localeCompare(b.id));
+export function selectionKey(entry: AdapterConnectionEntry): string {
+  return JSON.stringify([entry.adapter, entry.connectionId]);
 }
 
-function summarizeAdapterInventory(entries: AdapterConnectionEntry[]): AdapterConnectionEntry[] {
-  const grouped = new Map<string, AdapterConnectionEntry[]>();
-  for (const entry of entries) {
-    const adapter = trimOrEmpty(entry.adapter);
-    if (!adapter) {
-      continue;
-    }
-    const existing = grouped.get(adapter) ?? [];
-    existing.push({ ...entry, adapter });
-    grouped.set(adapter, existing);
-  }
-  return [...grouped.values()]
-    .map((group) => {
-      const first = group[0]!;
-      const connected = group.find((entry) => entry.status === "connected");
-      const error = group.find((entry) => entry.status === "error");
-      const expired = group.find((entry) => entry.status === "expired");
-      const chosen = connected ?? error ?? expired ?? first;
-      const lastSyncValues = group
-        .map((entry) => entry.lastSync)
-        .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-      return {
-        ...first,
-        connectionId: chosen.connectionId,
-        status: chosen.status,
-        account: chosen.account ?? group.find((entry) => trimOrEmpty(entry.account))?.account ?? null,
-        lastSync: lastSyncValues.length > 0 ? Math.max(...lastSyncValues) : null,
-        error: chosen.error ?? group.find((entry) => trimOrEmpty(entry.error))?.error ?? null,
-      };
-    })
-    .toSorted((a, b) => a.name.localeCompare(b.name));
+function selectedAdapterEntry(state: IntegrationsState): AdapterConnectionEntry | undefined {
+  return state.integrationsAdapters.find((entry) => selectionKey(entry) === state.integrationsSelectedAdapter);
 }
 
-function selectedAdapterEntry(state: IntegrationsState): AdapterConnectionEntry | null {
-  const selected = trimOrEmpty(state.integrationsSelectedAdapter);
-  if (!selected) {
-    return null;
-  }
-  return state.integrationsAdapters.find((entry) => entry.adapter === selected) ?? null;
+function selectedConnectionId(state: IntegrationsState, adapter: string): string {
+  const entry = selectedAdapterEntry(state);
+  return entry?.adapter === adapter ? trimOrEmpty(entry.connectionId) : "";
 }
 
-function selectedConnectionId(state: IntegrationsState): string {
-  return trimOrEmpty(selectedAdapterEntry(state)?.connectionId);
-}
-
-function syncSelectedAdapter(state: IntegrationsState): void {
-  const selected = selectedAdapterEntry(state);
-  if (selected) {
-    return;
-  }
-  const first = state.integrationsAdapters[0]?.adapter ?? "";
-  state.integrationsSelectedAdapter = first;
+function clearSetup(state: IntegrationsState): void {
+  state.integrationsSessionId = "";
+  state.integrationsPendingFields = [];
+  state.integrationsInstructions = null;
+  state.integrationsPayloadText = "{}";
 }
 
 function setBusy(state: IntegrationsState, adapter: string, action: string): void {
@@ -324,9 +272,7 @@ function applyCustomFlowResult(
   state.integrationsInstructions = trimOrEmpty(result.instructions) || null;
 
   if (result.status === "completed" || result.status === "cancelled") {
-    state.integrationsSessionId = "";
-    state.integrationsPendingFields = [];
-    state.integrationsInstructions = null;
+    clearSetup(state);
   }
 }
 
@@ -350,7 +296,7 @@ function consumeCallbackSignal(state: IntegrationsState): void {
   window.history.replaceState({}, "", url.toString());
 }
 
-function resolveBackfillSince(entry: AdapterConnectionEntry | null): string {
+function resolveBackfillSince(entry: AdapterConnectionEntry | undefined): string {
   const metadata = entry?.metadata as Record<string, any> | undefined;
   const sync = metadata?.sync as Record<string, any> | undefined;
   const config = metadata?.config as Record<string, any> | undefined;
@@ -365,29 +311,25 @@ function resolveBackfillSince(entry: AdapterConnectionEntry | null): string {
   return backfillSince || DEFAULT_BACKFILL_SINCE;
 }
 
-export function resolveLivesyncEnabled(entry: AdapterConnectionEntry | null): boolean {
-  const metadata = entry?.metadata as Record<string, any> | undefined;
-  const sync = metadata?.sync as Record<string, any> | undefined;
-  const monitor = metadata?.monitor as Record<string, any> | undefined;
-  const candidates = [
-    metadata?.livesync_enabled,
-    metadata?.livesyncEnabled,
-    metadata?.liveSyncEnabled,
-    sync?.enabled,
-    sync?.live,
-    monitor?.started,
-    monitor?.running,
-  ];
-  for (const candidate of candidates) {
-    if (typeof candidate === "boolean") {
-      return candidate;
-    }
+function readLiveSync(result: AdapterConnectionsLivesyncResult, connectionId: string) {
+  const sync = result?.live_sync;
+  if (result?.connectionId === connectionId && typeof sync?.configured === "boolean" &&
+      typeof sync.running === "boolean" &&
+      ["disabled", "configured_not_running", "running"].includes(sync.state)) {
+    return sync;
   }
-  return entry?.status === "connected";
+}
+
+export function liveSyncLabel(sync?: LiveSync): string {
+  if (!sync) return "Unknown";
+  const configuration = sync.configured ? "Configured" : "Disabled";
+  return `${configuration} · ${sync.running ? "running" : "not running"}`;
 }
 
 export function setIntegrationsSelectedAdapter(state: IntegrationsState, adapter: string): void {
-  state.integrationsSelectedAdapter = trimOrEmpty(adapter);
+  if (state.integrationsBusyAdapter || state.integrationsSelectedAdapter === adapter) return;
+  clearSetup(state);
+  state.integrationsSelectedAdapter = adapter;
   state.integrationsError = null;
   state.integrationsMessage = null;
 }
@@ -414,32 +356,35 @@ export async function loadIntegrations(state: IntegrationsState): Promise<void> 
       "adapters.connections.list",
       {},
     );
-    const baseEntries = summarizeAdapterInventory(
-      Array.isArray(result.connections) ? result.connections : [],
-    );
-    state.integrationsAdapters = await Promise.all(
-      baseEntries.map(async (entry) => {
-        try {
-          const connectionPayload = await client.request<AdapterConnectionsResult>(
-            "adapter.connections.list",
-            { adapter: entry.adapter },
-          );
-          return {
-            ...entry,
-            connections: mergeAdapterConnections(
-              entry,
-              normalizeAdapterConnections(connectionPayload),
-            ),
-          } satisfies AdapterConnectionEntry;
-        } catch {
-          return {
-            ...entry,
-            connections: mergeAdapterConnections(entry, []),
-          } satisfies AdapterConnectionEntry;
-        }
-      }),
-    );
-    syncSelectedAdapter(state);
+    const entries = (Array.isArray(result.connections) ? result.connections : [])
+      .filter((entry) => trimOrEmpty(entry.adapter))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.connectionId.localeCompare(b.connectionId));
+    const inventory = new Map<string, Promise<AdapterConnectionIdentity[]>>();
+    for (const { adapter } of entries) {
+      if (!inventory.has(adapter)) {
+        inventory.set(adapter, client.request<AdapterConnectionsResult>(
+          "adapter.connections.list", { adapter },
+        ).then(normalizeAdapterConnections).catch(() => []));
+      }
+    }
+    const next = await Promise.all(entries.map(async (entry) => {
+      const { adapter, connectionId } = entry;
+      const live_sync = connectionId
+        ? await client.request<AdapterConnectionsLivesyncResult>(
+            "adapters.connections.livesync.status", { connectionId },
+          ).then((status) => readLiveSync(status, connectionId)).catch(() => undefined)
+        : undefined;
+      return {
+        ...entry,
+        connections: (await inventory.get(adapter))?.filter((item) => item.id === connectionId),
+        live_sync,
+      };
+    }));
+    state.integrationsAdapters = next;
+    if (!selectedAdapterEntry(state)) {
+      if (state.integrationsSelectedAdapter) clearSetup(state);
+      state.integrationsSelectedAdapter = next.length ? selectionKey(next[0]) : "";
+    }
   } catch (error) {
     state.integrationsError = String(error);
   } finally {
@@ -450,14 +395,14 @@ export async function loadIntegrations(state: IntegrationsState): Promise<void> 
 
 export async function startIntegrationOAuth(
   state: IntegrationsState,
-  adapter: string,
+  setup: SetupMethod,
 ): Promise<void> {
   if (!state.client || !state.connected) {
     return;
   }
-  const target = trimOrEmpty(adapter);
-  if (!target) {
-    state.integrationsError = "Select an adapter first.";
+  const target = setup.adapter;
+  if (!target || !trimOrEmpty(setup.authMethodId)) {
+    state.integrationsError = "Select an OAuth method first.";
     return;
   }
   setBusy(state, target, "oauth_start");
@@ -466,9 +411,10 @@ export async function startIntegrationOAuth(
   try {
     const redirectBaseUrl = `${window.location.origin}`;
     const result = await state.client.request<AdapterConnectionsOAuthStartResult>(
-      "adapter.connections.oauth.start",
+      "adapters.connections.oauth.start",
       {
         adapter: target,
+        authMethodId: setup.authMethodId,
         redirectBaseUrl,
       },
     );
@@ -486,6 +432,7 @@ async function runCustomFlow(
   state: IntegrationsState,
   adapter: string,
   action: "start" | "submit" | "status" | "cancel",
+  authMethodId?: string,
 ): Promise<void> {
   if (!state.client || !state.connected) {
     return;
@@ -509,10 +456,14 @@ async function runCustomFlow(
     const payload = action === "start" || action === "submit"
       ? parsePayload(state.integrationsPayloadText)
       : undefined;
+    if (action === "start" && !authMethodId) {
+      throw new Error("Select a setup method first.");
+    }
     const result = await state.client.request<AdapterConnectionsCustomResult>(
-      `adapter.connections.custom.${action}`,
+      `adapters.connections.custom.${action}`,
       {
         adapter: target,
+        ...(authMethodId ? { authMethodId } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(payload ? { payload } : {}),
       },
@@ -528,9 +479,9 @@ async function runCustomFlow(
 
 export function startIntegrationCustomFlow(
   state: IntegrationsState,
-  adapter: string,
+  setup: SetupMethod,
 ): Promise<void> {
-  return runCustomFlow(state, adapter, "start");
+  return runCustomFlow(state, setup.adapter, "start", setup.authMethodId);
 }
 
 export function submitIntegrationCustomFlow(
@@ -562,7 +513,7 @@ export async function testIntegrationAdapter(
     return;
   }
   const target = trimOrEmpty(adapter);
-  const connectionId = selectedConnectionId(state);
+  const connectionId = selectedConnectionId(state, target);
   if (!target) {
     state.integrationsError = "Select an adapter first.";
     return;
@@ -597,7 +548,7 @@ export async function disconnectIntegrationAdapter(
     return;
   }
   const target = trimOrEmpty(adapter);
-  const connectionId = selectedConnectionId(state);
+  const connectionId = selectedConnectionId(state, target);
   if (!target) {
     state.integrationsError = "Select an adapter first.";
     return;
@@ -616,9 +567,7 @@ export async function disconnectIntegrationAdapter(
         connectionId,
       },
     );
-    state.integrationsSessionId = "";
-    state.integrationsPendingFields = [];
-    state.integrationsInstructions = null;
+    clearSetup(state);
     state.integrationsMessage = `${target}: ${result.status}.`;
     await loadIntegrations(state);
   } catch (error) {
@@ -636,7 +585,7 @@ export async function backfillIntegrationAdapter(
     return;
   }
   const target = trimOrEmpty(adapter);
-  const connectionId = selectedConnectionId(state);
+  const connectionId = selectedConnectionId(state, target);
   if (!target) {
     state.integrationsError = "Select an adapter first.";
     return;
@@ -678,7 +627,7 @@ export async function setIntegrationLivesync(
     return;
   }
   const target = trimOrEmpty(adapter);
-  const connectionId = selectedConnectionId(state);
+  const connectionId = selectedConnectionId(state, target);
   if (!target) {
     state.integrationsError = "Select an adapter first.";
     return;
@@ -692,16 +641,15 @@ export async function setIntegrationLivesync(
   state.integrationsError = null;
   state.integrationsMessage = null;
   try {
-    // Provisional connection-level livesync toggle names. The runtime surface
-    // can land these in parallel without the console falling back to legacy
-    // adapter-scoped monitor calls.
     const method = enabled ? LIVESYNC_ENABLE_METHOD : LIVESYNC_DISABLE_METHOD;
     const result = await state.client.request<AdapterConnectionsLivesyncResult>(method, {
       connectionId,
     });
-    const nextEnabled = typeof result.enabled === "boolean" ? result.enabled : enabled;
-    state.integrationsMessage = `${target}: livesync ${nextEnabled ? "enabled" : "disabled"}.`;
-    await loadIntegrations(state);
+    const live_sync = readLiveSync(result, connectionId);
+    state.integrationsAdapters = state.integrationsAdapters.map((entry) =>
+      entry.connectionId === connectionId ? { ...entry, live_sync } : entry,
+    );
+    state.integrationsMessage = `${target} · ${connectionId} · Live sync · ${liveSyncLabel(live_sync)}`;
   } catch (error) {
     state.integrationsError = String(error);
   } finally {

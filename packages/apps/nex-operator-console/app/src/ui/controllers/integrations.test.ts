@@ -3,6 +3,7 @@ import {
   backfillIntegrationAdapter,
   disconnectIntegrationAdapter,
   loadIntegrations,
+  selectionKey,
   setIntegrationLivesync,
   startIntegrationCustomFlow,
   submitIntegrationCustomFlow,
@@ -32,6 +33,11 @@ function makeState(requestMock: ClientRequestMock): IntegrationsState {
     integrationsInstructions: null,
   };
 }
+
+const disabled = {
+  connectionId: "connection-github",
+  live_sync: { configured: false, running: false, state: "disabled" },
+};
 
 describe("integrations controller", () => {
   it("loads adapters and selects the first adapter by default", async () => {
@@ -72,7 +78,7 @@ describe("integrations controller", () => {
 
     expect(request).toHaveBeenNthCalledWith(1, "adapters.connections.list", {});
     expect(state.integrationsAdapters).toHaveLength(2);
-    expect(state.integrationsSelectedAdapter).toBe("github");
+    expect(state.integrationsSelectedAdapter).toBe(selectionKey(state.integrationsAdapters[0]));
     expect(state.integrationsError).toBeNull();
     expect(state.integrationsLoaded).toBe(true);
     expect(state.integrationsLoading).toBe(false);
@@ -105,6 +111,7 @@ describe("integrations controller", () => {
       .mockResolvedValueOnce({
         connections: [{ id: "installation-42", status: "ready" }],
       })
+      .mockResolvedValueOnce(disabled)
       .mockResolvedValueOnce({
         status: "completed",
         sessionId: "setup-123",
@@ -142,14 +149,14 @@ describe("integrations controller", () => {
         error: null,
       },
     ];
-    state.integrationsSelectedAdapter = "github";
+    state.integrationsSelectedAdapter = selectionKey(state.integrationsAdapters[0]);
     state.integrationsPayloadText = JSON.stringify({
       app_id: "9001",
       installation_id: "42",
       private_key_pem: "pem",
     });
 
-    await startIntegrationCustomFlow(state, "github");
+    await startIntegrationCustomFlow(state, { adapter: "github", authMethodId: "installation" });
     expect(state.integrationsSessionId).toBe("setup-123");
     expect(state.integrationsPendingFields).toHaveLength(1);
     expect(state.integrationsInstructions).toBe("Provide fields");
@@ -160,12 +167,14 @@ describe("integrations controller", () => {
     expect(state.integrationsInstructions).toBeNull();
 
     expect(request.mock.calls.map(([method]) => method)).toEqual([
-      "adapter.connections.custom.start",
+      "adapters.connections.custom.start",
       "adapters.connections.list",
       "adapter.connections.list",
-      "adapter.connections.custom.submit",
+      "adapters.connections.livesync.status",
+      "adapters.connections.custom.submit",
       "adapters.connections.list",
       "adapter.connections.list",
+      "adapters.connections.livesync.status",
     ]);
   });
 
@@ -184,10 +193,10 @@ describe("integrations controller", () => {
         error: null,
       },
     ];
-    state.integrationsSelectedAdapter = "github";
+    state.integrationsSelectedAdapter = selectionKey(state.integrationsAdapters[0]);
     state.integrationsPayloadText = "[]";
 
-    await startIntegrationCustomFlow(state, "github");
+    await startIntegrationCustomFlow(state, { adapter: "github", authMethodId: "installation" });
 
     expect(request).not.toHaveBeenCalled();
     expect(state.integrationsError).toContain("Payload must be a JSON object.");
@@ -215,6 +224,7 @@ describe("integrations controller", () => {
       .mockResolvedValueOnce({
         connections: [{ id: "installation-42", status: "active" }],
       })
+      .mockResolvedValueOnce(disabled)
       .mockResolvedValueOnce({
         status: "disconnected",
         account: "installation-42",
@@ -253,7 +263,7 @@ describe("integrations controller", () => {
         metadata: { monitor: { running: true } },
       },
     ];
-    state.integrationsSelectedAdapter = "github";
+    state.integrationsSelectedAdapter = selectionKey(state.integrationsAdapters[0]);
     state.integrationsSessionId = "setup-123";
     state.integrationsPendingFields = [
       { name: "app_id", label: "App ID", type: "text", required: true },
@@ -273,9 +283,11 @@ describe("integrations controller", () => {
       "adapters.connections.test",
       "adapters.connections.list",
       "adapter.connections.list",
+      "adapters.connections.livesync.status",
       "adapters.connections.disconnect",
       "adapters.connections.list",
       "adapter.connections.list",
+      "adapters.connections.livesync.status",
     ]);
   });
 
@@ -305,51 +317,11 @@ describe("integrations controller", () => {
       .mockResolvedValueOnce({
         connections: [{ id: "installation-42", status: "active" }],
       })
+      .mockResolvedValueOnce(disabled)
+      .mockResolvedValueOnce(disabled)
       .mockResolvedValueOnce({
         connectionId: "connection-github",
-        enabled: false,
-        status: "disabled",
-      })
-      .mockResolvedValueOnce({
-        connections: [
-          {
-            connectionId: "connection-github",
-            adapter: "github",
-            name: "GitHub",
-            status: "connected",
-            authMethod: "custom_flow",
-            authMethodId: null,
-            account: "installation-42",
-            lastSync: 4,
-            error: null,
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        connections: [{ id: "installation-42", status: "active" }],
-      })
-      .mockResolvedValueOnce({
-        connectionId: "connection-github",
-        enabled: true,
-        status: "enabled",
-      })
-      .mockResolvedValueOnce({
-        connections: [
-          {
-            connectionId: "connection-github",
-            adapter: "github",
-            name: "GitHub",
-            status: "connected",
-            authMethod: "custom_flow",
-            authMethodId: null,
-            account: "installation-42",
-            lastSync: 5,
-            error: null,
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        connections: [{ id: "installation-42", status: "active" }],
+        live_sync: { configured: true, running: false, state: "configured_not_running" },
       });
 
     const state = makeState(request);
@@ -366,27 +338,24 @@ describe("integrations controller", () => {
         metadata: { monitor: { running: true } },
       },
     ];
-    state.integrationsSelectedAdapter = "github";
+    state.integrationsSelectedAdapter = selectionKey(state.integrationsAdapters[0]);
 
     await backfillIntegrationAdapter(state, "github");
     expect(state.integrationsMessage).toContain("backfill queued");
 
     await setIntegrationLivesync(state, "github", false);
-    expect(state.integrationsMessage).toContain("livesync disabled");
+    expect(state.integrationsMessage).toContain("Disabled · not running");
 
     await setIntegrationLivesync(state, "github", true);
-    expect(state.integrationsMessage).toContain("livesync enabled");
+    expect(state.integrationsMessage).toContain("Configured · not running");
 
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "adapters.connections.backfill",
       "adapters.connections.list",
       "adapter.connections.list",
+      "adapters.connections.livesync.status",
       "adapters.connections.livesync.disable",
-      "adapters.connections.list",
-      "adapter.connections.list",
       "adapters.connections.livesync.enable",
-      "adapters.connections.list",
-      "adapter.connections.list",
     ]);
   });
 });

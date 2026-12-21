@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { installApp, type AppsState } from "./apps.ts";
+import { loadInstalledApps, type AppsState } from "./apps.ts";
 
 type ClientRequestMock = ReturnType<typeof vi.fn>;
 
@@ -19,50 +19,31 @@ function makeState(requestMock: ClientRequestMock): AppsState {
   };
 }
 
-describe("apps CRUD controller", () => {
-  // ---------------------------------------------------------------------------
-  // installApp
-  // ---------------------------------------------------------------------------
-  describe("installApp", () => {
-    it("installs an app and refreshes the list", async () => {
-      const request = vi
-        .fn()
-        .mockResolvedValueOnce({ ok: true }) // apps.install
-        .mockResolvedValueOnce({ // apps.list (from loadInstalledApps refresh)
-          apps: [{ id: "my-app", display_name: "My App", status: "installed" }],
-        })
-        .mockResolvedValueOnce({ // apps.methods (from loadInstalledAppMethods)
-          methods: [{ name: "doStuff", action: "run" }],
-        });
-      const state = makeState(request);
+describe("read-only app inventory", () => {
+  it("preserves a selected installed app across refresh", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ apps: [{ id: "one" }, { id: "two" }] })
+      .mockResolvedValueOnce({ methods: [] });
+    const state = makeState(request);
+    state.selectedAppId = "two";
+    await loadInstalledApps(state);
+    expect(request.mock.calls).toEqual([["apps.list", {}], ["apps.methods", { id: "two" }]]);
+  });
 
-      const ok = await installApp(state, "my-app");
+  it("reports inventory errors without attempting a write", async () => {
+    const request = vi.fn().mockRejectedValueOnce(new Error("inventory unavailable"));
+    const state = makeState(request);
+    await loadInstalledApps(state);
+    expect(state.appsError).toBe("inventory unavailable");
+    expect(state.appsLoading).toBe(false);
+    expect(request.mock.calls).toEqual([["apps.list", {}]]);
+  });
 
-      expect(ok).toBe(true);
-      expect(request).toHaveBeenNthCalledWith(1, "apps.install", { id: "my-app" });
-      expect(request).toHaveBeenNthCalledWith(2, "apps.list", {});
-      expect(state.installedApps).toHaveLength(1);
-      expect(state.installedApps[0].id).toBe("my-app");
-    });
-
-    it("returns false on request failure", async () => {
-      const request = vi.fn().mockRejectedValueOnce(new Error("install failed"));
-      const state = makeState(request);
-
-      const ok = await installApp(state, "bad-app");
-
-      expect(ok).toBe(false);
-    });
-
-    it("returns false when disconnected", async () => {
-      const request = vi.fn();
-      const state = makeState(request);
-      state.connected = false;
-
-      const ok = await installApp(state, "my-app");
-
-      expect(ok).toBe(false);
-      expect(request).not.toHaveBeenCalled();
-    });
+  it("skips inventory requests when disconnected", async () => {
+    const request = vi.fn();
+    const state = makeState(request);
+    state.connected = false;
+    await loadInstalledApps(state);
+    expect(request).not.toHaveBeenCalled();
   });
 });
