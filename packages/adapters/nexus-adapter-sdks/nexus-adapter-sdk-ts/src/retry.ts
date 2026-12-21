@@ -52,6 +52,9 @@ export function parseRetryAfterMs(value: unknown): number | undefined {
 
 export async function withRetry<T>(work: () => Promise<T>, options: RetryOptions = {}): Promise<T> {
   const attempts = Math.max(1, Math.trunc(options.attempts ?? 3));
+  if (!Number.isSafeInteger(attempts)) {
+    throw new RangeError("retry attempts must be a safe integer");
+  }
   const factor = options.factor && options.factor > 0 ? options.factor : 2;
   const maxDelayMs = Math.max(0, Math.trunc(options.maxDelayMs ?? 30_000));
   let delayMs = Math.max(0, Math.trunc(options.initialDelayMs ?? 1_000));
