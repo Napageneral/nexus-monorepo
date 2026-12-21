@@ -285,3 +285,24 @@ it("requires a configured or explicitly selected investigator", async () => {
     .rejects.toMatchObject({ message: "investigator_job_id is required", retryable: false });
   expect(invoke).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["classifier_job_id", executeMoonSleepClaimsRelevanceBackfill],
+  ["investigator_job_id", executeMoonSleepClaimsInvestigatorBackfill],
+] as const)("admits no child on a full page for %s", async (target, execute) => {
+  const invoke = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if (method === "jobs.runs.list") {
+      expect(params.limit).toBe(1_000);
+      return { runs: params.status === "queued" ? Array(1_000).fill({}) : [] };
+    }
+    if (method !== "jobs.invoke" || params.job_id !== "controller") {
+      throw new Error("unexpected child or scan");
+    }
+    return { run: { id: "continuation" } };
+  });
+  const ctx = context({ invoke, input: { run_token: "batch", [target]: "child" } });
+  ctx.job.id = "controller";
+  ctx.job.config = { [target]: "child" };
+  await expect(execute(ctx)).resolves.toMatchObject({ capacity_before: 0, enqueued: 0 });
+  expect(invoke.mock.calls.filter(([method]) => method === "jobs.invoke")).toHaveLength(1);
+});

@@ -69,11 +69,13 @@ async function latestCompletedSource(params: {
   return null;
 }
 
+const countLimit = 1_000;
+
 async function jobRunCounts(ctx: JobScriptContext, jobDefinitionId: string) {
   const page = (status: string) => ({
     job_definition_id: jobDefinitionId,
     status,
-    limit: 1_000,
+    limit: countLimit,
     offset: 0,
   });
   async function countRuns(status: string) {
@@ -140,7 +142,13 @@ export async function executeMoonSleepClaimsWorkflowHealth(
     issues.push("investigator_failures_present");
   }
   const healthy = issues.length === 0;
+  // The worker permits only offset zero. A full page proves a minimum, even at exactly 1,000.
+  const lowerBounds = (["queued", "running", "failed"] as const).flatMap((status) => [
+    ...(classifierRuns[status] >= countLimit ? [`relevance_classification.${status}_count`] : []),
+    ...(investigatorRuns[status] >= countLimit ? [`investigator_dispatch.${status}_count`] : []),
+  ]);
   const assertion = {
+    ...(lowerBounds.length ? { count_lower_bounds: lowerBounds } : {}),
     healthy,
     checked_at: ctx.now.toISOString(),
     admitted_claims_evidence: {
@@ -168,14 +176,8 @@ export async function executeMoonSleepClaimsWorkflowHealth(
     max_classification_lag_ms: maxClassificationLagMs,
     issues,
   };
-  const assertionId = sha256(
-    canonicalJson({
-      admitted_source_record_id: admittedWatermark?.source_record_id,
-      classified_run_id: asString(classified?.run.id) || null,
-      investigator_run_id: asString(investigated?.run.id) || null,
-      issues,
-    }),
-  );
+  // One immutable identity per observation, including the clock, counts and watermarks.
+  const assertionId = sha256(canonicalJson(assertion));
   const committed = await ctx.derivedRecords.commit({
     source_record_id: asString(admitted.record.id),
     producer_id: MOONSLEEP_CLAIMS_WORKFLOW_HEALTH_PRODUCER_ID,

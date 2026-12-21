@@ -1,6 +1,6 @@
 # Claims job contract
 
-Reference implementation is Napageneral/nex at `a5458aeebd9d5dd9ade558b89d457b3ae6c471b4`.
+Reference implementation is Napageneral/nex at `0d185df29b849ee919fb98b06b6f5fcf026e003e`.
 The contract modules preserve the five original IDs, names and internal route strings for
 comparison. Nex removed the unused ID and name exports. The validator checks those labels
 against the original naming contract and compares every remaining export to Nex. Only the local default exports are candidate module handlers. The old internal
@@ -26,3 +26,14 @@ No handler needs a Claims owner lookup. Carrier case and incident resolution rem
 Nex's MoonSleep tenant owner, which verifies the read-only reader before calling
 `getMoonSleepOwnerSubjectById` for `moonsleep.carrier_case` or `moonsleep.carrier_incident`.
 No job receives this method, a database handle, a credential or a generic query grant.
+
+## Health observations
+
+A full first page means at least 1,000. Display ≥1,000 for each field path in
+`count_lower_bounds`. Older evidence with an unmarked 1,000 may also be capped.
+Queued and running count runs. Failed counts idempotency entries. The worker permits
+only offset zero for these calls. Failure presence and watermark rules are unchanged.
+
+The assertion ID hashes the complete canonical observation, including `checked_at`.
+Identical retries reuse the same ID. A later observation or a count change gets its own
+ID, including below the cap. Existing evidence and producer versions stay intact.
