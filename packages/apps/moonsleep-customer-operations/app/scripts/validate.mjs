@@ -32,6 +32,12 @@ if (process.env.NEX_SOURCE) {
     execFileSync("git", ["-C", process.env.NEX_SOURCE, "show", ref + ":src/" + path + ".ts"], {
       encoding: "utf8",
     });
+  const differences = [];
+  function compare(name, source) {
+    if (readFileSync("jobs/" + name + ".ts", "utf8").trim() !== source.trim()) {
+      differences.push(name + ".ts");
+    }
+  }
   for (const name of [
     "operations-close-loops",
     "operations-loops",
@@ -45,13 +51,9 @@ if (process.env.NEX_SOURCE) {
       .replaceAll("../server-work.js", "./runtime.js")
       .replaceAll("../../storage/core-graph.js", "./runtime.js")
       .replaceAll("../../support/data/canonical-json.js", "./canonical-json.js");
-    assert.equal(readFileSync("jobs/" + name + ".ts", "utf8").trim(), source.trim(), name);
+    compare(name, source);
   }
-  assert.equal(
-    readFileSync("jobs/canonical-json.ts", "utf8").trim(),
-    fromNex("support/data/canonical-json").trim(),
-  );
-  console.log("Pinned operations primitives match Nex");
+  compare("canonical-json", fromNex("support/data/canonical-json"));
   function moduleUrl(name, imports = {}) {
     let source = fromNex("runtime/domains/apps/" + name);
     for (const [key, value] of Object.entries(imports)) source = source.replace(key, value);
@@ -73,4 +75,6 @@ if (process.env.NEX_SOURCE) {
     warnings: [],
   });
   console.log("Nex validateManifest OK at " + ref);
+  assert.equal(differences.length, 0, "Pinned source differs in " + differences.join(", "));
+  console.log("Pinned operations primitives match Nex");
 }

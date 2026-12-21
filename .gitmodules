@@ -1,6 +1,12 @@
 [submodule "nex"]
 	path = nex
 	url = https://github.com/Napageneral/nex.git
+[submodule "archive/nexus-cloud"]
+	path = archive/nexus-cloud
+	url = https://github.com/Napageneral/nexus-cloud.git
+[submodule "archive/nexus-website"]
+	path = archive/nexus-website
+	url = https://github.com/Napageneral/nexus-website.git
 [submodule "packages/apps/spike"]
 	path = packages/apps/spike
 	url = https://github.com/Napageneral/spike.git
@@ -25,18 +31,9 @@
 [submodule "packages/adapters/confluence"]
 	path = packages/adapters/confluence
 	url = https://github.com/Napageneral/confluence.git
-[submodule "packages/adapters/device-android"]
-	path = packages/adapters/device-android
-	url = https://github.com/Napageneral/device-android.git
 [submodule "packages/adapters/device-headless"]
 	path = packages/adapters/device-headless
 	url = https://github.com/Napageneral/device-headless.git
-[submodule "packages/adapters/device-ios"]
-	path = packages/adapters/device-ios
-	url = https://github.com/Napageneral/device-ios.git
-[submodule "packages/adapters/device-macos"]
-	path = packages/adapters/device-macos
-	url = https://github.com/Napageneral/device-macos.git
 [submodule "packages/adapters/discord"]
 	path = packages/adapters/discord
 	url = https://github.com/Napageneral/discord.git
