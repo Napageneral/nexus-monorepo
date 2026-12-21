@@ -152,9 +152,10 @@ function runtimeFixture(
   const jobs = [...(initial.jobs ?? [])];
   const subscriptions = [...(initial.subscriptions ?? [])];
   const schedules = [...(initial.schedules ?? [])];
+  type JobsPage = { payload: { jobs: typeof jobs } } | { ok: false; error: { message: string } };
   const runtime = {
     jobs: {
-      list: vi.fn(async (params?: Record<string, unknown>) => ({
+      list: vi.fn(async (params?: Record<string, unknown>): Promise<JobsPage> => ({
         payload: { jobs: runtimePage(jobs, params) },
       })),
       create: vi.fn(async (params: Record<string, unknown>) => {

@@ -79,8 +79,9 @@ type SourceInbox = {
   records: SourceInboxRecord[];
 };
 
-const root = document.querySelector<HTMLDivElement>("#app");
-if (!root) throw new Error("Partner Desk root is missing");
+const app = document.querySelector<HTMLDivElement>("#app");
+if (!app) throw new Error("Partner Desk root is missing");
+const root = app;
 
 let workspaces: WorkspaceSummary[] = [];
 let selectedWorkspace = "";

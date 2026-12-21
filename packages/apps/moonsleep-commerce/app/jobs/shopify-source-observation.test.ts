@@ -64,7 +64,15 @@ function fixture(
   const ingest = vi.fn(async () => ({
     payload: { status: "completed", inserted: true, replayed: false },
   }));
-  const commit = vi.fn(async () => ({
+  type CommitPage = {
+    version: number;
+    family: string;
+    capture_id: string;
+    cursor_iso: string;
+    page_cursor?: string;
+    complete: boolean;
+  };
+  const commit = vi.fn(async (): Promise<{ payload: CommitPage }> => ({
     payload: {
       version: 1,
       family: "orders.delta",

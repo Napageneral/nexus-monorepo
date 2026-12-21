@@ -26,7 +26,6 @@ type NexIdentityClient = {
   facets: {
     attachments: {
       get(params: { id: string }): Promise<unknown>;
-      create(params: RuntimeRow): Promise<unknown>;
     };
   };
 };
