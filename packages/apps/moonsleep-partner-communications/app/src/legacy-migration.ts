@@ -375,11 +375,8 @@ function createLegacyFacts(
   for (const claim of [...input.structured_claims].sort((left, right) =>
     canonicalJson(left).localeCompare(canonicalJson(right))
   )) {
-    const record = maps.records.get(claim.source_record_id)!;
-    const {
-      source_record_id: _sourceRecordId,
-      ...typedPayload
-    } = claim;
+    const { source_record_id, ...typedPayload } = claim;
+    const record = maps.records.get(source_record_id)!;
     factsFor(record)("moonsleep.partner.structured-claim.v1", typedPayload);
   }
 

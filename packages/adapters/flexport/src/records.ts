@@ -24,7 +24,8 @@ const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 export type Snapshot = { json: string; sha256: string };
 
 function oneLine(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  // Retain printable ASCII and non-ASCII text, collapsing controls and whitespace.
+  return value.replace(/[^ -~\u0080-\uffff]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function sortKeys(value: unknown): unknown {

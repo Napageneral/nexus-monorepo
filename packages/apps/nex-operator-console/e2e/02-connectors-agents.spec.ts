@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { waitForConsoleReady, screenshot, navigateToTab, clickSubTab, setupConsoleErrorCapture } from './helpers';
+import { waitForConsoleReady, screenshot, navigateToTab } from './helpers';
 
 test.describe('OCI-003: Connectors Page', () => {
   test('connectors tab renders', async ({ page }) => {

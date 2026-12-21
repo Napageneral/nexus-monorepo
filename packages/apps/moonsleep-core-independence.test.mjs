@@ -137,7 +137,7 @@ test("host calls resolve to Nex handlers, the Shopify adapter, or explicit cutov
   const server = read(nex, "api/server-methods.ts");
   const profileHandlers = server.match(/const profileHandlers = hasMoonSleepTenant\(\)\s*\?\s*\{([^}]+)\}/)?.[1];
   assert.ok(profileHandlers);
-  assert.match(server, /^  \.\.\.profileHandlers,/m);
+  assert.match(server, /^ {2}\.\.\.profileHandlers,/m);
   const tenant = new Set();
   for (const name of ["Customer", "Supply"]) {
     const domain = name.toLowerCase();

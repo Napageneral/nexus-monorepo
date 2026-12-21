@@ -9,7 +9,6 @@ import {
   type PartnerShadowCohortRequest,
   validateShadowSource,
   type PartnerShadowMemberRequest,
-  type PartnerShadowProjection,
   type PartnerShadowReceipt,
   type PartnerShadowRevisionStore,
   type VerifiedPartnerShadowIdentityBinding,

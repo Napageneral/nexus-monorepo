@@ -117,7 +117,10 @@ describe("MoonSleep customer inputs contract", () => {
       expect(MOONSLEEP_WATCH_WAKE_KINDS.has(kind)).toBe(true);
     }
     // A snapshot stored before these fields existed: the same order reads as unchanged, not as a swap.
-    const { lines: _lines, cancelled: _cancelled, refunded: _refunded, ...older } = before;
+    const older = { ...before };
+    delete older.lines;
+    delete older.cancelled;
+    delete older.refunded;
     expect(classifyMoonSleepOrderChange(older, before)).toEqual([]);
   });
 });

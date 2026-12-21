@@ -3,12 +3,28 @@ import { createHash } from "node:crypto";
 
 type RuntimeRow = Record<string, unknown>;
 
+type SourceRecord = { routing: RuntimeRow; payload: RuntimeRow };
+type SourceRequest = { connection_id: string; family: string };
+type CaptureRequest = SourceRequest & { capture_id: string };
+
 type ShopifySourceJobContext = {
   job: {
     config: RuntimeRow;
   };
   input: RuntimeRow;
-  nex: Record<string, any>;
+  nex: {
+    shopify: {
+      source: {
+        capture(params: SourceRequest & { observation?: unknown }): Promise<unknown>;
+        commit(params: CaptureRequest): Promise<unknown>;
+        abort(params: CaptureRequest): Promise<unknown>;
+      };
+    };
+    record: {
+      ingest(record: SourceRecord): Promise<unknown>;
+      ingest_many(params: { records: SourceRecord[] }): Promise<unknown>;
+    };
+  };
   log: {
     info(message: string): void;
     warn(message: string): void;
@@ -91,7 +107,7 @@ function exactMetadataField(params: {
   params.metadata[params.field] = params.value;
 }
 
-function recordIngestParams(record: RuntimeRow): { routing: RuntimeRow; payload: RuntimeRow } {
+function recordIngestParams(record: RuntimeRow): SourceRecord {
   const routing = { ...asRecord(record.routing) };
   const payload = { ...asRecord(record.payload) };
   const routingMetadata = { ...asRecord(routing.metadata) };
@@ -124,9 +140,7 @@ function recordIngestParams(record: RuntimeRow): { routing: RuntimeRow; payload:
   return { routing, payload };
 }
 
-function canUseShopifySourceBatch(
-  records: Array<{ routing: RuntimeRow; payload: RuntimeRow }>,
-): boolean {
+function canUseShopifySourceBatch(records: SourceRecord[]): boolean {
   let sharedRoute = "";
   return records.every(({ routing, payload }, index) => {
     const sourceRecordType = asString(asRecord(payload.metadata).source_record_type);
@@ -216,7 +230,7 @@ export default async function shopifySourceObservationJob(
       let pageInserted = 0;
       let pageReplayed = 0;
       let pageRecordIds: string[] = [];
-      const ingestRecords: Array<{ routing: RuntimeRow; payload: RuntimeRow }> = [];
+      const ingestRecords: SourceRecord[] = [];
       for (const record of records) {
         if (asString(record.operation) !== "record.ingest") {
           throw new Error("Shopify source capture returned an unsupported operation");
@@ -226,7 +240,6 @@ export default async function shopifySourceObservationJob(
           throw new Error("Shopify source capture returned an incomplete record envelope");
         }
         const metadata = asRecord(payload.metadata);
-        const sourceRecordType = asString(metadata.source_record_type);
         const recordFamily = asString(metadata.family) || asString(routing.container_id);
         if (!recordFamily) {
           throw new Error("Shopify source capture returned a Record without a family");

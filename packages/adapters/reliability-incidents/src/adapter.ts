@@ -502,13 +502,13 @@ export function readIncidentBatch(payload: UnknownRecord): {
   return { events: payload.incident_events, options: { replay: payload.replay === true } };
 }
 
-export async function captureNormalizedEvent(
+export const captureNormalizedEvent: (
   ctx: AdapterContext,
   config: ReliabilityRuntimeConfig,
   event: IncidentTransition,
   emit: (record: AdapterInboundRecord) => Promise<void>,
-  _options: CaptureOptions = {},
-): Promise<CaptureResult> {
+  options?: CaptureOptions,
+) => Promise<CaptureResult> = async (ctx, config, event, emit) => {
   // 0.1.2: no adapter-side ledger. The producer delivers each event once from its outbox and the
   // runtime's immutable Record store keys records by identity (platform, connection, provider
   // record id, payload digest): an exact replay of a delivered batch is a store-side no-op and a
@@ -524,7 +524,7 @@ export async function captureNormalizedEvent(
     revision: false,
     replayed: false,
   };
-}
+};
 
 export async function captureBatch(
   ctx: AdapterContext,

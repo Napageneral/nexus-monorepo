@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { waitForConsoleReady, screenshot, navigateToTab, clickSubTab, setupConsoleErrorCapture } from './helpers';
+import { waitForConsoleReady, screenshot, navigateToTab, clickSubTab } from './helpers';
 
 test.describe('OCI-004: Monitor Page', () => {
   test('monitor live tab renders with stat cards', async ({ page }) => {

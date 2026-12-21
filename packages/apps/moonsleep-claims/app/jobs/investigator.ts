@@ -39,7 +39,12 @@ type RuntimeRecord = {
 export function evidenceRecord(record: RuntimeRecord): Record<string, unknown> {
   const metadata = asObject(record.metadata);
   const attachments = claimAttachments(record.attachments, 32).map(
-    ({ media_type: _, ...evidence }) => evidence,
+    ({ attachment_id, filename, mime_type, size_bytes }) => ({
+      attachment_id,
+      filename,
+      mime_type,
+      size_bytes,
+    }),
   );
   const fullMessageText = asString(metadata.body_text) || asString(record.content);
   const messageText = truncateUtf8(

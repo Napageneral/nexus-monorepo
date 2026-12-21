@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { waitForConsoleReady, screenshot, navigateToTab, clickSubTab, setupConsoleErrorCapture } from './helpers';
+import { waitForConsoleReady, screenshot, navigateToTab, clickSubTab } from './helpers';
 
 test.describe('OCI-005: Identity Page', () => {
   test('identity entities tab renders', async ({ page }) => {

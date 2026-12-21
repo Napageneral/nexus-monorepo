@@ -84,10 +84,10 @@ test("manifest, package.json, lockfile and adapter.info carry one version", asyn
 test("the published OpenAPI contract lists every method with its action", () => {
   const openapi = readFileSync(resolve(PACKAGE_ROOT, "api/openapi.yaml"), "utf8");
   assert.match(openapi, /^openapi: 3\.1\.0$/m);
-  assert.match(openapi, /^  version: 0\.1\.2$/m);
+  assert.match(openapi, /^ {2}version: 0\.1\.2$/m);
   const { methods } = readJson("adapter.nexus.json");
   for (const name of METHOD_NAMES) {
-    const block = openapi.split(`  /operations/${name}:\n`)[1]?.split(/\n  \/operations\//)[0];
+    const block = openapi.split(`  /operations/${name}:\n`)[1]?.split(/\n {2}\/operations\//)[0];
     assert.ok(block, `${name} is published`);
     assert.match(block, new RegExp(`x-nexus-action: ${methods[name].action}\\n`), name);
     assert.match(block, new RegExp(`x-nexus-mutates-remote: ${methods[name].mutates_remote}\\n`), name);

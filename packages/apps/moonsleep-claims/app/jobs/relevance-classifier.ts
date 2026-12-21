@@ -183,7 +183,12 @@ export function classifierPrompt(record: GmailRecord): string {
   const metadata = asObject(record.metadata);
   const reviewText = asString(metadata.body_text) || asString(record.content);
   const attachments = claimAttachments(record.attachments, 32).map(
-    ({ attachment_id: _, ...evidence }) => evidence,
+    ({ filename, media_type, mime_type, size_bytes }) => ({
+      filename,
+      media_type,
+      mime_type,
+      size_bytes,
+    }),
   );
   const evidence = {
     from: asString(metadata.from),

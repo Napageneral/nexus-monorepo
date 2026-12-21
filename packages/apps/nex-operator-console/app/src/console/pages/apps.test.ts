@@ -66,14 +66,15 @@ describe("apps page", () => {
         createProps({
           adapters: [
             {
+              connectionId: "gmail-test",
               adapter: "gmail",
               name: "Gmail",
               status: "connected",
-              authMethod: "oauth",
+              authMethod: "oauth2",
               account: null,
               lastSync: null,
               error: null,
-            } as any,
+            },
           ],
         }),
       ),
@@ -100,14 +101,15 @@ describe("apps page", () => {
         createProps({
           adapters: [
             {
+              connectionId: "slack-test",
               adapter: "slack",
               name: "Slack",
               status: "connected",
-              authMethod: "oauth",
+              authMethod: "oauth2",
               account: null,
               lastSync: null,
               error: null,
-            } as any,
+            },
           ],
         }),
       ),
