@@ -14,6 +14,15 @@ type SessionStoreOptions = {
   sqlitePath?: string;
 };
 
+function parseStoredPrincipal(raw: string): Principal | undefined {
+  try {
+    return JSON.parse(raw) as Principal;
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+
 export class SessionStore {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly refreshIndex = new Map<string, RefreshLookup>();
@@ -122,9 +131,13 @@ export class SessionStore {
       this.deleteSession(sessionId);
       return null;
     }
+    const principal = parseStoredPrincipal(row.principal_json);
+    if (principal === undefined) {
+      return null;
+    }
     return {
       id: row.session_id,
-      principal: JSON.parse(row.principal_json) as Principal,
+      principal,
       createdAtMs: row.created_at_ms,
       expiresAtMs: row.expires_at_ms,
       refreshTokens: new Map(),
@@ -318,10 +331,14 @@ export class SessionStore {
     if (row.secret_hash !== tokenHash(secret)) {
       return null;
     }
+    const principal = parseStoredPrincipal(row.principal_json);
+    if (principal === undefined) {
+      return null;
+    }
     return {
       session: {
         id: row.session_id,
-        principal: JSON.parse(row.principal_json) as Principal,
+        principal,
         createdAtMs: row.session_created_at_ms,
         expiresAtMs: row.session_expires_at_ms,
         refreshTokens: new Map(),
