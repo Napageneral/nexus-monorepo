@@ -14,7 +14,7 @@ import {
   MOONSLEEP_LOOP_RUNTIME_METHODS,
   recordMoonSleepLoopEvent,
 } from "./moonsleep-customer-loops.js";
-import { asNumber, asObject, asString, errorMessage } from "./operations-values.js";
+import { asNumber, asObject, asString, errorMessage, jobLimit } from "./operations-values.js";
 
 /**
  * The conditional Shopify feed (Tyler, 2026-09-15: cancellations and paid checkout links or
@@ -167,7 +167,7 @@ export async function executeMoonSleepCustomerShopifyPoll(
       },
     );
   }
-  const pagesPerRun = Number(config.pages_per_run) || DEFAULT_PAGES_PER_RUN;
+  const pagesPerRun = jobLimit(config, "pages_per_run") ?? DEFAULT_PAGES_PER_RUN;
   // Events that happened before this floor are history, never inputs: the cursor still advances
   // over their Records, nothing is opened for them (the first run on 2026-09-15 had no floor and
   // opened 77 loops for May–August events).
@@ -175,8 +175,7 @@ export async function executeMoonSleepCustomerShopifyPoll(
   let skippedBeforeFloor = 0;
   // The catch-up is bounded in time as well as pages: the cursor is written after the scan, so a
   // run that stops early loses nothing (the next run continues from the last page it finished).
-  const softDeadlineMs =
-    asNumber(config.soft_deadline_ms) ?? DEFAULT_SOFT_DEADLINE_MS;
+  const softDeadlineMs = jobLimit(config, "soft_deadline_ms", 0) ?? DEFAULT_SOFT_DEADLINE_MS;
   const startedAt = Date.now();
   let softDeadlineHit = false;
   const invoke = ctx.invoke;

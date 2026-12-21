@@ -1,4 +1,4 @@
-import { asObject } from "./operations-values.js";
+import { asObject, jobLimit } from "./operations-values.js";
 import { sessions, type SessionAccess, type PreparedWorkspace } from "./runtime.js";
 import type { JobScriptContext } from "./runtime.js";
 import { runMoonSleepMainSessionTurn } from "./moonsleep-customer-investigation.js";
@@ -451,7 +451,7 @@ function parseAgentTurnConfig(value: Record<string, unknown>): AgentTurnConfig {
     role_config_id: asString(value.role_config_id),
     model_config_id: asString(value.model_config_id),
     draft_job_id: asString(value.draft_job_id),
-    reply_wait_ms: Number(value.reply_wait_ms) || DEFAULT_REPLY_WAIT_MS,
+    reply_wait_ms: jobLimit(value, "reply_wait_ms") ?? DEFAULT_REPLY_WAIT_MS,
   };
   for (const [key, entry] of Object.entries(config)) {
     if (entry === "") {

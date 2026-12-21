@@ -45,29 +45,34 @@ export async function runPublishCommand(
   usage: () => string,
   publish: (params: PublishAdapterReleaseParams) => Promise<object>,
 ): Promise<void> {
-  const args = parseArgs(process.argv.slice(2), usage);
-  const frontdoorDbPath =
-    args.frontdoorDbPath ||
-    loadConfig({
-      ...process.env,
-      ...(args.configPath ? { FRONTDOOR_CONFIG_PATH: args.configPath } : {}),
-    }).frontdoorStorePath;
-  if (!frontdoorDbPath) {
-    throw new Error("could not resolve Frontdoor store path");
-  }
-
-  const store = new FrontdoorStore(frontdoorDbPath);
   try {
-    const result = await publish({
-      store,
-      packageRoot: path.resolve(args.packageRoot),
-      tarballPath: path.resolve(args.tarballPath),
-      targetOs: args.targetOs,
-      targetArch: args.targetArch,
-      channel: args.channel,
-    });
-    process.stdout.write(`${JSON.stringify({ frontdoor_db: frontdoorDbPath, ...result }, null, 2)}\n`);
-  } finally {
-    store.close();
+    const args = parseArgs(process.argv.slice(2), usage);
+    const frontdoorDbPath =
+      args.frontdoorDbPath ||
+      loadConfig({
+        ...process.env,
+        ...(args.configPath ? { FRONTDOOR_CONFIG_PATH: args.configPath } : {}),
+      }).frontdoorStorePath;
+    if (!frontdoorDbPath) {
+      throw new Error("could not resolve Frontdoor store path");
+    }
+
+    const store = new FrontdoorStore(frontdoorDbPath);
+    try {
+      const result = await publish({
+        store,
+        packageRoot: path.resolve(args.packageRoot),
+        tarballPath: path.resolve(args.tarballPath),
+        targetOs: args.targetOs,
+        targetArch: args.targetArch,
+        channel: args.channel,
+      });
+      process.stdout.write(`${JSON.stringify({ frontdoor_db: frontdoorDbPath, ...result }, null, 2)}\n`);
+    } finally {
+      store.close();
+    }
+  } catch (error) {
+    console.error("[publish]", error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
   }
 }
