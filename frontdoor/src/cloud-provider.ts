@@ -285,16 +285,23 @@ export class HetznerProvider implements CloudProvider {
     expected: ProviderServerStatus["state"],
     timeoutMs = 120000,
   ): Promise<ProviderServerStatus> {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-      const status = await this.getServerStatus(providerServerId);
-      if (status.state === expected) {
-        return status;
+    const deadline = performance.now() + timeoutMs;
+    const signal = AbortSignal.timeout(timeoutMs);
+    while (performance.now() < deadline) {
+      let status: ProviderServerStatus;
+      try {
+        status = await this.getServerStatus(providerServerId, signal);
+      } catch (error) {
+        if (signal.aborted) break;
+        throw error;
       }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0 || signal.aborted) break;
+      if (status.state === expected) return status;
       if (status.state === "error") {
         throw new Error(`hetzner_wait_for_${expected}_failed`);
       }
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(Math.ceil(remaining), 2000)));
     }
     throw new Error(`hetzner_wait_for_${expected}_timeout`);
   }
@@ -380,13 +387,15 @@ export class HetznerProvider implements CloudProvider {
   // getServerStatus
   // -----------------------------------------------------------------------
 
-  async getServerStatus(providerServerId: string): Promise<ProviderServerStatus> {
+  async getServerStatus(providerServerId: string, signal = AbortSignal.timeout(120_000)): Promise<ProviderServerStatus> {
     const response = await fetch(`${HETZNER_API_BASE}/servers/${encodeURIComponent(providerServerId)}`, {
       method: "GET",
+      signal,
       headers: this.#headers(),
     });
 
     if (response.status === 404) {
+      void response.body?.cancel().catch(() => {});
       return { state: "error" };
     }
 

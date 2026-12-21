@@ -13,7 +13,64 @@ import { AwsEc2Provider, HetznerProvider, renderCloudInitScript } from "./cloud-
 
 describe("HetznerProvider", () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  const provider = new HetznerProvider({
+    apiToken: "token", networkId: "7", firewallId: "9", sshKeyIds: ["11"], snapshotId: "13",
+  });
+
+  it.each(["headers", "body", "sleep"])("bounds stalled status %s by the original wait", async (stall) => {
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      if (init.method === "POST") return Response.json({ action: { id: 1 } });
+      const signal = init.signal!;
+      if (stall === "sleep") {
+        await new Promise(resolve => setTimeout(resolve, 119_500));
+        return Response.json({ server: { status: "running" } });
+      }
+      const stalled = new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+      if (stall === "headers") return stalled;
+      return Object.assign(new Response(), { text: () => stalled });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const result = expect(provider.archiveServer("123")).rejects.toThrow("hetzner_wait_for_stopped_timeout");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(fetchMock.mock.calls[1]![1].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]![1].signal?.aborted).toBe(true);
+  });
+
+  it("discards the body on a missing server", async () => {
+    const cancel = vi.fn();
+    vi.stubGlobal("fetch", async () => new Response(new ReadableStream({ cancel }), { status: 404 }));
+    await expect(provider.getServerStatus("123")).resolves.toEqual({ state: "error" });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("stops polling on the first successful transition", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ action: { id: 1 } }))
+      .mockResolvedValueOnce(Response.json({ server: { status: "running" } }))
+      .mockResolvedValueOnce(Response.json({ server: { status: "off" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = provider.archiveServer("123");
+    await vi.advanceTimersByTimeAsync(2000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]![1].signal).toBe(fetchMock.mock.calls[2]![1].signal);
   });
 
   it("enables backup and protection when creating a server", async () => {

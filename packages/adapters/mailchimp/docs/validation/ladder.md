@@ -1,6 +1,8 @@
 # Validation ladder
 
 - Typecheck, unit tests, and bundled build pass.
+- Run `pnpm exec vitest run src/adapter.test.ts` with the local fixtures. Confirm that retries, backoff and body reads share the configured request deadline.
+- Reject repeated or inconsistent pages before emitting their rows. The campaign listing and recipient scans share `max_marketing_pages` (default and maximum 10,000). A failed window must preserve the last completed monitor checkpoint.
 - Adapter info lists ten methods, all read-only and non-mutating, and `records.backfill.stage` among them (the runtime's worker path requires it).
 - Explicit backfill windows are proven against the recorded-fixture provider stub: search inside the horizon, export beyond it or at the cap, identity reuse for rows the search saw, checkpoint reuse on replay, and a closed failure when the export cannot cover the window.
 - Records leave in non-decreasing timestamp order whatever order the provider lists campaigns.

@@ -244,14 +244,15 @@ export class OidcFlowManager {
   private readonly jwksCache = new Map<string, { expiresAtMs: number; keys: OidcJwk[] }>();
   private readonly jwksTtlMs = 5 * 60 * 1000;
 
-  private async loadJwks(jwksUrl: string): Promise<OidcJwk[]> {
+  private async loadJwks(jwksUrl: string, signal: AbortSignal): Promise<OidcJwk[]> {
     const cached = this.jwksCache.get(jwksUrl);
     const now = Date.now();
     if (cached && cached.expiresAtMs > now) {
       return cached.keys;
     }
-    const response = await fetch(jwksUrl);
+    const response = await fetch(jwksUrl, { signal });
     if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
       throw new Error(`oidc_jwks_fetch_failed:${response.status}`);
     }
     const payload = (await response.json()) as OidcJwksResponse;
@@ -267,6 +268,7 @@ export class OidcFlowManager {
   }
 
   private async verifyIdToken(params: {
+    signal: AbortSignal;
     idToken: string;
     provider: OidcProviderConfig;
     expectedNonce: string;
@@ -285,7 +287,7 @@ export class OidcFlowManager {
       throw new Error("oidc_id_token_unsupported_alg");
     }
 
-    const jwks = await this.loadJwks(provider.jwksUrl);
+    const jwks = await this.loadJwks(provider.jwksUrl, params.signal);
     const candidates = jwks.filter((key) => {
       if (key.use && key.use !== "sig") {
         return false;
@@ -393,8 +395,9 @@ export class OidcFlowManager {
     if (!stateRecord || stateRecord.provider !== params.provider) {
       throw new Error("invalid_oidc_state");
     }
+    // Consume once before any asynchronous work, including a failed exchange.
+    this.states.delete(params.state);
     if (Date.now() - stateRecord.createdAtMs > this.ttlMs) {
-      this.states.delete(params.state);
       throw new Error("expired_oidc_state");
     }
 
@@ -408,7 +411,9 @@ export class OidcFlowManager {
     }
     form.set("code_verifier", stateRecord.codeVerifier);
 
+    const signal = AbortSignal.timeout(30_000);
     const tokenResp = await fetch(provider.tokenUrl, {
+      signal,
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
@@ -416,15 +421,15 @@ export class OidcFlowManager {
       body: form.toString(),
     });
     if (!tokenResp.ok) {
-      this.states.delete(params.state);
+      void tokenResp.body?.cancel().catch(() => {});
       throw new Error(`oidc_token_exchange_failed:${tokenResp.status}`);
     }
     const tokenJson = (await tokenResp.json()) as OidcTokenResponse;
     if (!tokenJson.id_token || typeof tokenJson.id_token !== "string") {
-      this.states.delete(params.state);
       throw new Error("oidc_missing_id_token");
     }
     let claims = await this.verifyIdToken({
+      signal,
       idToken: tokenJson.id_token,
       provider,
       expectedNonce: stateRecord.nonce,
@@ -432,6 +437,7 @@ export class OidcFlowManager {
 
     if (provider.userInfoUrl && tokenJson.access_token) {
       const userInfoResp = await fetch(provider.userInfoUrl, {
+        signal,
         headers: {
           authorization: `Bearer ${tokenJson.access_token}`,
           "content-type": "application/json",
@@ -445,10 +451,10 @@ export class OidcFlowManager {
           email_verified: claims.email_verified ?? profile.email_verified,
           name: claims.name ?? profile.name,
         };
+      } else {
+        void userInfoResp.body?.cancel().catch(() => {});
       }
     }
-
-    this.states.delete(params.state);
 
     const fallbackPrincipal = resolvePrincipalFromMappings({
       config: params.config,

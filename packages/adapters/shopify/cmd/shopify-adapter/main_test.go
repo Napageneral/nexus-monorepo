@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -585,4 +589,133 @@ func TestStageBackfillWritesManifestAndChunks(t *testing.T) {
 func resetShopifyGlobals() {
 	shopifyHTTPClient = &http.Client{Timeout: defaultHTTPTimeout}
 	tokenCache = nil
+}
+
+type projectionTransport func(*http.Request) (*http.Response, error)
+
+func (fn projectionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func projectionFixture(t *testing.T, transport projectionTransport) *shopifyState {
+	t.Helper()
+	t.Cleanup(resetShopifyGlobals)
+	shopifyHTTPClient = &http.Client{Transport: transport}
+	state := &shopifyState{ShopDomain: "shop.invalid", APIVersion: "2026-01"}
+	tokenCache = &shopifyTokenCache{ShopDomain: state.ShopDomain, AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}
+	return state
+}
+
+func TestProjectionDeadline(t *testing.T) {
+	for _, stall := range []string{"headers", "body"} {
+		t.Run(stall, func(t *testing.T) {
+			var observed bool
+			state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+				observed = true
+				deadline, ok := req.Context().Deadline()
+				if !ok || time.Until(deadline) > defaultHTTPTimeout {
+					t.Fatal("missing page deadline")
+				}
+				wait := func() error {
+					select {
+					case <-req.Context().Done():
+						return req.Context().Err()
+					case <-time.After(time.Second):
+						return errors.New("stalled request outlived deadline")
+					}
+				}
+				if stall == "headers" {
+					return nil, wait()
+				}
+				reader, writer := io.Pipe()
+				go func() { _ = writer.CloseWithError(wait()) }()
+				return &http.Response{StatusCode: 200, Body: reader}, nil
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			_, _, _, err := fetchMarketingActivitiesSince(ctx, state, time.Time{})
+			if !observed || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected caller deadline, got %v", err)
+			}
+		})
+	}
+}
+
+func TestProjectionPageProgress(t *testing.T) {
+	for _, field := range []string{"customers", "marketingActivities", "codeDiscountNodes", "automaticDiscountNodes"} {
+		for _, test := range []struct {
+			name    string
+			cursors []string
+			calls   int
+			want    string
+		}{
+			{"missing", []string{" "}, 1, "missing next cursor"},
+			{"repeat", []string{"a", "a"}, 2, "repeated cursor"},
+			{"cycle", []string{"a", "b", "a"}, 3, "repeated cursor"},
+			{"limit", nil, maxProjectionPages, "exceeded"},
+			{"complete", []string{"a", ""}, 2, ""},
+		} {
+			t.Run(field+"/"+test.name, func(t *testing.T) {
+				calls := 0
+				state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+					deadline, ok := req.Context().Deadline()
+					if !ok || time.Until(deadline) > defaultHTTPTimeout {
+						t.Fatal("missing local deadline")
+					}
+					var body struct{ Query string }
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					name, cursor, more := field, "", false
+					if field == "automaticDiscountNodes" && strings.Contains(body.Query, "codeDiscountNodes(") {
+						name = "codeDiscountNodes"
+					} else if field == "codeDiscountNodes" && strings.Contains(body.Query, "automaticDiscountNodes(") {
+						name = "automaticDiscountNodes"
+					} else if strings.Contains(body.Query, field+"(") {
+						calls++
+						if calls > test.calls {
+							t.Fatal("extra page requested")
+						}
+						cursor = strconv.Itoa(calls)
+						if test.cursors != nil {
+							cursor = test.cursors[calls-1]
+						}
+						more = cursor != ""
+					} else {
+						t.Fatal("unexpected connection")
+					}
+					data := fmt.Sprintf(`{"data":{%q:{"edges":[],"pageInfo":{"hasNextPage":%t,"endCursor":%q}}}}`, name, more, cursor)
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
+				})
+				var err error
+				var latest time.Time
+				var partial bool
+				ctx := context.Background()
+				switch field {
+				case "customers":
+					var rows []shopifyGraphQLCustomer
+					rows, _, latest, err = fetchCustomersSince(ctx, state, time.Time{}, shopifySyncModeMonitor)
+					partial = rows != nil
+				case "marketingActivities":
+					var rows []shopifyGraphQLMarketingActivity
+					rows, _, latest, err = fetchMarketingActivitiesSince(ctx, state, time.Time{})
+					partial = rows != nil
+				default:
+					var rows []shopifyGraphQLDiscountRecord
+					rows, _, latest, err = fetchDiscountsSince(ctx, state, time.Time{})
+					partial = rows != nil
+				}
+				if calls != test.calls {
+					t.Fatalf("got %d pages: %v", calls, err)
+				}
+				if test.want == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), test.want) || partial || !latest.IsZero() {
+					t.Fatalf("expected %q without partial result, got %v", test.want, err)
+				}
+			})
+		}
+	}
 }

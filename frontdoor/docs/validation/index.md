@@ -12,6 +12,13 @@ Cross-repo validation should live under:
 
 - `/Users/tyler/nexus/home/projects/nexus/docs/validation/`
 
+## Offline provider checks
+
+From `frontdoor`, run `pnpm exec vitest run src/cloud-provider.test.ts src/oidc-auth.test.ts`.
+Verify that stalled status requests and polling sleeps share the Hetzner deadline.
+OIDC must consume callback state once and bound token exchange, key lookup and
+profile reads under one 30-second deadline. These checks use simulated providers.
+
 ## Active
 
 - [FRONTDOOR_AWS_STANDARD_AND_COMPLIANT_LIVE_PROOF_2026-03-17.md](/Users/tyler/nexus/home/projects/nexus/frontdoor/docs/validation/FRONTDOOR_AWS_STANDARD_AND_COMPLIANT_LIVE_PROOF_2026-03-17.md)
