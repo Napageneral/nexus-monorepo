@@ -4,6 +4,7 @@ import type { ChannelsStatusSnapshot } from "../types.ts";
 export type { ChannelsState };
 
 type AdapterConnectionEntry = {
+  connectionId: string;
   adapter: string;
   name: string;
   status: "connected" | "disconnected" | "error" | "expired";
@@ -19,42 +20,62 @@ export async function loadChannels(state: ChannelsState, probe: boolean) {
   state.channelsLoading = true;
   state.channelsError = null;
   try {
-    const res = await state.client.request<{ adapters?: AdapterConnectionEntry[] }>(
-      "adapter.connections.list",
+    const { connections } = await state.client.request<{ connections: AdapterConnectionEntry[] }>(
+      "adapters.connections.list",
       {},
     );
-    const adapters = Array.isArray(res.adapters) ? res.adapters : [];
-    const byAdapter = <T>(value: (entry: AdapterConnectionEntry) => T) =>
-      Object.fromEntries(adapters.map((entry) => [entry.adapter, value(entry)]));
-    const status = (entry: AdapterConnectionEntry) => ({
-      configured: Boolean(entry.account),
-      running: entry.status === "connected",
-      connected: entry.status === "connected",
-    });
+    if (!Array.isArray(connections)) {
+      throw new Error("Invalid adapters.connections.list response");
+    }
+
+    const grouped = new Map<string, AdapterConnectionEntry[]>();
+    for (const entry of connections) {
+      const group = grouped.get(entry.adapter);
+      if (group) {
+        group.push(entry);
+      } else {
+        grouped.set(entry.adapter, [entry]);
+      }
+    }
+
     const snapshot: ChannelsStatusSnapshot = {
       ts: Date.now(),
-      channelOrder: adapters.map((entry) => entry.adapter),
-      channelLabels: byAdapter((entry) => entry.name),
-      channelMeta: adapters.map((entry) => ({
-        id: entry.adapter,
-        label: entry.name,
-        detailLabel: entry.name,
-      })),
-      channels: byAdapter((entry) => ({
-        ...status(entry),
-        lastError: entry.error ?? null,
-      })),
-      channelAccounts: byAdapter((entry) => [
-        {
-          accountId: entry.account ?? "default",
+      channelOrder: [...grouped.keys()],
+      channelLabels: Object.create(null),
+      channelMeta: [],
+      channels: Object.create(null),
+      channelAccounts: Object.create(null),
+      channelDefaultAccountId: Object.create(null),
+    };
+    for (const [adapter, entries] of grouped) {
+      const label = entries[0].name;
+      snapshot.channelLabels[adapter] = label;
+      snapshot.channelMeta?.push({ id: adapter, label, detailLabel: label });
+      // Nex also lists available adapters with an empty connectionId and no account.
+      const accounts = entries
+        .filter((entry) => entry.connectionId)
+        .map((entry) => ({
+          accountId: entry.connectionId,
           name: entry.account,
-          ...status(entry),
+          configured: true,
+          running: entry.status === "connected",
+          connected: entry.status === "connected",
           lastError: entry.error,
           lastInboundAt: entry.lastSync ?? undefined,
-        },
-      ]),
-      channelDefaultAccountId: byAdapter((entry) => entry.account ?? "default"),
-    };
+        }));
+      snapshot.channelAccounts[adapter] = accounts;
+      const connected = accounts.find((account) => account.connected);
+      const preferred = connected ?? accounts[0];
+      if (preferred) {
+        snapshot.channelDefaultAccountId[adapter] = preferred.accountId;
+      }
+      snapshot.channels[adapter] = {
+        configured: accounts.length > 0,
+        running: Boolean(connected),
+        connected: Boolean(connected),
+        lastError: accounts.find((account) => account.lastError)?.lastError ?? null,
+      };
+    }
     state.channelsSnapshot = snapshot;
     state.channelsLastSuccess = Date.now();
   } catch (err) {
