@@ -72,3 +72,18 @@ When changing this SDK:
 2. run SDK conformance
 3. update affected adapter packages
 4. rerun those adapter packages' local and hosted validation ladders
+
+### Retry delay checks
+
+From this directory, run the following checks with the Shopify consumer present.
+
+```sh
+go test -race -run 'Retry' ./...
+(cd ../../shopify && go test -race -run 'Governor|RetryAfter|PressureDelay' ./...)
+```
+
+Numeric SDK inputs use milliseconds. Text numbers use seconds. The result must
+fit both an int and a duration in milliseconds. The first and subsequent waits
+must respect MaxDelay. Shopify applies its own one-hour acceptance window to
+both forms of Retry-After and uses a 30-second fallback outside that window.
+The governor tests use temporary state and a loopback server.

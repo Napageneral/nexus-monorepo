@@ -162,3 +162,50 @@ func TestShopifyGovernorRecognizesRESTPressureWithoutWaitingFor429(t *testing.T)
 		t.Fatalf("unexpected low-pressure delay: %s", delay)
 	}
 }
+
+func TestShopifyRetryAfterBounds(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for value, want := range map[string]time.Duration{
+		"3600": time.Hour,
+		"3601": shopifyGovernorDefaultBackoff,
+		now.Add(time.Hour).Format(http.TimeFormat):               time.Hour,
+		now.Add(time.Hour + time.Second).Format(http.TimeFormat): shopifyGovernorDefaultBackoff,
+		"Fri, 31 Dec 9999 23:59:59 GMT":                          shopifyGovernorDefaultBackoff,
+		now.Format(http.TimeFormat):                              shopifyGovernorDefaultBackoff,
+		"bad":                                                    shopifyGovernorDefaultBackoff,
+	} {
+		response := &http.Response{Header: http.Header{"Retry-After": {value}}}
+		if got := shopifyRetryAfter(response, now).Sub(now); got != want {
+			t.Errorf("Retry-After %q = %s, want %s", value, got, want)
+		}
+	}
+}
+
+func TestShopifyGovernorDiscardsImpossibleBackoff(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	if err := updateShopifyGovernorBackoff(dir, now.AddDate(10, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := reserveShopifyRequest(ctx, dir, func() time.Time { return now }); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readShopifyPrivateFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state shopifyGovernorState
+	if err := json.Unmarshal(raw, &state); err != nil || state.BackoffUntil != "" {
+		t.Fatalf("unexpected governor state %s, err %v", raw, err)
+	}
+}
+
+func TestShopifyPressureDelayBounds(t *testing.T) {
+	response := &http.Response{Header: make(http.Header)}
+	response.Header.Set("X-Shopify-Shop-Api-Call-Limit", "100000000/1")
+	if got := shopifyRESTPressureDelay(response); got > 5250*time.Millisecond || got < 0 {
+		t.Fatalf("invalid pressure delay %s", got)
+	}
+}
