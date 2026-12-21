@@ -29,8 +29,14 @@ apt-get install -y curl jq ca-certificates gnupg ufw fail2ban unattended-upgrade
 
 mkdir -p /etc/apt/keyrings
 if [ ! -f /etc/apt/keyrings/nodesource.gpg ]; then
-  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-    | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+  (
+    key="$(mktemp /etc/apt/keyrings/nodesource.gpg.XXXXXX)"
+    trap 'rm -f "$key"' EXIT
+    curl -fsSL --connect-timeout 10 --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+      | gpg --dearmor > "$key"
+    chmod 0644 "$key"
+    mv "$key" /etc/apt/keyrings/nodesource.gpg
+  )
 fi
 echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_VERSION}.x nodistro main" \
   >/etc/apt/sources.list.d/nodesource.list
@@ -77,7 +83,7 @@ fi
 
 su -s /bin/bash "$NEX_USER" -c "cd '$RUNTIME_DIR' && HOME=/opt/nex node --input-type=module -e 'import(\"json5\").then(()=>process.exit(0)).catch((error)=>{console.error(error);process.exit(1)})'"
 
-cat >/etc/systemd/system/${SERVICE_NAME}.service <<EOF
+cat >"/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
 Description=Nex Runtime
 After=network-online.target
