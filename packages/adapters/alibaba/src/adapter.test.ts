@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import {
   chmodSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -15,8 +17,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { AdapterInboundRecordSchema } from "@nexus-project/adapter-sdk-ts";
-import { __test__ } from "./adapter.ts";
+import { __test__, alibabaAdapter } from "./adapter.ts";
 
 const PDF_BYTES = Buffer.from("%PDF-1.7\nimmutable pdf fixture\n%%EOF\n", "ascii");
 const PNG_BYTES = Buffer.from(
@@ -254,6 +257,44 @@ function config(root: string, objectRoot?: string, adapterStateDir?: string) {
     ...(adapterStateDir ? { adapter_state_dir: adapterStateDir } : {}),
   };
 }
+
+test("monitor keeps just the current poll's abort listener and releases it on stop", async (t) => {
+  const monitor = alibabaAdapter.operations["adapter.monitor.start"];
+  assert.ok(monitor);
+  const root = mkdtempSync(join(tmpdir(), "nexus-alibaba-empty-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const { signal } = controller;
+  const connectionId = "monitor-test";
+  const runtime = { platform: "alibaba", connection_id: connectionId, config: config(root) };
+  // An empty snapshot directory exercises the retry path on every poll.
+  let failures = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const running = monitor(
+    {
+      runtime,
+      signal,
+      stdout: process.stdout,
+      stderr: process.stderr,
+      log: { debug() {}, info() {}, error() { failures++; } },
+    },
+    { connection_id: connectionId },
+    () => {},
+  );
+  try {
+    await nextTurn();
+    for (let poll = 1; poll <= 12; poll++) {
+      t.mock.timers.tick(runtime.config.poll_interval_ms);
+      await nextTurn();
+      assert.equal(failures, poll + 1);
+      assert.equal(getEventListeners(signal, "abort").length, 1);
+    }
+  } finally {
+    controller.abort();
+    await running;
+  }
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+});
 
 test("materializes sealed evidence inside adapter state before Nex ingestion", () => {
   const { root, attachmentPath } = fixture();

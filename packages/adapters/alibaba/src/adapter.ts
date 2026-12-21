@@ -24,6 +24,7 @@ import {
   type AdapterHealth,
   type AdapterInboundRecord,
   defineAdapter,
+  sleepWithSignal,
 } from "@nexus-project/adapter-sdk-ts";
 import { normalizeAlibabaAttachmentMime } from "./attachment-mime.ts";
 
@@ -1371,21 +1372,6 @@ function connectionId(ctx: RuntimeContextLike): string {
   return value;
 }
 
-async function waitForAbort(signal: AbortSignal, milliseconds: number): Promise<void> {
-  if (signal.aborted) return;
-  await new Promise<void>((resolvePromise) => {
-    const timer = setTimeout(resolvePromise, milliseconds);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolvePromise();
-      },
-      { once: true },
-    );
-  });
-}
-
 function health(config: AlibabaRuntimeConfig): Omit<AdapterHealth, "connection_id"> {
   const latest = latestSnapshot(config.snapshot_root);
   return {
@@ -1444,7 +1430,7 @@ async function monitor(
         error instanceof Error ? error.message : String(error),
       );
     }
-    await waitForAbort(ctx.signal, config.poll_interval_ms);
+    await sleepWithSignal(ctx.signal, config.poll_interval_ms);
   }
 }
 
