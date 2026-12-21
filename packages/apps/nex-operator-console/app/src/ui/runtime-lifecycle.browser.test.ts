@@ -8,7 +8,7 @@ const sockets: Socket[] = [];
 class Socket extends EventTarget {
   static OPEN = 1;
   readyState = 1;
-  send = vi.fn((_frame: string) => {});
+  send = vi.fn<(frame: string) => void>();
   close = vi.fn(() => { this.readyState = 3; });
   constructor() {
     super();

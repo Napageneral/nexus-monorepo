@@ -94,7 +94,7 @@ it("requires remote staging before any install or upgrade POST", async () => {
 
 it("copies into the host mount and posts the runtime path exactly once", async () => {
   scratch = mkdtempSync(join(tmpdir(), "package-staging-"));
-  const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => new Response(null));
   vi.stubGlobal("fetch", fetch);
   const result = await installPackageViaRuntimeHttp({
     ...target, stagingHostRoot: scratch, runtimeStagingRoot: "/runtime/staging",
