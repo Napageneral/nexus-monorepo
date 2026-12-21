@@ -1,7 +1,8 @@
 import { html, nothing } from "lit";
 import type { AgentsListResult } from "../../ui/types.ts";
 import { icons } from "../../ui/icons.ts";
-import { renderChat, type ChatProps } from "../../ui/views/chat.ts";
+import { until } from "lit/directives/until.js";
+import type { ChatProps } from "../../ui/views/chat.js";
 import {
   renderScheduleTemplatesModal,
   renderManageToolsModal,
@@ -257,12 +258,30 @@ function renderRunHistoryTab() {
 
 // ─── Chat panel (right side) ─────────────────────────────────────────
 
+let chatRenderer: typeof import("../../ui/views/chat.js").renderChat | undefined;
+
+function renderConnectedChat(props: ChatProps) {
+  if (chatRenderer) {
+    return chatRenderer(props);
+  }
+  return until(
+    import("../../ui/views/chat.js").then(
+      ({ renderChat }) => {
+        chatRenderer = renderChat;
+        return renderChat(props);
+      },
+      () => html`<p role="alert">Chat could not load. Reload to try again.</p>`,
+    ),
+    html`<p role="status">Loading chat…</p>`,
+  );
+}
+
 function renderChatPanel(agentName: string, chatProps: ChatProps | null) {
   // If we have real chat props, use the existing chat renderer
   if (chatProps) {
     return html`
       <div class="console-agent-chat console-agent-chat--real">
-        ${renderChat({ ...chatProps, focusMode: false })}
+        ${renderConnectedChat({ ...chatProps, stream: chatProps.stream ?? null, focusMode: false })}
       </div>
     `;
   }
