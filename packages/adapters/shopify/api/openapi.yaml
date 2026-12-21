@@ -158,6 +158,537 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ShopifyStageBackfillResponseSchema"
+  /operations/shopify.source.abort:
+    post:
+      operationId: shopify.source.abort
+      summary: Release one exact Shopify source capture after a downstream Nex ingest failure
+        without advancing its cursor.
+      tags:
+        - Adapter
+      x-sdk-public: true
+      x-nexus-action: write
+      x-nexus-mutates-remote: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                connection_id:
+                  type: string
+                payload:
+                  type: object
+                  properties:
+                    family:
+                      $ref: "#/components/schemas/ShopifySourceFamily"
+                    capture_id:
+                      type: string
+                      pattern: ^[0-9a-f]{32}$
+                  required:
+                    - family
+                    - capture_id
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Successful adapter method response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checkpoint:
+                    type: array
+                    items:
+                      type: object
+                  version:
+                    type: integer
+                    enum:
+                      - 1
+                  family:
+                    $ref: "#/components/schemas/ShopifySourceFamily"
+                  capture_id:
+                    type: string
+                    pattern: ^[0-9a-f]{32}$
+                  aborted:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - version
+                  - family
+                  - capture_id
+                  - aborted
+                additionalProperties: false
+  /operations/shopify.source.capture:
+    post:
+      operationId: shopify.source.capture
+      summary: Capture one bounded provider page or one verified immutable observation for a
+        Shopify source family without advancing its durable cursor.
+      tags:
+        - Adapter
+      x-sdk-public: true
+      x-nexus-action: read
+      x-nexus-mutates-remote: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                connection_id:
+                  type: string
+                payload:
+                  type: object
+                  properties:
+                    family:
+                      $ref: "#/components/schemas/ShopifySourceFamily"
+                    observation:
+                      type: object
+                      properties:
+                        projection_work_id:
+                          type: string
+                          pattern: ^channelprojection_[0-9a-f]{32}$
+                        observation_receipt_id:
+                          type: string
+                          pattern: ^channelobs_[0-9a-f]{32}$
+                        projection_target:
+                          type: string
+                          enum:
+                            - nex
+                        source_system:
+                          type: string
+                          enum:
+                            - shopify
+                        source_account_ref:
+                          type: string
+                          enum:
+                            - moonsleep
+                        source_stream:
+                          type: string
+                          enum:
+                            - orders/paid
+                            - orders/updated
+                            - orders/cancelled
+                            - customers/created
+                            - customers/updated
+                        external_receipt_id:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                        semantic_revision_id:
+                          type: string
+                          minLength: 1
+                          maxLength: 512
+                        raw_body_sha256:
+                          type: string
+                          pattern: ^[0-9a-f]{64}$
+                        verification_issuer:
+                          type: string
+                          enum:
+                            - shopify-hmac-sha256
+                        verification_receipt_sha256:
+                          type: string
+                          pattern: ^[0-9a-f]{64}$
+                        observation_sha256:
+                          type: string
+                          pattern: ^[0-9a-f]{64}$
+                        immutable_facts_sha256:
+                          type: string
+                          pattern: ^[0-9a-f]{64}$
+                        immutable_facts:
+                          type: object
+                          minProperties: 1
+                      required:
+                        - projection_work_id
+                        - observation_receipt_id
+                        - projection_target
+                        - source_system
+                        - source_account_ref
+                        - source_stream
+                        - external_receipt_id
+                        - semantic_revision_id
+                        - raw_body_sha256
+                        - verification_issuer
+                        - verification_receipt_sha256
+                        - observation_sha256
+                        - immutable_facts_sha256
+                        - immutable_facts
+                      additionalProperties: false
+                  required:
+                    - family
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Successful adapter method response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checkpoint:
+                    type: array
+                    items:
+                      type: object
+                  version:
+                    type: integer
+                    enum:
+                      - 1
+                  family:
+                    $ref: "#/components/schemas/ShopifySourceFamily"
+                  connection_id:
+                    type: string
+                  shop_domain:
+                    type: string
+                  capture_id:
+                    type: string
+                    pattern: ^[0-9a-f]{32}$
+                  request_since:
+                    type: string
+                  window_through:
+                    type: string
+                  provider_cursor:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]*)$
+                  page_cursor:
+                    type: string
+                  next_cursor:
+                    type: string
+                  next_provider_cursor:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]*)$
+                  complete:
+                    type: boolean
+                  records:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: object
+                required:
+                  - version
+                  - family
+                  - connection_id
+                  - shop_domain
+                  - capture_id
+                  - request_since
+                  - window_through
+                  - complete
+                  - records
+                additionalProperties: false
+  /operations/shopify.source.checkpoint.adopt:
+    post:
+      operationId: shopify.source.checkpoint.adopt
+      summary: Adopt one exact local Shopify Finance since_id checkpoint after binding it to the
+        current durable source state.
+      tags:
+        - Adapter
+      x-sdk-public: true
+      x-nexus-action: write
+      x-nexus-mutates-remote: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                connection_id:
+                  type: string
+                payload:
+                  type: object
+                  properties:
+                    family:
+                      type: string
+                      enum:
+                        - finance.transactions
+                    provider_cursor:
+                      type: string
+                      pattern: ^(0|[1-9][0-9]*)$
+                    expected_state_sha256:
+                      type: string
+                      pattern: ^[0-9a-f]{64}$
+                    confirmation:
+                      type: string
+                      enum:
+                        - ADOPT_SHOPIFY_FINANCE_SINCE_ID_V1
+                  required:
+                    - family
+                    - provider_cursor
+                    - expected_state_sha256
+                    - confirmation
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Successful adapter method response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checkpoint:
+                    type: array
+                    items:
+                      type: object
+                  version:
+                    type: integer
+                    enum:
+                      - 1
+                  family:
+                    type: string
+                    enum:
+                      - finance.transactions
+                  previous_state_sha256:
+                    type: string
+                    pattern: ^[0-9a-f]{64}$
+                  current_state_sha256:
+                    type: string
+                    pattern: ^[0-9a-f]{64}$
+                  previous_provider_cursor:
+                    type: string
+                  provider_cursor:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]*)$
+                  cleared_in_progress:
+                    type: boolean
+                  provider_calls:
+                    type: integer
+                    enum:
+                      - 0
+                  provider_write_authority:
+                    type: boolean
+                    enum:
+                      - false
+                required:
+                  - version
+                  - family
+                  - previous_state_sha256
+                  - current_state_sha256
+                  - previous_provider_cursor
+                  - provider_cursor
+                  - cleared_in_progress
+                  - provider_calls
+                  - provider_write_authority
+                additionalProperties: false
+  /operations/shopify.source.commit:
+    post:
+      operationId: shopify.source.commit
+      summary: Advance one Shopify source-family cursor only after every captured Nex record was
+        durably ingested.
+      tags:
+        - Adapter
+      x-sdk-public: true
+      x-nexus-action: write
+      x-nexus-mutates-remote: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                connection_id:
+                  type: string
+                payload:
+                  type: object
+                  properties:
+                    family:
+                      $ref: "#/components/schemas/ShopifySourceFamily"
+                    capture_id:
+                      type: string
+                      pattern: ^[0-9a-f]{32}$
+                  required:
+                    - family
+                    - capture_id
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Successful adapter method response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checkpoint:
+                    type: array
+                    items:
+                      type: object
+                  version:
+                    type: integer
+                    enum:
+                      - 1
+                  family:
+                    $ref: "#/components/schemas/ShopifySourceFamily"
+                  capture_id:
+                    type: string
+                    pattern: ^[0-9a-f]{32}$
+                  cursor_iso:
+                    type: string
+                  provider_cursor:
+                    type: string
+                    pattern: ^(0|[1-9][0-9]*)$
+                  page_cursor:
+                    type: string
+                  window_through:
+                    type: string
+                  complete:
+                    type: boolean
+                required:
+                  - version
+                  - family
+                  - capture_id
+                  - cursor_iso
+                  - complete
+                additionalProperties: false
+  /operations/shopify.source.project-captured-page:
+    post:
+      operationId: shopify.source.project-captured-page
+      summary: Project one exact previously captured Shopify orders page into canonical Nex
+        records without a Shopify request or cursor advancement.
+      tags:
+        - Adapter
+      x-sdk-public: true
+      x-nexus-action: read
+      x-nexus-mutates-remote: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                connection_id:
+                  type: string
+                payload:
+                  type: object
+                  properties:
+                    family:
+                      type: string
+                      enum:
+                        - orders.delta
+                    observation_id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: ^[a-zA-Z0-9._:-]+$
+                    provider_response_json:
+                      type: string
+                      minLength: 1
+                      maxLength: 8388608
+                    provider_response_gzip_base64:
+                      type: string
+                      minLength: 1
+                      maxLength: 950000
+                    provider_response_sha256:
+                      type: string
+                      pattern: ^[0-9a-f]{64}$
+                    request_url:
+                      type: string
+                      minLength: 1
+                      maxLength: 4096
+                    request_since:
+                      type: string
+                    window_through:
+                      type: string
+                    record_offset:
+                      type: integer
+                      minimum: 0
+                      maximum: 1000000
+                    record_limit:
+                      type: integer
+                      minimum: 1
+                      maximum: 500
+                  required:
+                    - family
+                    - observation_id
+                    - provider_response_sha256
+                    - request_url
+                    - request_since
+                    - window_through
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Successful adapter method response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: integer
+                    enum:
+                      - 1
+                  family:
+                    type: string
+                    enum:
+                      - orders.delta
+                  connection_id:
+                    type: string
+                  shop_domain:
+                    type: string
+                  observation_id:
+                    type: string
+                  provider_response_sha256:
+                    type: string
+                    pattern: ^[0-9a-f]{64}$
+                  source_rows:
+                    type: integer
+                    minimum: 0
+                  record_offset:
+                    type: integer
+                    minimum: 0
+                  record_limit:
+                    type: integer
+                    minimum: 1
+                    maximum: 500
+                  total_records:
+                    type: integer
+                    minimum: 0
+                  next_record_offset:
+                    type: integer
+                    minimum: 0
+                  complete:
+                    type: boolean
+                  records:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: object
+                  provider_calls:
+                    type: integer
+                    enum:
+                      - 0
+                  provider_write_authority:
+                    type: boolean
+                    enum:
+                      - false
+                  cursor_advanced:
+                    type: boolean
+                    enum:
+                      - false
+                required:
+                  - version
+                  - family
+                  - connection_id
+                  - shop_domain
+                  - observation_id
+                  - provider_response_sha256
+                  - source_rows
+                  - record_offset
+                  - record_limit
+                  - total_records
+                  - next_record_offset
+                  - complete
+                  - records
+                  - provider_calls
+                  - provider_write_authority
+                  - cursor_advanced
+                additionalProperties: false
 components:
   schemas:
     AdapterInfoSchema:
@@ -731,50 +1262,61 @@ components:
         - data
     ShopifyStageBackfillRequestSchema:
       type: object
-      additionalProperties: false
-      required:
-        - since
-        - stage_dir
       properties:
         since:
           type: string
+        to:
+          type: string
         stage_dir:
           type: string
+      required:
+        - since
+        - to
+        - stage_dir
+      additionalProperties: false
     ShopifyStageBackfillResponseSchema:
       type: object
-      additionalProperties: false
-      required:
-        - version
-        - format
-        - stage_dir
-        - manifest_path
-        - totals
-        - chunks
       properties:
         version:
           type: integer
+          enum:
+            - 2
         format:
           type: string
+          enum:
+            - jsonl_files_sha256
         stage_dir:
           type: string
         manifest_path:
           type: string
+        manifest_file_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        connection_id:
+          type: string
+        shop_domain:
+          type: string
+        since:
+          type: string
+        through:
+          type: string
+        source_manifest_path:
+          type: string
+        source_manifest_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
         totals:
           type: object
-          additionalProperties: false
-          required:
-            - records
           properties:
             records:
               type: integer
+          required:
+            - records
+          additionalProperties: false
         chunks:
           type: array
           items:
             type: object
-            additionalProperties: false
-            required:
-              - path
-              - records
             properties:
               path:
                 type: string
@@ -788,3 +1330,55 @@ components:
                 type: integer
               last_timestamp_ms:
                 type: integer
+              byte_count:
+                type: integer
+              sha256:
+                type: string
+                pattern: ^[0-9a-f]{64}$
+              source_page_path:
+                type: string
+              source_page_sha256:
+                type: string
+                pattern: ^[0-9a-f]{64}$
+            required:
+              - path
+              - records
+              - first_record_id
+              - last_record_id
+              - first_timestamp_ms
+              - last_timestamp_ms
+              - byte_count
+              - sha256
+              - source_page_path
+              - source_page_sha256
+            additionalProperties: false
+      required:
+        - version
+        - format
+        - stage_dir
+        - manifest_path
+        - manifest_file_sha256
+        - connection_id
+        - shop_domain
+        - since
+        - through
+        - source_manifest_path
+        - source_manifest_sha256
+        - chunks
+        - totals
+      additionalProperties: false
+    ShopifySourceFamily:
+      type: string
+      enum:
+        - orders.delta
+        - customers.delta
+        - inventory.hot
+        - inventory.reconcile
+        - fulfillment.delta
+        - discounts.delta
+        - finance.transactions
+        - disputes.delta
+        - products.delta
+        - catalog.delta
+        - marketing.delta
+        - payouts.delta
