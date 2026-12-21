@@ -6,6 +6,17 @@ Primary package test command:
 go test ./...
 ```
 
+Run the offline response and state boundary tests with the race detector:
+
+```bash
+go test -race -count=1 -run '^TestShopify(TokenReadBoundaries|PrivateStateSizeLimit)$' ./cmd/shopify-adapter
+```
+
+The token test uses an in-memory HTTP transport. OAuth responses may contain
+up to 1 MiB. Orders, GraphQL, payments and private state files each allow up
+to 8 MiB. An interrupted read or extra byte must fail before decoding or
+caching. An oversized state write must leave the previous file intact.
+
 Build and package checks should follow after focused package tests pass:
 
 ```bash

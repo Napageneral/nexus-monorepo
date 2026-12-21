@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -952,7 +951,7 @@ func executeShopifyGraphQL(
 	defer res.Body.Close()
 
 	bodyStartedAt := time.Now()
-	bodyBytes, readErr := io.ReadAll(io.LimitReader(res.Body, maxResponseBodyBytes))
+	bodyBytes, readErr := readShopifyLimited(res.Body, maxResponseBodyBytes)
 	if readErr != nil {
 		return nil, fmt.Errorf("read Shopify graphql response: %w", readErr)
 	}
