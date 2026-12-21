@@ -689,7 +689,7 @@ export function createOpenApiMethods<TClient>(
             method: operation.method.toUpperCase(),
             headers,
             ...(body !== undefined ? { body } : {}),
-            signal: ctx.signal,
+            signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]),
           });
           const parsed = await parseResponse(response);
           if (!response.ok) {
