@@ -3,8 +3,8 @@ import type { RuntimeBrowserClient } from "../runtime.ts";
 export type NodesState = {
   client: RuntimeBrowserClient | null;
   connected: boolean;
-  nodesLoading: boolean;
-  nodes: Array<Record<string, unknown>>;
+  nodesLoading?: boolean;
+  nodes?: Array<Record<string, unknown>>;
   lastError: string | null;
 };
 

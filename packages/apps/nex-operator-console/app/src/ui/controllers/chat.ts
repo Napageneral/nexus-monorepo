@@ -18,8 +18,8 @@ export type ChatState = {
   chatMessage: string;
   chatAttachments: ChatAttachment[];
   chatRunId: string | null;
-  chatStream: string | null;
-  chatStreamStartedAt: number | null;
+  chatStream?: string | null;
+  chatStreamStartedAt?: number | null;
   lastError: string | null;
 };
 
