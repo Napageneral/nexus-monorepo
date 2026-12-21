@@ -102,6 +102,8 @@ function writeMemoryUrlPatch(patch: Partial<MemoryUrlState>) {
     return;
   }
   const url = new URL(window.location.href);
+  // Home also preloads Memory. Only the Memory library owns these URL keys.
+  if (!/\/memory\/?$/.test(url.pathname) || url.searchParams.get("memory_tab") === "review") return;
   const apply = (field: keyof MemoryUrlState, key: string) => {
     if (!(field in patch)) {
       return;
@@ -119,7 +121,7 @@ function writeMemoryUrlPatch(patch: Partial<MemoryUrlState>) {
   apply("bucket", "memory_bucket");
   apply("detailKind", "memory_detail_kind");
   apply("detailId", "memory_detail_id");
-  window.history.replaceState({}, "", url.toString());
+  window.history.replaceState(window.history.state, "", url.toString());
 }
 
 function resolveQualityRunId(state: MemoryReviewState): string | null {
@@ -145,6 +147,41 @@ function clearMemoryDetail(state: MemoryReviewState) {
   writeMemoryUrlPatch({ detailKind: null, detailId: null });
 }
 
+type Loading = Extract<keyof MemoryReviewState, `memory${string}Loading`>;
+const active = new WeakMap<MemoryReviewState, Partial<Record<Loading, symbol>>>();
+
+function memoryRoute() {
+  if (typeof window === "undefined") return "";
+  const url = new URL(window.location.href);
+  return [url.pathname, url.hash, url.searchParams.get("memory_tab")].join("|");
+}
+
+const runChildren: Loading[] = [
+  "memoryInspectorLoading", "memoryQualityLoading", "memoryQualityItemsLoading", "memoryDetailLoading",
+];
+
+function beginRead(state: MemoryReviewState, flag: Loading, invalidate: Loading[] = []) {
+  const reads = active.get(state) ?? {};
+  active.set(state, reads);
+  for (const child of invalidate) {
+    delete reads[child];
+    state[child] = false;
+  }
+  const client = state.client;
+  const route = memoryRoute();
+  const revision = Symbol();
+  reads[flag] = revision;
+  state[flag] = true;
+  state.memoryError = null;
+  return {
+    current: () => reads[flag] === revision && state.client === client &&
+      state.connected && route === memoryRoute(),
+    finish: () => {
+      if (reads[flag] === revision) state[flag] = false;
+    },
+  };
+}
+
 export async function loadMemoryRuns(
   state: MemoryReviewState,
   opts?: { keepSelection?: boolean; runId?: string | null },
@@ -152,11 +189,7 @@ export async function loadMemoryRuns(
   if (!state.client || !state.connected) {
     return;
   }
-  if (state.memoryLoading) {
-    return;
-  }
-  state.memoryLoading = true;
-  state.memoryError = null;
+  const read = beginRead(state, "memoryLoading", ["memoryEpisodesLoading", ...runChildren]);
   try {
     const urlState = readMemoryUrlState();
     if (urlState.scope) {
@@ -169,6 +202,7 @@ export async function loadMemoryRuns(
     const response = await state.client.request<RunsListResponse>("memory.review.runs.list", {
       limit: 200,
     });
+    if (!read.current()) return;
     const runs = normalizeRuns(response);
     state.memoryRuns = runs;
 
@@ -178,71 +212,83 @@ export async function loadMemoryRuns(
         ? requestedRunId
         : (runs[0]?.id ?? null);
     state.memorySelectedRunId = nextRunId;
+    const current = () => read.current() && state.memorySelectedRunId === nextRunId;
     if (nextRunId) {
-      await loadMemoryRunEpisodes(state, nextRunId, {
+      await readEpisodes(state, nextRunId, {
         keepEpisodeSelection: opts?.keepSelection === true,
         reloadQuality: false,
-      });
+      }, true);
     } else {
+      state.memoryQualitySummary = null;
+      state.memoryQualityItems = null;
       state.memoryEpisodes = [];
       state.memorySelectedEpisodeId = null;
       state.memoryEpisodeDetail = null;
       state.memoryEpisodeOutputs = null;
       clearMemoryDetail(state);
     }
-    writeMemoryUrlPatch({ runId: nextRunId });
+    if (!current()) return;
+    if (!nextRunId) writeMemoryUrlPatch({ runId: null, episodeId: null });
     await loadMemoryQualitySummary(state, { loadItems: true });
+    if (!current()) return;
     await runMemorySearch(state);
+    if (!current()) return;
 
     if (urlState.detailKind && urlState.detailId) {
       const previousError = state.memoryError;
       await loadMemoryDetail(state, urlState.detailKind, urlState.detailId);
-      if (state.memoryError && /not found/i.test(state.memoryError)) {
+      if (current() && state.memoryError && /not found/i.test(state.memoryError)) {
         state.memoryError = previousError;
         clearMemoryDetail(state);
       }
     }
   } catch (error) {
-    state.memoryError = String(error);
+    if (read.current()) state.memoryError = String(error);
   } finally {
-    state.memoryLoading = false;
+    read.finish();
   }
 }
 
-export async function loadMemoryRunEpisodes(
+type EpisodeOptions = { keepEpisodeSelection?: boolean; episodeId?: string | null; reloadQuality?: boolean };
+
+export function loadMemoryRunEpisodes(state: MemoryReviewState, runId: string, opts?: EpisodeOptions) {
+  return readEpisodes(state, runId, opts, false);
+}
+
+async function readEpisodes(
   state: MemoryReviewState,
   runId: string,
-  opts?: { keepEpisodeSelection?: boolean; episodeId?: string | null; reloadQuality?: boolean },
+  opts: EpisodeOptions | undefined,
+  fromList: boolean,
 ) {
-  if (!state.client || !state.connected) {
-    return;
-  }
+  if (!state.client || !state.connected) return;
+  // Direct selection supersedes the list refresh, including A → B → A.
+  const read = beginRead(state, "memoryEpisodesLoading",
+    fromList ? runChildren : ["memoryLoading", ...runChildren]);
+  state.memorySelectedRunId = runId || null;
+  const previous = state.memorySelectedEpisodeId ?? readMemoryUrlState().episodeId;
+  state.memoryEpisodes = [];
+  state.memorySelectedEpisodeId = null;
+  state.memoryEpisodeDetail = null;
+  state.memoryEpisodeOutputs = null;
+  state.memoryQualitySummary = null;
+  state.memoryQualityItems = null;
+  if (!fromList) clearMemoryDetail(state);
+  writeMemoryUrlPatch({ runId, episodeId: null });
   if (!runId) {
-    state.memoryEpisodes = [];
-    state.memorySelectedEpisodeId = null;
-    state.memoryEpisodeDetail = null;
-    state.memoryEpisodeOutputs = null;
-    clearMemoryDetail(state);
-    writeMemoryUrlPatch({ runId: null, episodeId: null });
+    read.finish();
     return;
   }
-  if (state.memoryEpisodesLoading) {
-    return;
-  }
-  state.memoryEpisodesLoading = true;
-  state.memoryError = null;
-  state.memorySelectedRunId = runId;
   try {
     const response = await state.client.request<RunEpisodesResponse>(
       "memory.review.run.episodes.list",
       { run_id: runId },
     );
+    if (!read.current()) return;
     const episodes = normalizeEpisodes(response);
     state.memoryEpisodes = episodes;
 
-    const urlState = readMemoryUrlState();
-    const requestedEpisodeId =
-      opts?.episodeId ?? state.memorySelectedEpisodeId ?? urlState.episodeId;
+    const requestedEpisodeId = opts?.episodeId ?? previous;
     const nextEpisodeId =
       opts?.keepEpisodeSelection &&
       requestedEpisodeId &&
@@ -250,20 +296,14 @@ export async function loadMemoryRunEpisodes(
         ? requestedEpisodeId
         : (episodes[0]?.id ?? null);
     state.memorySelectedEpisodeId = nextEpisodeId;
-    if (nextEpisodeId) {
-      await loadMemoryEpisodeInspector(state, nextEpisodeId);
-    } else {
-      state.memoryEpisodeDetail = null;
-      state.memoryEpisodeOutputs = null;
-    }
-    if (opts?.reloadQuality !== false) {
-      await loadMemoryQualitySummary(state, { loadItems: true });
-    }
-    writeMemoryUrlPatch({ runId, episodeId: nextEpisodeId });
+    await Promise.all([
+      nextEpisodeId && loadMemoryEpisodeInspector(state, nextEpisodeId),
+      opts?.reloadQuality !== false && loadMemoryQualitySummary(state, { loadItems: true }),
+    ]);
   } catch (error) {
-    state.memoryError = String(error);
+    if (read.current()) state.memoryError = String(error);
   } finally {
-    state.memoryEpisodesLoading = false;
+    read.finish();
   }
 }
 
@@ -271,18 +311,15 @@ export async function loadMemoryEpisodeInspector(state: MemoryReviewState, episo
   if (!state.client || !state.connected) {
     return;
   }
+  const read = beginRead(state, "memoryInspectorLoading");
+  state.memorySelectedEpisodeId = episodeId || null;
+  state.memoryEpisodeDetail = null;
+  state.memoryEpisodeOutputs = null;
+  writeMemoryUrlPatch({ episodeId });
   if (!episodeId) {
-    state.memoryEpisodeDetail = null;
-    state.memoryEpisodeOutputs = null;
-    writeMemoryUrlPatch({ episodeId: null });
+    read.finish();
     return;
   }
-  if (state.memoryInspectorLoading) {
-    return;
-  }
-  state.memoryInspectorLoading = true;
-  state.memoryError = null;
-  state.memorySelectedEpisodeId = episodeId;
   try {
     const [detail, outputs] = await Promise.all([
       state.client.request<MemoryReviewEpisodeDetail>("memory.review.episode.get", {
@@ -292,13 +329,13 @@ export async function loadMemoryEpisodeInspector(state: MemoryReviewState, episo
         episode_id: episodeId,
       }),
     ]);
+    if (!read.current()) return;
     state.memoryEpisodeDetail = detail ?? null;
     state.memoryEpisodeOutputs = outputs ?? null;
-    writeMemoryUrlPatch({ episodeId });
   } catch (error) {
-    state.memoryError = String(error);
+    if (read.current()) state.memoryError = String(error);
   } finally {
-    state.memoryInspectorLoading = false;
+    read.finish();
   }
 }
 
@@ -306,17 +343,17 @@ export async function loadMemoryQualitySummary(
   state: MemoryReviewState,
   opts?: { runId?: string | null; loadItems?: boolean },
 ) {
-  if (!state.client || !state.connected || state.memoryQualityLoading) {
+  if (!state.client || !state.connected) {
     return;
   }
-  state.memoryQualityLoading = true;
-  state.memoryError = null;
+  const read = beginRead(state, "memoryQualityLoading", ["memoryQualityItemsLoading"]);
   try {
     const runId = opts?.runId ?? resolveQualityRunId(state);
     const response = await state.client.request<MemoryReviewQualitySummary>(
       "memory.review.quality.summary",
       { run_id: runId ?? undefined },
     );
+    if (!read.current()) return;
     state.memoryQualitySummary = response ?? null;
     writeMemoryUrlPatch({ scope: state.memoryQualityScope });
     if (opts?.loadItems !== false) {
@@ -326,9 +363,9 @@ export async function loadMemoryQualitySummary(
       });
     }
   } catch (error) {
-    state.memoryError = String(error);
+    if (read.current()) state.memoryError = String(error);
   } finally {
-    state.memoryQualityLoading = false;
+    read.finish();
   }
 }
 
@@ -337,11 +374,10 @@ export async function loadMemoryQualityItems(
   bucket = state.memoryQualityBucket,
   opts?: { runId?: string | null; offset?: number },
 ) {
-  if (!state.client || !state.connected || state.memoryQualityItemsLoading) {
+  if (!state.client || !state.connected) {
     return;
   }
-  state.memoryQualityItemsLoading = true;
-  state.memoryError = null;
+  const read = beginRead(state, "memoryQualityItemsLoading");
   try {
     const runId = opts?.runId ?? resolveQualityRunId(state);
     const offset =
@@ -357,23 +393,23 @@ export async function loadMemoryQualityItems(
         offset,
       },
     );
+    if (!read.current()) return;
     state.memoryQualityBucket = bucket;
     state.memoryQualityItems = response ?? null;
     state.memoryQualityItemsOffset = response?.offset ?? offset;
     writeMemoryUrlPatch({ bucket });
   } catch (error) {
-    state.memoryError = String(error);
+    if (read.current()) state.memoryError = String(error);
   } finally {
-    state.memoryQualityItemsLoading = false;
+    read.finish();
   }
 }
 
 export async function runMemorySearch(state: MemoryReviewState) {
-  if (!state.client || !state.connected || state.memorySearchLoading) {
+  if (!state.client || !state.connected) {
     return;
   }
-  state.memorySearchLoading = true;
-  state.memoryError = null;
+  const read = beginRead(state, "memorySearchLoading");
   try {
     const query = state.memorySearchQuery.trim();
     const response = await state.client.request<MemoryReviewSearchResult>("memory.review.search", {
@@ -381,11 +417,12 @@ export async function runMemorySearch(state: MemoryReviewState) {
       type: state.memorySearchType,
       limit: 50,
     });
+    if (!read.current()) return;
     state.memorySearchResult = response ?? null;
   } catch (error) {
-    state.memoryError = String(error);
+    if (read.current()) state.memoryError = String(error);
   } finally {
-    state.memorySearchLoading = false;
+    read.finish();
   }
 }
 
@@ -409,17 +446,14 @@ async function loadMemoryDetail(
   if (!state.client || !state.connected || !id) {
     return;
   }
-  if (state.memoryDetailLoading) {
-    return;
-  }
-  state.memoryDetailLoading = true;
-  state.memoryError = null;
+  const read = beginRead(state, "memoryDetailLoading");
   try {
     if (detail === "entity") {
       const response = await state.client.request<MemoryReviewEntityDetail>(
         "memory.review.entity.get",
         { entity_id: id },
       );
+      if (!read.current()) return;
       state.memoryDetailKind = detail;
       state.memoryDetailEntity = response ?? null;
       state.memoryDetailFact = null;
@@ -428,6 +462,7 @@ async function loadMemoryDetail(
       const response = await state.client.request<MemoryReviewFactDetail>("memory.review.fact.get", {
         fact_id: id,
       });
+      if (!read.current()) return;
       state.memoryDetailKind = detail;
       state.memoryDetailFact = response ?? null;
       state.memoryDetailEntity = null;
@@ -437,6 +472,7 @@ async function loadMemoryDetail(
         "memory.review.observation.get",
         { observation_id: id },
       );
+      if (!read.current()) return;
       state.memoryDetailKind = detail;
       state.memoryDetailObservation = response ?? null;
       state.memoryDetailEntity = null;
@@ -444,8 +480,8 @@ async function loadMemoryDetail(
     }
     writeMemoryUrlPatch({ detailKind: detail, detailId: id });
   } catch (error) {
-    state.memoryError = String(error);
+    if (read.current()) state.memoryError = String(error);
   } finally {
-    state.memoryDetailLoading = false;
+    read.finish();
   }
 }

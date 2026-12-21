@@ -82,47 +82,73 @@ function platformFilter(value: string): string | undefined {
   return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
+type PendingRead = { client: RecordsState["client"]; key: string };
+const pending = new WeakMap<RecordsState, Partial<Record<RecordsLoad["flag"], PendingRead>>>();
+
 async function load(state: RecordsState, task: RecordsLoad): Promise<void> {
-  if (!state.client || !state.connected || state[task.flag]) {
+  if (!state.client || !state.connected) {
     return;
   }
   const query = task.flag === "recordsSearchLoading" ? state.recordsSearchQuery.trim() : null;
+  const reads = pending.get(state) ?? {};
+  pending.set(state, reads);
+  const platform = () => platformFilter(
+    task.flag === "recordsSearchLoading" ? state.recordsSearchPlatform : state.recordsPlatformFilter,
+  );
+  const selected = platform();
+  const limit = Math.max(1, state.recordsLimit);
+  const key = JSON.stringify([selected, query, task.flag === "recordsLoading" && [task.offset, limit]]);
+  const previous = reads[task.flag];
+  if (previous?.client === state.client && previous.key === key) return;
+  const read = { client: state.client, key };
+  const current = () => reads[task.flag] === read && state.client === read.client &&
+    state.connected && platform() === selected &&
+    (query === null || state.recordsSearchQuery.trim() === query);
   if (query === "") {
+    delete reads[task.flag];
+    state.recordsSearchLoading = false;
     state.recordsSearchResults = null;
     return;
   }
 
+  reads[task.flag] = read;
   state[task.flag] = true;
   state.recordsError = null;
   try {
     if (task.flag === "recordsChannelsLoading") {
       const response = await state.client.request<{ channels?: RecordsChannelEntry[] }>(
         "channels.list",
-        { limit: 200, platform: platformFilter(state.recordsPlatformFilter) },
+        { limit: 200, platform: selected },
       );
+      if (!current()) return;
       state.recordsChannels = Array.isArray(response.channels) ? response.channels : [];
     } else if (task.flag === "recordsSearchLoading") {
       const response = await state.client.request<{ records?: RecordsSearchEntry[] }>(
         "records.search",
-        { query, limit: 50, platform: platformFilter(state.recordsSearchPlatform) },
+        { query, limit: 50, platform: selected },
       );
+      if (!current()) return;
       state.recordsSearchResults = Array.isArray(response.records) ? response.records : [];
     } else {
-      const limit = Math.max(1, state.recordsLimit);
       const response = await state.client.request<{ records?: RecordsEntry[] }>("records.list", {
         limit: limit + 1,
         offset: task.offset,
-        platform: platformFilter(state.recordsPlatformFilter),
+        platform: selected,
       });
+      if (!current()) return;
       const records = Array.isArray(response.records) ? response.records : [];
       state.recordsHasMore = records.length > limit;
       state.recordsItems = records.slice(0, limit);
       state.recordsOffset = task.offset;
     }
   } catch (error) {
+    if (!current()) return;
     state.recordsError = error instanceof Error ? error.message : String(error);
   } finally {
-    state[task.flag] = false;
+    if (reads[task.flag] === read) {
+      delete reads[task.flag];
+      state[task.flag] = false;
+    }
   }
 }
 

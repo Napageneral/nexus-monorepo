@@ -7,8 +7,8 @@ import {
   startDebugPolling,
   stopDebugPolling,
 } from "./app-polling.ts";
-import { connectRuntime } from "./app-runtime.ts";
-import { observeTopbar, scheduleChatScroll, scheduleLogsScroll } from "./app-scroll.ts";
+import { connectRuntime, disconnectRuntime } from "./app-runtime.ts";
+import { cancelScroll, observeTopbar, scheduleChatScroll, scheduleLogsScroll } from "./app-scroll.ts";
 import {
   applySettingsFromUrl,
   attachThemeListener,
@@ -57,6 +57,8 @@ export function handleFirstUpdated(host: LifecycleHost) {
 }
 
 export function handleDisconnected(host: LifecycleHost) {
+  disconnectRuntime(host as unknown as Parameters<typeof disconnectRuntime>[0]);
+  cancelScroll(host as unknown as Parameters<typeof cancelScroll>[0]);
   window.removeEventListener("popstate", host.popStateHandler);
   stopNodesPolling(host as unknown as Parameters<typeof stopNodesPolling>[0]);
   stopLogsPolling(host as unknown as Parameters<typeof stopLogsPolling>[0]);
@@ -67,6 +69,9 @@ export function handleDisconnected(host: LifecycleHost) {
 }
 
 export function handleUpdated(host: LifecycleHost, changed: Map<PropertyKey, unknown>) {
+  if (changed.has("tab") || changed.has("systemSubTab") || changed.has("conversationId")) {
+    cancelScroll(host as unknown as Parameters<typeof cancelScroll>[0]);
+  }
   if (host.tab === "console" && host.chatManualRefreshInFlight) {
     return;
   }

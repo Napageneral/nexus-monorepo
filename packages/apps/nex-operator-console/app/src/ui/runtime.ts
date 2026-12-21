@@ -67,9 +67,12 @@ export class RuntimeBrowserClient {
   private pending = new Map<string, Pending>();
   private closed = false;
   private lastSeq: number | null = null;
-  private connectNonce: string | null = null;
-  private connectSent = false;
-  private connectTimer: number | null = null;
+  private connection = {
+    nonce: null as string | null,
+    sent: false,
+    handshakeTimer: null as number | null,
+    retryTimer: null as number | null,
+  };
   private backoffMs = 800;
 
   constructor(private opts: RuntimeBrowserClientOptions) {}
@@ -81,8 +84,12 @@ export class RuntimeBrowserClient {
 
   stop() {
     this.closed = true;
-    this.ws?.close();
+    const socket = this.ws;
     this.ws = null;
+    this.clearHandshake();
+    if (this.connection.retryTimer !== null) window.clearTimeout(this.connection.retryTimer);
+    this.connection.retryTimer = null;
+    socket?.close();
     this.flushPending(new Error("runtime client stopped"));
   }
 
@@ -91,31 +98,42 @@ export class RuntimeBrowserClient {
   }
 
   private connect() {
-    if (this.closed) {
+    if (this.closed || this.ws || this.connection.retryTimer !== null) {
       return;
     }
-    this.ws = new WebSocket(this.opts.url);
-    this.ws.addEventListener("open", () => this.queueConnect());
-    this.ws.addEventListener("message", (ev) => this.handleMessage(String(ev.data ?? "")));
-    this.ws.addEventListener("close", (ev) => {
+    const socket = new WebSocket(this.opts.url);
+    this.ws = socket;
+    this.lastSeq = null;
+    socket.addEventListener("open", () => {
+      if (socket === this.ws) this.queueConnect(socket);
+    });
+    socket.addEventListener("message", (ev) => {
+      if (socket === this.ws) this.handleMessage(String(ev.data ?? ""));
+    });
+    socket.addEventListener("close", (ev) => {
+      if (socket !== this.ws) return;
+      this.clearHandshake();
       const reason = String(ev.reason ?? "");
       this.ws = null;
       this.flushPending(new Error(`runtime closed (${ev.code}): ${reason}`));
       this.opts.onClose?.({ code: ev.code, reason });
       this.scheduleReconnect();
     });
-    this.ws.addEventListener("error", () => {
+    socket.addEventListener("error", () => {
       // ignored; close handler will fire
     });
   }
 
   private scheduleReconnect() {
-    if (this.closed) {
+    if (this.closed || this.ws || this.connection.retryTimer !== null) {
       return;
     }
-    const delay = this.backoffMs;
+    const delay = Math.round(this.backoffMs * (0.8 + Math.random() * 0.2));
     this.backoffMs = Math.min(this.backoffMs * 1.7, 15_000);
-    window.setTimeout(() => this.connect(), delay);
+    this.connection.retryTimer = window.setTimeout(() => {
+      this.connection.retryTimer = null;
+      this.connect();
+    }, delay);
   }
 
   private flushPending(err: Error) {
@@ -125,16 +143,25 @@ export class RuntimeBrowserClient {
     this.pending.clear();
   }
 
-  private async sendConnect() {
-    if (this.connectSent) {
-      return;
-    }
-    this.connectSent = true;
-    if (this.connectTimer !== null) {
-      window.clearTimeout(this.connectTimer);
-      this.connectTimer = null;
-    }
+  private clearHandshake() {
+    if (this.connection.handshakeTimer !== null) window.clearTimeout(this.connection.handshakeTimer);
+    this.connection.handshakeTimer = null;
+  }
 
+  private sendConnect() {
+    const socket = this.ws;
+    if (!socket || this.connection.sent) return;
+    this.connection.sent = true;
+    this.clearHandshake();
+    this.connection.handshakeTimer = window.setTimeout(() => {
+      if (this.ws === socket) socket.close(CONNECT_FAILED_CLOSE_CODE, "hello timeout");
+    }, 15_000);
+    void this.handshake(socket).catch(() => {
+      if (this.ws === socket) socket.close(CONNECT_FAILED_CLOSE_CODE, "connect failed");
+    });
+  }
+
+  private async handshake(socket: WebSocket) {
     // crypto.subtle is only available in secure contexts (HTTPS, localhost).
     // Over plain HTTP, we skip device identity and fall back to token-only auth.
     // Runtimes may reject this unless runtime.operatorConsole.allowInsecureAuth is enabled.
@@ -148,6 +175,7 @@ export class RuntimeBrowserClient {
 
     if (isSecureContext) {
       deviceIdentity = await loadOrCreateDeviceIdentity();
+      if (this.ws !== socket || !this.connected) return;
       const storedToken = loadDeviceAuthToken({
         deviceId: deviceIdentity.deviceId,
         role,
@@ -175,7 +203,7 @@ export class RuntimeBrowserClient {
 
     if (isSecureContext && deviceIdentity) {
       const signedAtMs = Date.now();
-      const nonce = this.connectNonce ?? undefined;
+      const nonce = this.connection.nonce ?? undefined;
       const payload = buildDeviceAuthPayload({
         deviceId: deviceIdentity.deviceId,
         clientId: this.opts.clientName ?? RUNTIME_CLIENT_NAMES.OPERATOR_CONSOLE,
@@ -187,6 +215,7 @@ export class RuntimeBrowserClient {
         nonce,
       });
       const signature = await signDevicePayload(deviceIdentity.privateKey, payload);
+      if (this.ws !== socket || !this.connected) return;
       device = {
         id: deviceIdentity.deviceId,
         publicKey: deviceIdentity.publicKey,
@@ -214,8 +243,10 @@ export class RuntimeBrowserClient {
       locale: navigator.language,
     };
 
-    void this.request<RuntimeHelloOk>("connect", params)
+    await this.request<RuntimeHelloOk>("connect", params)
       .then((hello) => {
+        if (this.ws !== socket || !this.connected) return;
+        this.clearHandshake();
         if (hello?.auth?.deviceToken && deviceIdentity) {
           storeDeviceAuthToken({
             deviceId: deviceIdentity.deviceId,
@@ -228,10 +259,11 @@ export class RuntimeBrowserClient {
         this.opts.onHello?.(hello);
       })
       .catch(() => {
+        if (this.ws !== socket || !this.connected) return;
         if (canFallbackToShared && deviceIdentity) {
           clearDeviceAuthToken({ deviceId: deviceIdentity.deviceId, role });
         }
-        this.ws?.close(CONNECT_FAILED_CLOSE_CODE, "connect failed");
+        socket.close(CONNECT_FAILED_CLOSE_CODE, "connect failed");
       });
   }
 
@@ -250,8 +282,8 @@ export class RuntimeBrowserClient {
         const payload = evt.payload as { nonce?: unknown } | undefined;
         const nonce = payload && typeof payload.nonce === "string" ? payload.nonce : null;
         if (nonce) {
-          this.connectNonce = nonce;
-          void this.sendConnect();
+          this.connection.nonce = nonce;
+          this.sendConnect();
         }
         return;
       }
@@ -295,18 +327,21 @@ export class RuntimeBrowserClient {
     const p = new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: (v) => resolve(v as T), reject });
     });
-    this.ws.send(JSON.stringify(frame));
+    try {
+      this.ws.send(JSON.stringify(frame));
+    } catch (error) {
+      this.pending.get(id)?.reject(error);
+      this.pending.delete(id);
+    }
     return p;
   }
 
-  private queueConnect() {
-    this.connectNonce = null;
-    this.connectSent = false;
-    if (this.connectTimer !== null) {
-      window.clearTimeout(this.connectTimer);
-    }
-    this.connectTimer = window.setTimeout(() => {
-      void this.sendConnect();
+  private queueConnect(socket: WebSocket) {
+    this.connection.nonce = null;
+    this.connection.sent = false;
+    this.clearHandshake();
+    this.connection.handshakeTimer = window.setTimeout(() => {
+      if (socket === this.ws) this.sendConnect();
     }, 750);
   }
 }

@@ -120,3 +120,43 @@ describe("records controller", () => {
     expect(state.recordsChannels).toHaveLength(1);
   });
 });
+
+it("supersedes both platform reads and deduplicates identical pending reads", async () => {
+  const requests: Array<(result: unknown) => void> = [];
+  const state = createState(() => new Promise(resolve => requests.push(resolve)));
+  const a = refreshRecordsSurface(state);
+  state.recordsPlatformFilter = "B";
+  const b = refreshRecordsSurface(state);
+  state.recordsPlatformFilter = "C";
+  const c = refreshRecordsSurface(state);
+  await refreshRecordsSurface(state);
+  expect(requests).toHaveLength(6);
+  requests[1]({ channels: [{ id: "A" }] });
+  requests[2]({ records: [] });
+  await Promise.resolve();
+  expect(state.recordsChannelsLoading && state.recordsLoading).toBe(true);
+  requests[4]({ records: [{ id: "C" }, {}, {}] });
+  requests[5]({ channels: [{ id: "C" }] });
+  await c;
+  requests[0]({ records: [] });
+  requests[3](Promise.reject(new Error("old channel error")));
+  await Promise.all([a, b]);
+  expect(state.recordsItems[0].id).toBe("C");
+  expect(state.recordsChannels[0].id).toBe("C");
+  expect(state.recordsHasMore).toBe(true);
+  expect(state.recordsOffset).toBe(0);
+  expect(state.recordsError).toBeNull();
+});
+
+it("retires a search when the input is cleared", async () => {
+  let finish!: (result: unknown) => void;
+  const state = createState(() => new Promise(resolve => { finish = resolve; }));
+  state.recordsSearchQuery = "old";
+  const pending = searchRecords(state);
+  state.recordsSearchQuery = "";
+  await searchRecords(state);
+  expect(state.recordsSearchLoading).toBe(false);
+  finish({ records: [{ id: "old" }] });
+  await pending;
+  expect(state.recordsSearchResults).toBeNull();
+});

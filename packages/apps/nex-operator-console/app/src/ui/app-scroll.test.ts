@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { handleChatScroll, scheduleChatScroll, resetChatScroll } from "./app-scroll.ts";
+import { cancelScroll, scheduleLogsScroll, handleChatScroll, scheduleChatScroll, resetChatScroll } from "./app-scroll.ts";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -272,4 +272,35 @@ describe("resetChatScroll", () => {
     expect(host.chatHasAutoScrolled).toBe(false);
     expect(host.chatUserNearBottom).toBe(true);
   });
+});
+
+it("retires deferred chat and log renders on detach, navigation and reattach", async () => {
+  vi.useFakeTimers();
+  try {
+    const { host } = createScrollHost();
+    let render!: () => void;
+    host.updateComplete = new Promise<void>(resolve => { render = resolve; });
+    scheduleChatScroll(host);
+    scheduleChatScroll(host);
+    scheduleLogsScroll(host);
+    cancelScroll(host);
+    render();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(host.querySelector).not.toHaveBeenCalled();
+    scheduleChatScroll(host);
+    scheduleChatScroll(host);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(host.querySelector).toHaveBeenCalledTimes(1);
+    cancelScroll(host);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(host.querySelector).toHaveBeenCalledTimes(1);
+    const moving = { ...host, tab: "console" };
+    scheduleChatScroll(moving);
+    moving.tab = "home";
+    await vi.advanceTimersByTimeAsync(200);
+    expect(host.querySelector).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
 });

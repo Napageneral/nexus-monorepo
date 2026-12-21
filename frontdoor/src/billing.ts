@@ -151,15 +151,29 @@ function stripeCheckout(config: FrontdoorConfig) {
     if (email?.trim()) {
       body.set("customer_email", email.trim());
     }
-    const response = await fetch(`${stripeApiBase}/v1/checkout/sessions`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${stripeKey}`,
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: body.toString(),
-    });
-    return checkoutResponse(response, await response.text(), operation);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    let response: Response;
+    let raw: string;
+    try {
+      response = await fetch(`${stripeApiBase}/v1/checkout/sessions`, {
+        method: "POST",
+        signal: controller.signal,
+        redirect: "error",
+        headers: {
+          authorization: `Bearer ${stripeKey}`,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+      });
+      raw = await response.text();
+    } catch (cause) {
+      const reason = controller.signal.aborted ? "timeout" : "transport";
+      throw new Error(`stripe_${operation}_${reason}_indeterminate`, { cause });
+    } finally {
+      clearTimeout(timer);
+    }
+    return checkoutResponse(response, raw, operation);
   };
 }
 export async function createCheckoutSession(params: {

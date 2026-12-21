@@ -2,6 +2,10 @@
 const NEAR_BOTTOM_THRESHOLD = 450;
 
 type ScrollHost = {
+  isConnected?: boolean;
+  tab?: string;
+  systemSubTab?: string;
+  conversationId?: string;
   updateComplete: Promise<unknown>;
   querySelector: (selectors: string) => Element | null;
   style: CSSStyleDeclaration;
@@ -23,8 +27,25 @@ function shouldFollowChat(host: ScrollHost, target: Element, force: boolean) {
   return force || host.chatUserNearBottom || nearBottom(target, NEAR_BOTTOM_THRESHOLD);
 }
 
+const chatScrolls = new WeakMap<ScrollHost, symbol>();
+const logScrolls = new WeakMap<ScrollHost, symbol>();
+
+export function cancelScroll(host: ScrollHost) {
+  chatScrolls.delete(host);
+  logScrolls.delete(host);
+  if (host.chatScrollFrame != null) cancelAnimationFrame(host.chatScrollFrame);
+  if (host.logsScrollFrame != null) cancelAnimationFrame(host.logsScrollFrame);
+  if (host.chatScrollTimeout != null) clearTimeout(host.chatScrollTimeout);
+  host.chatScrollFrame = host.logsScrollFrame = host.chatScrollTimeout = null;
+}
+
 export function scheduleChatScroll(host: ScrollHost, force = false, smooth = false) {
-  if (host.chatScrollFrame) {
+  const revision = Symbol();
+  const conversation = host.conversationId;
+  chatScrolls.set(host, revision);
+  const current = () => chatScrolls.get(host) === revision && host.isConnected !== false &&
+    (!host.tab || host.tab === "console") && host.conversationId === conversation;
+  if (host.chatScrollFrame != null) {
     cancelAnimationFrame(host.chatScrollFrame);
   }
   if (host.chatScrollTimeout != null) {
@@ -44,7 +65,9 @@ export function scheduleChatScroll(host: ScrollHost, force = false, smooth = fal
   };
   // Wait for Lit render to complete, then scroll
   void host.updateComplete.then(() => {
+    if (!current()) return;
     host.chatScrollFrame = requestAnimationFrame(() => {
+      if (!current()) return;
       host.chatScrollFrame = null;
       const target = pickScrollTarget();
       if (!target) {
@@ -76,6 +99,7 @@ export function scheduleChatScroll(host: ScrollHost, force = false, smooth = fal
       host.chatNewMessagesBelow = false;
       const retryDelay = effectiveForce ? 150 : 120;
       host.chatScrollTimeout = window.setTimeout(() => {
+        if (!current()) return;
         host.chatScrollTimeout = null;
         const latest = pickScrollTarget();
         if (latest && shouldFollowChat(host, latest, effectiveForce)) {
@@ -88,11 +112,17 @@ export function scheduleChatScroll(host: ScrollHost, force = false, smooth = fal
 }
 
 export function scheduleLogsScroll(host: ScrollHost, force = false) {
-  if (host.logsScrollFrame) {
+  const revision = Symbol();
+  logScrolls.set(host, revision);
+  const current = () => logScrolls.get(host) === revision && host.isConnected !== false &&
+    (!host.tab || (host.tab === "system" && host.systemSubTab === "logs"));
+  if (host.logsScrollFrame != null) {
     cancelAnimationFrame(host.logsScrollFrame);
   }
   void host.updateComplete.then(() => {
+    if (!current()) return;
     host.logsScrollFrame = requestAnimationFrame(() => {
+      if (!current()) return;
       host.logsScrollFrame = null;
       const container = host.querySelector(".log-stream") as HTMLElement | null;
       if (container && (force || nearBottom(container, 80))) {
