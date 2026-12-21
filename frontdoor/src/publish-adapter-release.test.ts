@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { FrontdoorStore } from "./frontdoor-store.js";
 import { publishAdapterRelease } from "./publish-adapter-release.js";
 
-const GIT_ADAPTER_ROOT = "/Users/tyler/nexus/home/projects/nexus/packages/adapters/git";
+const GIT_ADAPTER_ROOT = path.resolve(import.meta.dirname, "../../packages/adapters/git");
 const GIT_ADAPTER_MANIFEST_PATH = path.join(GIT_ADAPTER_ROOT, "adapter.nexus.json");
 
 describe("publishAdapterRelease", () => {

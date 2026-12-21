@@ -225,12 +225,26 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T | null> {
   }
 }
 
+const MAX_BUFFERED_BODY_BYTES = 8 * 1024 * 1024;
+
+class PayloadTooLargeError extends Error {}
+
 async function readRawBody(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  if (Number(req.headers["content-length"]) > MAX_BUFFERED_BODY_BYTES) {
+    throw new PayloadTooLargeError();
   }
-  return Buffer.concat(chunks).toString("utf8");
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  // Keep the socket writable for the 413 when a chunk crosses the limit.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buffer.length;
+    if (bytes > MAX_BUFFERED_BODY_BYTES) {
+      throw new PayloadTooLargeError();
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks, bytes).toString("utf8");
 }
 
 function sendJson(res: ServerResponse, status: number, payload: JsonResponse): void {
@@ -4016,18 +4030,6 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     };
   }
 
-  function resolveServerProbeRuntimeUrl(server: ServerRecord): string | null {
-    const direct = resolveServerOperatorRuntimeUrl(server);
-    if (direct) {
-      return direct;
-    }
-    const host = resolveServerOperatorHost(server);
-    if (!host) {
-      return null;
-    }
-    return `http://${host.host}:${host.runtimePort}`;
-  }
-
   function resolveManagedServerPlatform(server: ServerRecord): { os: string; arch: string } | null {
     const serverCloudProvider = resolveCloudProviderForServer(server);
     if (!serverCloudProvider || !server.providerServerId) {
@@ -4048,7 +4050,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     return platform;
   }
 
-  async function resolveServerRuntimePlatform(server: ServerRecord, runtimeBearerToken?: string | null): Promise<{
+  async function resolveServerRuntimePlatform(server: ServerRecord, runtimeBearerToken: string): Promise<{
     os: string;
     arch: string;
   } | null> {
@@ -4063,32 +4065,35 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       return managedPlatform;
     }
 
-    if (shouldUseDirectRuntimeOperatorApi(server)) {
-      return {
-        os: process.platform,
-        arch: process.arch,
-      };
-    }
-
-    const runtimeUrl = resolveServerProbeRuntimeUrl(server);
+    const runtimeUrl = resolveServerOperatorRuntimeUrl(server);
     if (!runtimeUrl) {
       return null;
     }
+    // Remote runtimes also support direct HTTP delivery. Only infer a local platform on loopback.
+    const hostname = URL.parse(runtimeUrl)?.hostname;
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
+      return { os: process.platform, arch: process.arch };
+    }
     try {
-      const response = await fetch(`${runtimeUrl.replace(/\/$/, "")}/health`, {
-        headers: runtimeBearerToken
-          ? {
-              authorization: `Bearer ${runtimeBearerToken}`,
-            }
-          : undefined,
+      // GET /health reports service status, not the runtime's OS and architecture.
+      const response = await fetch(`${runtimeUrl}/runtime/operations/runtime.health`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${runtimeBearerToken}`, "content-type": "application/json" },
+        body: "{}",
         signal: AbortSignal.timeout(5_000),
       });
       if (!response.ok) {
         return null;
       }
-      const body = await response.json() as { platform?: { os?: unknown; arch?: unknown } };
-      const os = readOptionalString(body?.platform?.os);
-      const arch = readOptionalString(body?.platform?.arch);
+      const body = await response.json() as {
+        ok?: boolean;
+        payload?: { platform?: { os?: unknown; arch?: unknown } };
+      };
+      if (body?.ok !== true) {
+        return null;
+      }
+      const os = readOptionalString(body.payload?.platform?.os);
+      const arch = readOptionalString(body.payload?.platform?.arch);
       if (!os || !arch) {
         return null;
       }
@@ -9313,6 +9318,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
 
       sendText(res, 404, "Not Found");
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        req.resume();
+        res.setHeader("connection", "close");
+        return sendJsonError(res, 413, "payload_too_large");
+      }
       sendJsonError(res, 500, String(error));
     }
   });

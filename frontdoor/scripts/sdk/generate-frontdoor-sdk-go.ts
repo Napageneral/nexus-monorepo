@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { generateGoSdk } from "../../../../nex/sdk/sdk-codegen/go.ts";
+import { generateGoSdk } from "../../../nex/sdk/sdk-codegen/go.ts";
 
-const repoRoot = path.resolve(import.meta.dirname, "../..");
-const outputDir = path.resolve(repoRoot, "../../artifacts/sdk/go/platform/frontdoor-sdk-go");
+const repoRoot = path.resolve(import.meta.dirname, "../../..");
+const outputDir = path.resolve(repoRoot, "artifacts/sdk/go/platform/frontdoor-sdk-go");
 
 generateGoSdk({
-  openApiPath: path.resolve(repoRoot, "../../api/frontdoor/openapi.yaml"),
+  openApiPath: path.resolve(repoRoot, "api/frontdoor/openapi.yaml"),
   outputDir,
   modulePath: "github.com/Napageneral/nexus-monorepo/artifacts/sdk/go/platform/frontdoor-sdk-go",
   packageName: "frontdoorsdk",
