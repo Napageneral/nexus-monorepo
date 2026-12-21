@@ -55,14 +55,21 @@ func main() {
 	}
 	sort.Strings(entries)
 
+	if err := writeArchive(sourceRoot, archivePath, entries); err != nil {
+		fatalf("%v", err)
+	}
+}
+
+func writeArchive(sourceRoot, archivePath string, entries []string) (err error) {
 	output, err := os.OpenFile(archivePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		fatalf("create archive: %v", err)
+		return fmt.Errorf("create archive: %w", err)
 	}
-	removeOutput := true
 	defer func() {
-		_ = output.Close()
-		if removeOutput {
+		if closeErr := output.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close archive: %w", closeErr)
+		}
+		if err != nil {
 			_ = os.Remove(archivePath)
 		}
 	}()
@@ -73,22 +80,19 @@ func main() {
 	tarWriter := tar.NewWriter(zipWriter)
 	for _, relative := range entries {
 		if err := addEntry(tarWriter, sourceRoot, relative); err != nil {
-			fatalf("add %s: %v", relative, err)
+			return fmt.Errorf("add %s: %w", relative, err)
 		}
 	}
 	if err := tarWriter.Close(); err != nil {
-		fatalf("finalize tar stream: %v", err)
+		return fmt.Errorf("finalize tar stream: %w", err)
 	}
 	if err := zipWriter.Close(); err != nil {
-		fatalf("finalize gzip stream: %v", err)
+		return fmt.Errorf("finalize gzip stream: %w", err)
 	}
 	if err := output.Sync(); err != nil {
-		fatalf("sync archive: %v", err)
+		return fmt.Errorf("sync archive: %w", err)
 	}
-	if err := output.Close(); err != nil {
-		fatalf("close archive: %v", err)
-	}
-	removeOutput = false
+	return nil
 }
 
 func addEntry(writer *tar.Writer, sourceRoot string, relative string) error {

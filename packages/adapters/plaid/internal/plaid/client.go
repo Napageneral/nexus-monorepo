@@ -66,14 +66,16 @@ func NewClient(config Config) (*Client, error) {
 	if parsed.Scheme != "https" && parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "localhost" {
 		return nil, fmt.Errorf("Plaid base URL must use HTTPS")
 	}
-	httpClient := config.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
-	}
 	// Clone caller configuration so the adapter can impose its credential
 	// boundary without mutating a shared client. Plaid requests contain app and
 	// Item credentials in the body, so no redirect may ever be followed.
-	failClosedHTTPClient := *httpClient
+	var failClosedHTTPClient http.Client
+	if config.HTTPClient != nil {
+		failClosedHTTPClient = *config.HTTPClient
+	}
+	if failClosedHTTPClient.Timeout <= 0 {
+		failClosedHTTPClient.Timeout = 30 * time.Second
+	}
 	failClosedHTTPClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}

@@ -7,7 +7,8 @@ all financial providers.
 
 ```bash
 cd /Users/tyler/nexus/home/projects/nexus/packages/adapters/plaid
-go test ./...
+go vet ./...
+go test -race ./...
 ```
 
 The suite proves:
@@ -25,6 +26,10 @@ The suite proves:
   failures
 - credential-bearing redirects are never followed, including when a supplied
   HTTP client would otherwise follow them
+- a supplied HTTP client without a positive timeout inherits the 30-second
+  default, and positive timeouts and caller settings are preserved
+- a failed archive write removes its partial output and leaves an existing
+  archive untouched on retry
 - provider error JSON cannot overwrite locally computed raw/evidence fields
 - request collections and query/count values enforce their manifest caps in
   executable code before a provider call
