@@ -1,10 +1,29 @@
 package ai.nexus.android.ui.chat
 
+import ai.nexus.android.chat.ChatLane
 import ai.nexus.android.chat.ChatSessionEntry
+import ai.nexus.android.chat.ChatSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SessionFiltersTest {
+  @Test
+  fun resolvesOnlyTheSelectedLane() {
+    val snapshot = ChatSnapshot(
+      "one",
+      listOf(
+        ChatLane("one", "agent", "a", "s1", null),
+        ChatLane("two", "agent", "b", null, null),
+        ChatLane("child", "worker_session", "b", "s2", null),
+      ),
+    )
+    assertEquals("one", snapshot.resolve("main")?.lane_id)
+    assertEquals("two", snapshot.resolve("agent:b:main")?.lane_id)
+    assertEquals("child", snapshot.resolve("s2")?.lane_id)
+    assertEquals(null, snapshot.resolve("agent:b:old"))
+    assertEquals(null, snapshot.resolve("missing"))
+  }
+
   @Test
   fun sessionChoicesPreferMainAndRecent() {
     val now = 1_700_000_000_000L

@@ -156,6 +156,7 @@ final class NodeAppModel {
                 await self.handleDeepLink(url: url)
             }
         }
+    }
 
     func setScenePhase(_ phase: ScenePhase) {
         switch phase {
@@ -192,8 +193,8 @@ final class NodeAppModel {
                         if operatorWasConnected {
                             // Prefer keeping the connection if it's healthy; reconnect only when needed.
                             let healthy = (try? await self.operatorRuntime.request(
-                                method: "health",
-                                paramsJSON: nil,
+                                method: "runtime.health",
+                                paramsJSON: "{}",
                                 timeoutSeconds: 2)) != nil
                             if healthy {
                                 await MainActor.run { self.startRuntimeHealthMonitor() }
@@ -231,15 +232,6 @@ final class NodeAppModel {
         default:
             return false
         }
-    }
-
-    private func applyMainSessionKey(_ key: String?) {
-        let trimmed = (key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let current = self.mainSessionBaseKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == current { return }
-        self.mainSessionBaseKey = trimmed
-        self.talkMode.updateMainSessionKey(self.mainSessionKey)
     }
 
     var seamColor: Color {
@@ -287,11 +279,14 @@ final class NodeAppModel {
     private func refreshAgentsFromRuntime() async {
         do {
             let res = try await self.operatorRuntime.request(method: "agents.list", paramsJSON: "{}", timeoutSeconds: 8)
-            let decoded = try JSONDecoder().decode(AgentsListResult.self, from: res)
+            struct Agents: Decodable {
+                let defaultId: String?
+                let agents: [AgentSummary]
+            }
+            let decoded = try JSONDecoder().decode(Agents.self, from: res)
             await MainActor.run {
-                self.runtimeDefaultAgentId = decoded.defaultid
+                self.runtimeDefaultAgentId = decoded.defaultId
                 self.runtimeAgents = decoded.agents
-                self.applyMainSessionKey(decoded.mainkey)
 
                 let selected = (self.selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !selected.isEmpty && !decoded.agents.contains(where: { $0.id == selected }) {
@@ -323,7 +318,7 @@ final class NodeAppModel {
                 guard let self else { return false }
                 if await self.isRuntimeHealthMonitorDisabled() { return true }
                 do {
-                    let data = try await self.operatorRuntime.request(method: "health", paramsJSON: nil, timeoutSeconds: 6)
+                    let data = try await self.operatorRuntime.request(method: "runtime.health", paramsJSON: "{}", timeoutSeconds: 6)
                     guard let decoded = try? JSONDecoder().decode(NexusRuntimeHealthOK.self, from: data) else {
                         return false
                     }

@@ -103,28 +103,20 @@ public final class NexusChatViewModel {
         let now = Date().timeIntervalSince1970 * 1000
         let cutoff = now - (24 * 60 * 60 * 1000)
         let sorted = self.sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
-        var seen = Set<String>()
-        var recent: [NexusChatSessionEntry] = []
-        for entry in sorted {
-            guard !seen.contains(entry.key) else { continue }
-            seen.insert(entry.key)
-            guard (entry.updatedAt ?? 0) >= cutoff else { continue }
-            recent.append(entry)
-        }
-
         var result: [NexusChatSessionEntry] = []
-        var included = Set<String>()
-        for entry in recent where !included.contains(entry.key) {
-            result.append(entry)
-            included.insert(entry.key)
+        var seen = Set<String>()
+        if let main = sorted.first(where: { $0.key == "main" }) {
+            result.append(main)
+            seen.insert(main.key)
+        } else if self.sessionKey == "main" {
+            result.append(self.placeholderSession(key: "main"))
+            seen.insert("main")
         }
-
-        if !included.contains(self.sessionKey) {
-            if let current = sorted.first(where: { $0.key == self.sessionKey }) {
-                result.append(current)
-            } else {
-                result.append(self.placeholderSession(key: self.sessionKey))
-            }
+        for entry in sorted where (entry.updatedAt ?? 0) >= cutoff && seen.insert(entry.key).inserted {
+            result.append(entry)
+        }
+        if !seen.contains(self.sessionKey) {
+            result.append(sorted.first { $0.key == self.sessionKey } ?? self.placeholderSession(key: self.sessionKey))
         }
 
         return result
@@ -165,7 +157,9 @@ public final class NexusChatViewModel {
                 // Best-effort only; history/send/health still work without push events.
             }
 
-            let payload = try await self.transport.requestHistory(sessionKey: self.sessionKey)
+            let key = self.sessionKey
+            let payload = try await self.transport.requestHistory(sessionKey: key)
+            guard key == self.sessionKey else { return }
             self.messages = Self.decodeMessages(payload.messages ?? [])
             self.sessionId = payload.sessionId
             if let level = payload.thinkingLevel, !level.isEmpty {
@@ -214,7 +208,7 @@ public final class NexusChatViewModel {
     }
 
     private func performSend() async {
-        guard !self.isSending else { return }
+        guard !self.isSending, self.pendingRuns.isEmpty else { return }
         let trimmed = self.input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !self.attachments.isEmpty else { return }
 
@@ -225,7 +219,7 @@ public final class NexusChatViewModel {
 
         self.isSending = true
         self.errorText = nil
-        let runId = UUID().uuidString
+        let runId = "chat:" + UUID().uuidString
         let messageText = trimmed.isEmpty && !self.attachments.isEmpty ? "See attached." : trimmed
         self.pendingRuns.insert(runId)
         self.armPendingRunTimeout(runId: runId)
@@ -280,12 +274,13 @@ public final class NexusChatViewModel {
 
         do {
             let response = try await self.transport.sendMessage(
-                sessionKey: self.sessionKey,
+                sessionKey: self.sessionId ?? self.sessionKey,
                 message: messageText,
                 thinking: self.thinkingLevel,
                 idempotencyKey: runId,
                 attachments: encodedAttachments)
-            if response.runId != runId {
+            if self.pendingRuns.contains(runId), let id = response.sessionId { self.sessionId = id }
+            if response.runId != runId, self.pendingRuns.contains(runId) {
                 self.clearPendingRun(runId)
                 self.pendingRuns.insert(response.runId)
                 self.armPendingRunTimeout(runId: response.runId)
@@ -300,18 +295,15 @@ public final class NexusChatViewModel {
     }
 
     private func performAbort() async {
-        guard !self.pendingRuns.isEmpty else { return }
+        guard let runId = self.pendingRuns.first else { return }
         guard !self.isAborting else { return }
         self.isAborting = true
         defer { self.isAborting = false }
 
-        let runIds = Array(self.pendingRuns)
-        for runId in runIds {
-            do {
-                try await self.transport.abortRun(sessionKey: self.sessionKey, runId: runId)
-            } catch {
-                // Best-effort.
-            }
+        do {
+            try await self.transport.abortRun(sessionKey: self.sessionId ?? self.sessionKey, runId: runId)
+        } catch {
+            self.errorText = error.localizedDescription
         }
     }
 
@@ -376,7 +368,9 @@ public final class NexusChatViewModel {
         }
 
         let isOurRun = chat.runId.flatMap { self.pendingRuns.contains($0) } ?? false
-        if !isOurRun {
+        let laneAbort = chat.state == "aborted" && chat.runId == nil && chat.sessionId != nil && chat.sessionId == self.sessionId
+        if !isOurRun && !laneAbort {
+            if let id = chat.sessionId, id != self.sessionId { return }
             // Keep multiple clients in sync: if another client finishes a run for our session, refresh history.
             switch chat.state {
             case "final", "aborted", "error":
@@ -439,7 +433,9 @@ public final class NexusChatViewModel {
 
     private func refreshHistoryAfterRun() async {
         do {
-            let payload = try await self.transport.requestHistory(sessionKey: self.sessionKey)
+            let key = self.sessionKey
+            let payload = try await self.transport.requestHistory(sessionKey: key)
+            guard key == self.sessionKey else { return }
             self.messages = Self.decodeMessages(payload.messages ?? [])
             self.sessionId = payload.sessionId
             if let level = payload.thinkingLevel, !level.isEmpty {

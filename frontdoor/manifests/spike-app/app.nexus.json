@@ -8,22 +8,18 @@
     "entryPath": "/app/spike/",
     "spa": true
   },
-  "services": {
-    "engine": {
+  "services": [
+    {
+      "id": "engine",
       "command": "bin/spike-engine",
       "args": ["serve", "--port", "{{port}}"],
-      "port": 0,
-      "protocol": "http",
-      "healthCheck": {
-        "path": "/health",
-        "intervalSeconds": 30
-      },
+      "healthCheck": "/health",
       "env": {
         "NEX_APP_DATA_DIR": "{{dataDir}}",
         "NEX_SERVICE_PORT": "{{port}}"
       }
     }
-  },
+  ],
   "adapters": [
     {
       "id": "github-code",

@@ -10,19 +10,94 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
+
+@Serializable
+internal data class ChatLane(
+  val lane_id: String,
+  val lane_mode: String,
+  val agent_id: String?,
+  val session_id: String?,
+  val active_request_id: String?,
+)
+
+@Serializable
+internal data class ChatSnapshot(val default_lane_id: String?, val lanes: List<ChatLane>) {
+  fun resolve(key: String): ChatLane? {
+    val exact = lanes.filter { it.session_id == key }
+    if (exact.isNotEmpty()) return exact.singleOrNull()
+    if (key == "main" || key == "global") return lanes.singleOrNull { it.lane_id == default_lane_id }
+    return lanes.singleOrNull {
+      it.lane_mode == "agent" && it.agent_id != null && key == "agent:${it.agent_id}:main"
+    }
+  }
+}
+
+@Serializable
+private data class SnapshotParams(val include_child_lanes: Boolean)
+
+@Serializable
+private data class HistoryParams(val session_id: String)
+
+@Serializable
+private data class AbortParams(val lane_id: String)
+
+@Serializable
+private data class ListParams(val limit: Int? = null)
+
+@Serializable
+private data class Attachment(val type: String, val mimeType: String, val fileName: String, val content: String)
+
+@Serializable
+private data class SendParams(
+  val lane_id: String,
+  val message: String,
+  val thinking: String,
+  val idempotency_key: String,
+  val attachments: List<Attachment>? = null,
+)
+
+@Serializable
+internal data class QueuedChat(val request_id: String, val session_id: String)
+
+private suspend fun RuntimeSession.resolveLane(json: Json, key: String): ChatLane? {
+  val params = SnapshotParams(include_child_lanes = true)
+  val response = request("chat.snapshot", json.encodeToString(params))
+  return json.decodeFromString<ChatSnapshot>(response).resolve(key)
+}
+
+internal suspend fun RuntimeSession.sendChat(
+  json: Json,
+  key: String,
+  message: String,
+  thinking: String,
+  requestId: String,
+  attachments: List<OutgoingAttachment> = emptyList(),
+): QueuedChat {
+  val lane = requireNotNull(resolveLane(json, key)) { "No chat lane for this session" }
+  val params = SendParams(
+    lane.lane_id, message, thinking, requestId,
+    attachments.takeIf { it.isNotEmpty() }?.map { Attachment(it.type, it.mimeType, it.fileName, it.base64) },
+  )
+  return json.decodeFromString<QueuedChat>(request("chat.send", json.encodeToString(params)))
+}
+
+internal suspend fun RuntimeSession.chatHistory(json: Json, sessionId: String): String {
+  val params = HistoryParams(sessionId)
+  return request("agents.sessions.history", json.encodeToString(params))
+}
 
 class ChatController(
   private val scope: CoroutineScope,
   private val session: RuntimeSession,
   private val json: Json,
-  private val supportsChatSubscribe: Boolean,
 ) {
   private val _sessionKey = MutableStateFlow("main")
   val sessionKey: StateFlow<String> = _sessionKey.asStateFlow()
@@ -121,9 +196,10 @@ class ChatController(
       return
     }
 
-    val runId = UUID.randomUUID().toString()
+    val runId = "chat:${UUID.randomUUID()}"
     val text = if (trimmed.isEmpty() && attachments.isNotEmpty()) "See attached." else trimmed
     val sessionKey = _sessionKey.value
+    val selected = _sessionId.value ?: sessionKey
     val thinking = normalizeThinking(thinkingLevel)
 
     // Optimistic user message.
@@ -163,39 +239,9 @@ class ChatController(
 
     scope.launch {
       try {
-        val params =
-          buildJsonObject {
-            put("sessionKey", JsonPrimitive(sessionKey))
-            put("message", JsonPrimitive(text))
-            put("thinking", JsonPrimitive(thinking))
-            put("timeoutMs", JsonPrimitive(30_000))
-            put("idempotencyKey", JsonPrimitive(runId))
-            if (attachments.isNotEmpty()) {
-              put(
-                "attachments",
-                JsonArray(
-                  attachments.map { att ->
-                    buildJsonObject {
-                      put("type", JsonPrimitive(att.type))
-                      put("mimeType", JsonPrimitive(att.mimeType))
-                      put("fileName", JsonPrimitive(att.fileName))
-                      put("content", JsonPrimitive(att.base64))
-                    }
-                  },
-                ),
-              )
-            }
-          }
-        val res = session.request("chat.send", params.toString())
-        val actualRunId = parseRunId(res) ?: runId
-        if (actualRunId != runId) {
-          clearPendingRun(runId)
-          armPendingRunTimeout(actualRunId)
-          synchronized(pendingRuns) {
-            pendingRuns.add(actualRunId)
-            _pendingRunCount.value = pendingRuns.size
-          }
-        }
+        val queued = session.sendChat(json, selected, text, thinking, runId, attachments)
+        check(queued.request_id == runId) { "Unexpected chat request ID" }
+        if (_sessionKey.value == sessionKey) _sessionId.value = queued.session_id
       } catch (err: Throwable) {
         clearPendingRun(runId)
         _errorText.value = err.message
@@ -204,23 +250,20 @@ class ChatController(
   }
 
   fun abort() {
-    val runIds =
-      synchronized(pendingRuns) {
-        pendingRuns.toList()
-      }
-    if (runIds.isEmpty()) return
+    val key = _sessionKey.value
+    val selected = _sessionId.value ?: key
+    if (synchronized(pendingRuns) { pendingRuns.isEmpty() }) return
     scope.launch {
-      for (runId in runIds) {
-        try {
-          val params =
-            buildJsonObject {
-              put("sessionKey", JsonPrimitive(_sessionKey.value))
-              put("runId", JsonPrimitive(runId))
-            }
-          session.request("chat.abort", params.toString())
-        } catch (_: Throwable) {
-          // best-effort
-        }
+      try {
+        val lane = session.resolveLane(json, selected) ?: return@launch
+        // Abort is lane-wide. Check ownership against the latest snapshot.
+        val active = lane.active_request_id ?: return@launch
+        if (_sessionKey.value != key || !synchronized(pendingRuns) { active in pendingRuns }) return@launch
+        val params = AbortParams(lane.lane_id)
+        session.request("chat.abort", json.encodeToString(params))
+        if (_sessionKey.value == key) clearPendingRuns()
+      } catch (err: Throwable) {
+        _errorText.value = err.message
       }
     }
   }
@@ -260,20 +303,13 @@ class ChatController(
 
     val key = _sessionKey.value
     try {
-      if (supportsChatSubscribe) {
-        try {
-          session.sendNodeEvent("chat.subscribe", """{"sessionKey":"$key"}""")
-        } catch (_: Throwable) {
-          // best-effort
-        }
-      }
-
-      val historyJson = session.request("chat.history", """{"sessionKey":"$key"}""")
-      val history = parseHistory(historyJson, sessionKey = key)
-      _messages.value = history.messages
-      _sessionId.value = history.sessionId
-      history.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }?.let { _thinkingLevel.value = it }
-
+      val lane = session.resolveLane(json, key)
+      // A new agent lane gets a session on first send. Older sessions can be read without a lane.
+      val id = if (lane == null) key else lane.session_id
+      val history = id?.let { parseHistory(session.chatHistory(json, it), key) }
+      if (_sessionKey.value != key) return
+      _messages.value = history?.messages.orEmpty()
+      _sessionId.value = history?.sessionId
       pollHealthIfNeeded(force = forceHealth)
       fetchSessions(limit = 50)
     } catch (err: Throwable) {
@@ -283,13 +319,8 @@ class ChatController(
 
   private suspend fun fetchSessions(limit: Int?) {
     try {
-      val params =
-        buildJsonObject {
-          put("includeGlobal", JsonPrimitive(true))
-          put("includeUnknown", JsonPrimitive(false))
-          if (limit != null && limit > 0) put("limit", JsonPrimitive(limit))
-        }
-      val res = session.request("sessions.list", params.toString())
+      val params = ListParams(limit?.takeIf { it > 0 })
+      val res = session.request("agents.sessions.list", json.encodeToString(params))
       _sessions.value = parseSessions(res)
     } catch (_: Throwable) {
       // best-effort
@@ -302,7 +333,7 @@ class ChatController(
     if (!force && last != null && now - last < 10_000) return
     lastHealthPollAtMs = now
     try {
-      session.request("health", null)
+      session.request("runtime.health", "{}")
       _healthOk.value = true
     } catch (_: Throwable) {
       _healthOk.value = false
@@ -311,40 +342,30 @@ class ChatController(
 
   private fun handleChatEvent(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
-    val sessionKey = payload["sessionKey"].asStringOrNull()?.trim()
-    if (!sessionKey.isNullOrEmpty() && sessionKey != _sessionKey.value) return
-
-    val runId = payload["runId"].asStringOrNull()
-    if (runId != null) {
-      val isPending =
-        synchronized(pendingRuns) {
-          pendingRuns.contains(runId)
-        }
-      if (!isPending) return
+    if (payload["event_name"].asStringOrNull() != "lane.state-changed") return
+    val data = payload["data"].asObjectOrNull() ?: return
+    val runId = data["request_id"].asStringOrNull() ?: return
+    if (!synchronized(pendingRuns) { runId in pendingRuns }) return
+    when (data["run_state"].asStringOrNull()) {
+      "error" -> _errorText.value = data["subtitle"].asStringOrNull() ?: "Chat failed"
+      "idle" -> Unit
+      else -> return
     }
-
-    val state = payload["state"].asStringOrNull()
-    when (state) {
-      "final", "aborted", "error" -> {
-        if (state == "error") {
-          _errorText.value = payload["errorMessage"].asStringOrNull() ?: "Chat failed"
+    clearPendingRun(runId)
+    pendingToolCallsById.clear()
+    publishPendingToolCalls()
+    _streamingAssistantText.value = null
+    val key = _sessionKey.value
+    val id = data["session_id"].asStringOrNull() ?: _sessionId.value ?: return
+    scope.launch {
+      try {
+        val history = parseHistory(session.chatHistory(json, id), key)
+        if (_sessionKey.value == key) {
+          _messages.value = history.messages
+          _sessionId.value = history.sessionId
         }
-        if (runId != null) clearPendingRun(runId) else clearPendingRuns()
-        pendingToolCallsById.clear()
-        publishPendingToolCalls()
-        _streamingAssistantText.value = null
-        scope.launch {
-          try {
-            val historyJson =
-              session.request("chat.history", """{"sessionKey":"${_sessionKey.value}"}""")
-            val history = parseHistory(historyJson, sessionKey = _sessionKey.value)
-            _messages.value = history.messages
-            _sessionId.value = history.sessionId
-            history.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }?.let { _thinkingLevel.value = it }
-          } catch (_: Throwable) {
-            // best-effort
-          }
-        }
+      } catch (_: Throwable) {
+        // best-effort
       }
     }
   }
@@ -439,7 +460,7 @@ class ChatController(
 
   private fun parseHistory(historyJson: String, sessionKey: String): ChatHistory {
     val root = json.parseToJsonElement(historyJson).asObjectOrNull() ?: return ChatHistory(sessionKey, null, null, emptyList())
-    val sid = root["sessionId"].asStringOrNull()
+    val sid = root["session_id"].asStringOrNull()
     val thinkingLevel = root["thinkingLevel"].asStringOrNull()
     val array = root["messages"].asArrayOrNull() ?: JsonArray(emptyList())
 
@@ -485,14 +506,6 @@ class ChatController(
       val updatedAt = obj["updatedAt"].asLongOrNull()
       val displayName = obj["displayName"].asStringOrNull()?.trim()
       ChatSessionEntry(key = key, updatedAtMs = updatedAt, displayName = displayName)
-    }
-  }
-
-  private fun parseRunId(resJson: String): String? {
-    return try {
-      json.parseToJsonElement(resJson).asObjectOrNull()?.get("runId").asStringOrNull()
-    } catch (_: Throwable) {
-      null
     }
   }
 

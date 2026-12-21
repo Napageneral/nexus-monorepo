@@ -182,14 +182,12 @@ class NodeRuntime(context: Context) {
       scope = scope,
       session = operatorSession,
       json = json,
-      supportsChatSubscribe = false,
     )
   private val talkMode: TalkModeManager by lazy {
     TalkModeManager(
       context = appContext,
       scope = scope,
       session = operatorSession,
-      supportsChatSubscribe = false,
       isConnected = { operatorConnected },
     )
   }
