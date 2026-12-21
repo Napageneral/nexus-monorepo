@@ -61,6 +61,9 @@ export async function handleStream(opts: {
 
     let event: StreamEvent | undefined;
     try {
+      if (!validate && (raw === null || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string")) {
+        throw new Error("expected a stream event object with a string type");
+      }
       event = validate ? StreamEventSchema.parse(raw) : (raw as StreamEvent);
       switch (event.type) {
         case "stream_start":

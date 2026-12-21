@@ -104,8 +104,8 @@ func Run(adapter Adapter) {
 	}
 
 	command := os.Args[1]
-	// Check for global flags (including a leading --verbose), and filter them
-	// out of the arguments passed to subcommands.
+	// argv[1] is always the operation. Scanning for verbosity enables logging
+	// even for a misplaced leading flag, but never changes the command.
 	var filteredArgs []string
 	for i, arg := range os.Args[1:] {
 		if arg == "--verbose" || arg == "-v" {
@@ -162,7 +162,7 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, "  adapter.setup.status --session-id <id> [--connection <id>]\n")
 	fmt.Fprintf(os.Stderr, "  adapter.setup.cancel --session-id <id> [--connection <id>]\n")
 	fmt.Fprintf(os.Stderr, "  <adapter-native-method> [--connection <id>] [--payload-json <json> | --payload-file <path>]\n")
-	fmt.Fprintf(os.Stderr, "\nGlobal flags:\n")
+	fmt.Fprintf(os.Stderr, "\nGlobal flags (after <operation>):\n")
 	fmt.Fprintf(os.Stderr, "  --verbose, -v                     Enable debug logging\n")
 }
 

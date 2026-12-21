@@ -3,9 +3,12 @@ package nexadapter
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +42,32 @@ func testAdapterMethod() AdapterMethod {
 		ContextHints: AdapterMethodContextHints{
 			Params: map[string]AdapterMethodContextHintValue{},
 		},
+	}
+}
+
+func TestVerboseFlagFollowsOperation(t *testing.T) {
+	// Run exits on help and unknown commands, so exercise it in a subprocess.
+	if os.Getenv("TEST_ADAPTER_CLI") == "1" {
+		os.Args = append([]string{"adapter"}, flag.Args()...)
+		Run(Adapter{Operations: AdapterOperations{AdapterInfo: func(context.Context) (*AdapterInfo, error) {
+			return &AdapterInfo{}, nil
+		}}})
+		return
+	}
+	run := func(first, second string) ([]byte, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestVerboseFlagFollowsOperation$", "--", first, second)
+		cmd.Env = append(os.Environ(), "TEST_ADAPTER_CLI=1")
+		return cmd.CombinedOutput()
+	}
+	for _, verbose := range []string{"-v", "--verbose"} {
+		help, err := run("help", verbose)
+		if err != nil || !strings.Contains(string(help), "Global flags (after <operation>)") {
+			t.Errorf("help %s should explain flag placement: %v\n%s", verbose, err, help)
+		}
+		out, err := run(verbose, "help")
+		if err == nil || !strings.Contains(string(out), "unknown command: "+verbose) {
+			t.Errorf("leading %s should be dispatched as the operation: %v\n%s", verbose, err, out)
+		}
 	}
 }
 

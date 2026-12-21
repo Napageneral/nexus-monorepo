@@ -280,9 +280,12 @@ function reviewContext(sourceInput: ReturnType<typeof fixture> | Array<ReturnTyp
           if (!review) throw new Error("record not found");
           return { record: review };
         },
-        list: async ({ platform, thread_id }: { platform: string; thread_id?: string }) => ({
+        list: async ({ platform, thread_id, offset = 0, limit = Infinity }: {
+          platform: string; thread_id?: string; offset?: number; limit?: number;
+        }) => ({
           records: [...sourceRecords, ...reviewRecords]
-            .filter((entry) => entry.platform === platform && (!thread_id || entry.thread_id === thread_id)),
+            .filter((entry) => entry.platform === platform && (!thread_id || entry.thread_id === thread_id))
+            .slice(offset, offset + limit),
         }),
       },
       record: {
@@ -367,6 +370,22 @@ test("commits an immutable reviewed workspace and replays the same operator requ
   const index = await listReviewedWorkspaces({ ...memory.ctx, params: {} } as never) as Record<string, unknown>;
   assert.equal(index.workspace_count, 1);
   assert.equal(((index.workspaces as Array<Record<string, unknown>>)[0]).workspace_key, "surewal-commercial");
+});
+
+test("replays at 10,000 reviews but refuses incomplete history before replay or revision checks", async () => {
+  const sourceRecord = fixture("source-review-limit", 1_785_000_000_000, "MOQ question");
+  const memory = reviewContext(sourceRecord);
+  const commit = (overrides = {}) =>
+    commitReviewedCohort({ ...memory.ctx, params: reviewParams(sourceRecord, overrides) } as never);
+  await commit();
+  const [record] = memory.reviewRecords;
+  memory.reviewRecords.push(...Array(9_999).fill(record));
+  assert.equal((await commit() as Record<string, unknown>).state, "review_replayed");
+
+  memory.reviewRecords.push(record);
+  await assert.rejects(commit(), /review history exceeds 10000 rows/);
+  await assert.rejects(commit({ review_idempotency_key: "review-surewal-moq-next" }), /review history exceeds 10000 rows/);
+  assert.equal(memory.ingestCalls(), 1);
 });
 
 test("requires the exact current review head and exposes divergent revisions instead of choosing one", async () => {
