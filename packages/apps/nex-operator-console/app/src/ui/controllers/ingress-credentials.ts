@@ -2,7 +2,6 @@ import type { RuntimeBrowserClient } from "../runtime.ts";
 
 export type IngressCredential = {
   id: string;
-  audience: "ingress";
   entityId: string;
   role: string;
   scopes: string[];
@@ -14,6 +13,7 @@ export type IngressCredential = {
 };
 
 type IngressCredentialsListPayload = {
+  tokens?: unknown;
   credentials?: unknown;
 };
 
@@ -68,10 +68,11 @@ function normalizeCredentials(payload: unknown): IngressCredential[] {
     return [];
   }
   const rec = payload as IngressCredentialsListPayload;
-  if (!Array.isArray(rec.credentials)) {
+  const rows = rec.tokens === undefined ? rec.credentials : rec.tokens;
+  if (!Array.isArray(rows)) {
     return [];
   }
-  return rec.credentials
+  return rows
     .filter((entry): entry is IngressCredential => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
         return false;
@@ -86,7 +87,7 @@ function normalizeCredentials(payload: unknown): IngressCredential[] {
         candidate.role.trim().length > 0
       );
     })
-    .toSorted((a, b) => b.createdAt - a.createdAt);
+    .sort((a, b) => b.createdAt - a.createdAt);
 }
 
 function revealToken(label: string, token: string) {

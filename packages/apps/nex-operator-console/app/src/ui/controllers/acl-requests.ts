@@ -9,10 +9,10 @@ export type AclPermissionRequest = {
   expiresAtMs: number;
   requesterId: string | null;
   requesterChannel: string | null;
-  kind: string | null;
+  requestType: string | null;
   toolName: string | null;
   toolCallId: string | null;
-  sessionKey: string | null;
+  sessionId: string | null;
   nexusRequestId: string | null;
   summary: string | null;
   reason: string | null;
