@@ -90,7 +90,7 @@ wait_for_runtime() {
   for attempt in $(seq 1 90); do
     if docker exec "${runtime_container}" sh -c '
       token=$(cat /run/moonsleep-load-credentials/runtime-token)
-      curl -fsS -H "Authorization: Bearer ${token}" http://127.0.0.1:18789/health >/dev/null
+      curl --connect-timeout 2 --max-time 3 -fsS -H "Authorization: Bearer ${token}" http://127.0.0.1:18789/health >/dev/null
     ' 2>/dev/null; then
       return 0
     fi
@@ -104,7 +104,7 @@ package_request() {
   local path="$1"
   docker exec "${runtime_container}" sh -c '
     token=$(cat /run/moonsleep-load-credentials/runtime-token)
-    exec curl -fsS -H "Authorization: Bearer ${token}" "http://127.0.0.1:18789$1"
+    exec curl --connect-timeout 5 --max-time 60 -fsS -H "Authorization: Bearer ${token}" "http://127.0.0.1:18789$1"
   ' sh "${path}"
 }
 
@@ -131,9 +131,9 @@ install_package() {
     --argjson size_bytes "${artifact_size}" \
     '{kind:"adapter",package_id:$package_id,version:$version,release_id:$release_id,operation_id:$operation_id,staged_artifact:{server_path:$server_path,sha256:$sha256,size_bytes:$size_bytes}}')"
 
-  docker exec "${runtime_container}" sh -c '
+  docker exec -e NEX_CURL_INSTALL_MAX_TIME "${runtime_container}" sh -c '
     token=$(cat /run/moonsleep-load-credentials/runtime-token)
-    exec curl -sS \
+    exec curl --connect-timeout 5 --max-time "${NEX_CURL_INSTALL_MAX_TIME:-900}" -sS \
       -H "Authorization: Bearer ${token}" \
       -H "Content-Type: application/json" \
       --data "$1" \
@@ -295,9 +295,9 @@ tamper_body="$(jq -nc \
   --arg sha256 "${artifact_sha256}" \
   --argjson size_bytes "${artifact_size}" \
   '{kind:"adapter",package_id:"mercury",target_version:$target_version,release_id:$release_id,operation_id:$operation_id,staged_artifact:{server_path:$server_path,sha256:$sha256,size_bytes:$size_bytes}}')"
-tamper_response="$(docker exec "${runtime_container}" sh -c '
+tamper_response="$(docker exec -e NEX_CURL_INSTALL_MAX_TIME "${runtime_container}" sh -c '
   token=$(cat /run/moonsleep-load-credentials/runtime-token)
-  curl -sS -w "\n%{http_code}" \
+  curl --connect-timeout 5 --max-time "${NEX_CURL_INSTALL_MAX_TIME:-900}" -sS -w "\n%{http_code}" \
     -H "Authorization: Bearer ${token}" \
     -H "Content-Type: application/json" \
     --data "$1" \

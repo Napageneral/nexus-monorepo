@@ -144,24 +144,27 @@ runtime_exec() {
   docker exec -e NEX_CLEANROOM_TOKEN "${runtime_container}" "$@"
 }
 
-# runtime_curl <curl arguments...>: curl inside the runtime container with the runtime token.
+# runtime_curl <max seconds> <curl arguments...>: curl inside the runtime container with the runtime token.
 runtime_curl() {
   runtime_exec sh -c '
     umask 077
     header="/tmp/.cleanroom-runtime-auth.$$"
     trap "rm -f \"${header}\"" EXIT
     printf "Authorization: Bearer %s\n" "${NEX_CLEANROOM_TOKEN}" > "${header}"
-    curl -H "@${header}" "$@"
+    max_time="$1"
+    shift
+    curl --connect-timeout 2 --max-time "$max_time" -H "@${header}" "$@"
   ' sh "$@"
 }
 
 runtime_get() {
-  runtime_curl -fsS "http://127.0.0.1:18789$1"
+  runtime_curl "${2:-60}" -fsS "http://127.0.0.1:18789$1"
 }
 
-# POST <path> <json-body>; prints the body and fails on a non-2xx status.
+# POST <path> <json-body> [max seconds]; prints the body and fails on a non-2xx status.
 runtime_post() {
-  runtime_curl -sS --fail-with-body -H "Content-Type: application/json" --data "$2" "http://127.0.0.1:18789$1"
+  runtime_curl "${3:-${NEX_CURL_REQUEST_MAX_TIME:-120}}" -sS --fail-with-body \
+    -H "Content-Type: application/json" --data "$2" "http://127.0.0.1:18789$1"
 }
 
 PG_BIN=/usr/lib/postgresql/17/bin
@@ -184,7 +187,7 @@ wait_for_postgres() {
 wait_for_runtime() {
   local attempt
   for attempt in $(seq 1 120); do
-    if runtime_get /health >/dev/null 2>&1; then
+    if runtime_get /health 3 >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -196,7 +199,7 @@ wait_for_runtime() {
 wait_for_fake_flexport() {
   local attempt
   for attempt in $(seq 1 30); do
-    if runtime_exec curl -fsS "http://127.0.0.1:${FAKE_PORT}/__fake/stats" >/dev/null 2>&1; then
+    if runtime_exec curl -fsS --connect-timeout 2 --max-time 3 "http://127.0.0.1:${FAKE_PORT}/__fake/stats" >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -376,7 +379,7 @@ echo "[cleanroom] upload and install the exact Flexport artifact"
 release_id="cleanroom-flexport-${artifact_sha256:0:16}"
 operation_id="${release_id}-install"
 artifact_name="flexport-${PACKAGE_VERSION}.tar.gz"
-upload_response="$(runtime_curl -sS --fail-with-body \
+upload_response="$(runtime_curl "${NEX_CURL_UPLOAD_MAX_TIME:-600}" -sS --fail-with-body \
   -H "Content-Type: application/octet-stream" \
   --data-binary "@/artifacts/${artifact_name}" \
   "http://127.0.0.1:18789/api/operator/packages/upload?operation_id=${operation_id}&filename=${artifact_name}")" \
@@ -390,7 +393,8 @@ install_body="$(jq -nc \
   --arg operation_id "${operation_id}" \
   --argjson staged "$(jq -c '.staged_artifact' <<<"${upload_response}")" \
   '{kind:"adapter",package_id:"flexport",version:$version,release_id:$release_id,operation_id:$operation_id,staged_artifact:{server_path:$staged.server_path,sha256:$staged.sha256,size_bytes:$staged.size_bytes}}')"
-install_response="$(runtime_post /api/operator/packages/install "${install_body}")" || fail "package install failed: ${install_response:-no response}"
+install_response="$(runtime_post /api/operator/packages/install "${install_body}" "${NEX_CURL_INSTALL_MAX_TIME:-900}")" \
+  || fail "package install failed: ${install_response:-no response}"
 jq -e --arg version "${PACKAGE_VERSION}" '.ok == true and .package_id == "flexport" and .version == $version and .status == "active"' \
   <<<"${install_response}" >/dev/null || fail "unexpected install response: ${install_response}"
 
@@ -428,7 +432,8 @@ jq -e '.processed == 2 and .failed == 0' <<<"${backfill_result}" >/dev/null \
 
 echo "[cleanroom] read the Records back with records.scan"
 scan_body="$(jq -nc --arg id "${CONNECTION_ID}" '{platform:"flexport",connection_id:$id,after_scan_sequence:0,limit:100}')"
-scan_response="$(runtime_post /runtime/operations/records.scan "${scan_body}")" || fail "records.scan failed: ${scan_response:-no response}"
+scan_response="$(runtime_post /runtime/operations/records.scan "${scan_body}" "${NEX_CURL_SCAN_MAX_TIME:-600}")" \
+  || fail "records.scan failed: ${scan_response:-no response}"
 jq -e '.ok == true and (.payload.records | length) == 2' <<<"${scan_response}" >/dev/null \
   || fail "records.scan did not return exactly two flexport Records: ${scan_response}"
 shipment_record="$(jq -c '[.payload.records[] | select(.source_record_type == "flexport_shipment_bundle")]' <<<"${scan_response}")"
@@ -497,14 +502,14 @@ document_request="$(runtime_exec node -e '
 document_body_sha256="$(jq -er '.body_sha256' <<<"${document_request}")"
 document_body_bytes="$(jq -er '.body_bytes' <<<"${document_request}")"
 (( document_body_bytes > 200 * 1024 )) || fail "the document body is not over 200 KiB: ${document_body_bytes}"
-document_response="$(runtime_curl -sS --fail-with-body -H "Content-Type: application/json" \
+document_response="$(runtime_curl "${NEX_CURL_UPLOAD_MAX_TIME:-600}" -sS --fail-with-body -H "Content-Type: application/json" \
   --data @/tmp/cleanroom-document-request.json \
   "http://127.0.0.1:18789/runtime/operations/flexport.documents.create")" \
   || fail "flexport.documents.create failed: ${document_response:-no response}"
 jq -e '.ok == true and .payload.status == "sent" and .payload.path == "/documents" and .payload.flexport_id == "DOC-2001"' \
   <<<"${document_response}" >/dev/null || fail "unexpected flexport.documents.create result: ${document_response}"
 
-fake_stats="$(runtime_exec curl -fsS "http://127.0.0.1:${FAKE_PORT}/__fake/stats")"
+fake_stats="$(runtime_exec curl -fsS --connect-timeout 5 --max-time 60 "http://127.0.0.1:${FAKE_PORT}/__fake/stats")"
 jq -e '.token_requests == 1 and .downloads.D1 == 1 and (.downloads.D3 // 0) == 0 and (.downloads.D9 // 0) == 0' <<<"${fake_stats}" >/dev/null \
   || fail "unexpected fake Flexport traffic: ${fake_stats}"
 jq -e --arg sha256 "${document_body_sha256}" --argjson bytes "${document_body_bytes}" '

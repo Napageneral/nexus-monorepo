@@ -25,6 +25,7 @@ START_RECEIPT="$RECEIPT_DIR/custom-start-response.json"
 SUBMIT_RECEIPT="$RECEIPT_DIR/custom-submit-response.json"
 
 curl --silent --show-error --fail-with-body \
+  --connect-timeout 5 --max-time "${NEX_CURL_REQUEST_MAX_TIME:-120}" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   --data '{"adapter":"borden-fedex","authMethodId":"borden_fedex_external_capture","automaticActivation":false}' \
@@ -39,6 +40,7 @@ REQUEST="$(jq -cn \
   '{adapter:"borden-fedex",sessionId:$session_id,automaticActivation:false,payload:{account_id:"borden-production",account_label:"Borden FedEx Billing",source_custody_ref:"private://borden-fedex/artifacts",confirm_read_only_source:"REGISTER_BORDEN_FEDEX_EXTERNAL_CAPTURE_READ_ONLY"}}')"
 
 curl --silent --show-error --fail-with-body \
+  --connect-timeout 5 --max-time "${NEX_CURL_REQUEST_MAX_TIME:-120}" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   --data "$REQUEST" \

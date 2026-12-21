@@ -72,6 +72,7 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"
 unset TOKEN
 
 curl --silent --show-error --fail-with-body \
+  --connect-timeout 5 --max-time "${NEX_CURL_UPLOAD_MAX_TIME:-600}" \
   -H "@$AUTH_HEADER_FILE" \
   -H "Content-Type: application/octet-stream" \
   --data-binary "@$ARTIFACT" \
@@ -94,6 +95,7 @@ REQUEST="$(jq -cn \
   '{kind:"adapter",package_id:"flexport",version:"0.1.2",release_id:$release_id,operation_id:$operation_id,staged_artifact:{server_path:$server_path,sha256:$sha256,size_bytes:$size_bytes}}')"
 
 curl --silent --show-error --fail-with-body \
+  --connect-timeout 5 --max-time "${NEX_CURL_INSTALL_MAX_TIME:-900}" \
   -H "@$AUTH_HEADER_FILE" \
   -H "Content-Type: application/json" \
   --data "$REQUEST" \

@@ -248,7 +248,7 @@ wait_for_runtime() {
     fi
     if docker exec "${runtime_container}" sh -c '
       token=$(cat /run/moonsleep-load-credentials/runtime-token)
-      curl -fsS -H "Authorization: Bearer ${token}" \
+      curl --connect-timeout 2 --max-time 3 -fsS -H "Authorization: Bearer ${token}" \
         http://127.0.0.1:18789/health >/dev/null
     ' 2>/dev/null; then
       return 0
@@ -280,9 +280,9 @@ install_app() {
     --arg app_id "moonsleep-partner-desk" \
     --arg package_ref "${package_dir}" \
     '{appId:$app_id,packageRef:$package_ref}')"
-  response="$(docker exec "${runtime_container}" sh -c '
+  response="$(docker exec -e NEX_CURL_INSTALL_MAX_TIME "${runtime_container}" sh -c '
     token=$(cat /run/moonsleep-load-credentials/runtime-token)
-    exec curl -sS -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" \
+    exec curl --connect-timeout 5 --max-time "${NEX_CURL_INSTALL_MAX_TIME:-900}" -sS -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" \
       --data "$1" http://127.0.0.1:18789/api/apps/install
   ' sh "${body}")"
   jq -e \

@@ -64,6 +64,7 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"
 unset TOKEN
 
 curl --silent --show-error --fail-with-body \
+  --connect-timeout 5 --max-time "${NEX_CURL_REQUEST_MAX_TIME:-120}" \
   -H "@$AUTH_HEADER_FILE" \
   -H "Content-Type: application/json" \
   --data "@$BODY_FILE" \

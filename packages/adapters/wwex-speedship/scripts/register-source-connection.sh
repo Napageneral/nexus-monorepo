@@ -25,6 +25,7 @@ START_RECEIPT="$RECEIPT_DIR/custom-start-response.json"
 SUBMIT_RECEIPT="$RECEIPT_DIR/custom-submit-response.json"
 
 curl --silent --show-error --fail-with-body \
+  --connect-timeout 5 --max-time "${NEX_CURL_REQUEST_MAX_TIME:-120}" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   --data '{"adapter":"wwex-speedship","authMethodId":"wwex_speedship_external_capture","automaticActivation":false}' \
@@ -39,6 +40,7 @@ REQUEST="$(jq -cn \
   '{adapter:"wwex-speedship",sessionId:$session_id,automaticActivation:false,payload:{account_id:"moonsleep-production",account_label:"WWEX SpeedShip Invoices",source_custody_ref:"private://wwex-speedship/artifacts",confirm_read_only_source:"REGISTER_WWEX_SPEEDSHIP_EXTERNAL_CAPTURE_READ_ONLY"}}')"
 
 curl --silent --show-error --fail-with-body \
+  --connect-timeout 5 --max-time "${NEX_CURL_REQUEST_MAX_TIME:-120}" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   --data "$REQUEST" \

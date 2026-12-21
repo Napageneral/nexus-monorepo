@@ -108,7 +108,7 @@ package_get() {
   local package_id="$2"
   docker exec "${runtime_container}" sh -c '
     token=$(cat /run/moonsleep-load-credentials/runtime-token)
-    exec curl -sS \
+    exec curl --connect-timeout 5 --max-time 60 -sS \
       -H "Authorization: Bearer ${token}" \
       "http://127.0.0.1:18789/api/operator/packages/$1/$2"
   ' sh "${package_class}" "${package_id}"
@@ -142,9 +142,9 @@ install_package() {
     --arg sha256 "${sha256}" \
     --argjson size_bytes "${size_bytes}" \
     '{kind:$package_class,package_id:$package_id,version:$version,release_id:$release_id,operation_id:$operation_id,staged_artifact:{server_path:$server_path,sha256:$sha256,size_bytes:$size_bytes}}')"
-  response="$(docker exec "${runtime_container}" sh -c '
+  response="$(docker exec -e NEX_CURL_INSTALL_MAX_TIME "${runtime_container}" sh -c '
     token=$(cat /run/moonsleep-load-credentials/runtime-token)
-    exec curl -sS \
+    exec curl --connect-timeout 5 --max-time "${NEX_CURL_INSTALL_MAX_TIME:-900}" -sS \
       -H "Authorization: Bearer ${token}" \
       -H "Content-Type: application/json" \
       --data "$1" \
@@ -193,7 +193,7 @@ wait_for_runtime() {
   for attempt in $(seq 1 90); do
     if docker exec "${runtime_container}" sh -c '
       token=$(cat /run/moonsleep-load-credentials/runtime-token)
-      curl -fsS -H "Authorization: Bearer ${token}" http://127.0.0.1:18789/health >/dev/null
+      curl --connect-timeout 2 --max-time 3 -fsS -H "Authorization: Bearer ${token}" http://127.0.0.1:18789/health >/dev/null
     ' 2>/dev/null; then
       return 0
     fi
