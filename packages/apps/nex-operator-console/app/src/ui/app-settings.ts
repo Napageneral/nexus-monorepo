@@ -1,6 +1,6 @@
 import type { NexusApp } from "./app.ts";
 import type { AgentsListResult } from "./types.ts";
-import { refreshChat } from "./app-chat.ts";
+import { refreshChat } from "./app-chat-refresh.js";
 import {
   startLogsPolling,
   stopLogsPolling,
