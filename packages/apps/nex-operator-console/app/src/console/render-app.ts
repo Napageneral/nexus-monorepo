@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import type { NexusApp } from "../ui/app.ts";
 import type { AppViewState } from "../ui/app-view-state.ts";
 import { icons } from "../ui/icons.ts";
 import { loadAgents, createAgent, deriveAgentWorkspaceBindingId } from "../ui/controllers/agents.ts";
@@ -96,22 +97,17 @@ function flattenMemorySearchResult(result: AppViewState["memorySearchResult"]) {
       id: entity.id,
       kind: "entity",
       text: entity.name || entity.id,
-      score: entity.score,
       entity_id: entity.id,
     })),
     ...(result.facts ?? []).map((fact) => ({
       id: fact.id,
       kind: "fact",
-      text: [fact.subject, fact.predicate, fact.object].filter(Boolean).join(" -> ") || fact.id,
-      score: fact.score,
-      entity_id: undefined,
+      text: fact.text || fact.id,
     })),
     ...(result.observations ?? []).map((observation) => ({
       id: observation.id,
       kind: "observation",
-      text: observation.text,
-      score: observation.score,
-      entity_id: observation.entity_id,
+      text: observation.output_text ?? observation.id,
     })),
   ];
 }
@@ -613,7 +609,9 @@ function renderSettingsPage(state: AppViewState) {
 }
 
 // ─── Main render ─────────────────────────────────────────────────────
-export function renderConsoleApp(state: AppViewState) {
+export function renderConsoleApp(
+  state: AppViewState & { scheduleQueueEntries?: NexusApp["scheduleQueueEntries"] },
+) {
   const activeTab = resolveConsoleTab(state);
   const basePath = (state as any).basePath ?? "";
   const isSettings = activeTab === "settings";
@@ -846,7 +844,7 @@ export function renderConsoleApp(state: AppViewState) {
             createdAt: Date.parse(job.created_at),
           })),
           definitionsLoading: state.scheduleLoading,
-          queueItems: (state.scheduleQueueEntries ?? []).map((entry: any) => ({
+          queueItems: (state.scheduleQueueEntries ?? []).map((entry) => ({
             id: entry.id ?? "",
             jobId: entry.job_definition_id ?? "",
             state: entry.queue_status ?? "unknown",
