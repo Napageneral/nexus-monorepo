@@ -220,7 +220,7 @@ function renderLiveTab(props: MonitorPageProps) {
 
     ${filtered.length === 0 ? html`
       <div class="console-card" style="text-align: center; padding: var(--console-space-8);">
-        ${icons.activity ?? nothing}
+        <div class="console-empty-icon" style="margin: 0 auto;">${icons.activity}</div>
         <p class="console-muted" style="margin-top: var(--console-space-3); font-size: var(--console-text-sm);">
           No operations yet. Operations will appear here as agents and clients interact with the runtime.
         </p>

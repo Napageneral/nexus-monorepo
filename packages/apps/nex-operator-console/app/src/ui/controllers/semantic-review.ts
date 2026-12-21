@@ -50,8 +50,8 @@ function readReviewUrlState(): ReviewUrlState {
   }
   const url = new URL(window.location.href);
   return {
-    batchId: url.searchParams.get("memory_batch"),
-    itemId: url.searchParams.get("memory_item"),
+    batchId: url.searchParams.get("memory_batch")?.trim() || null,
+    itemId: url.searchParams.get("memory_item")?.trim() || null,
     reviewActive: url.searchParams.get("memory_tab") === "review",
   };
 }
@@ -459,7 +459,7 @@ export async function loadSemanticReviewBatches(
       (options.keepSelection ? state.semanticReviewSelectedBatchId : null) ??
       urlState.batchId;
     const selectedBatch =
-      (requestedBatchId && batches.find((batch) => batch.id === requestedBatchId)) ??
+      batches.find((batch) => batch.id === requestedBatchId) ??
       batches.find((batch) => !batch.completed) ??
       batches[0] ??
       null;
@@ -519,8 +519,7 @@ export async function loadSemanticReviewBatch(
       (options.keepItemSelection ? state.semanticReviewSelectedItemId : null) ??
       readReviewUrlState().itemId;
     const selectedItem =
-      (requestedItemId && items.find((item) => item.id === requestedItemId)) ??
-      firstUndecided(items);
+      items.find((item) => item.id === requestedItemId) ?? firstUndecided(items);
     state.semanticReviewSelectedItemId = selectedItem?.id ?? null;
     writeReviewUrlState(true, batchId, selectedItem?.id ?? null);
     if (selectedItem) {
@@ -608,7 +607,7 @@ export async function loadSemanticReviewItem(
   }
 }
 
-function decodeBase64(value: string): Uint8Array {
+function decodeBase64(value: string) {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
