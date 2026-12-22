@@ -81,8 +81,9 @@ Repeated content therefore reuses the same revision identity while changed
 provider content creates a new immutable revision.
 
 Backfill uses the requested transaction/statement start date. Monitoring polls
-every five minutes, replays the prior 24 hours on start, and advances only after
-a complete successful capture.
+every five minutes, replays the prior 30 days on start, and advances only after
+a complete successful capture. Mercury filters transactions by creation time, so
+the replay is how a payment that posts or comes back days later is recorded.
 
 ## Fact and observation projection
 
