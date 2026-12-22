@@ -103,7 +103,7 @@ func mercuryProjection() *nexadapter.AdapterProjection {
 		},
 		Monitor: &nexadapter.AdapterProjectionSync{
 			Supported: true,
-			Strategy:  "five-minute bounded polling with a 24-hour replay window and content-addressed idempotency",
+			Strategy:  "five-minute bounded polling with a 30-day replay window and content-addressed idempotency",
 			Cursor:    "successful capture time with transaction replay from the prior cursor",
 		},
 		Routing: &nexadapter.AdapterProjectionRouting{
