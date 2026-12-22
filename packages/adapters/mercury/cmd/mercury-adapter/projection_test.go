@@ -441,7 +441,7 @@ func TestPrimaryProjectionFetchesAllCanonicalReadFamilies(t *testing.T) {
 		context.Background(),
 		testMercuryClient(server, rolePrimaryRead),
 		time.Date(2026, 7, 21, 0, 0, 0, 0, time.UTC),
-		time.Time{},
+		time.Date(2026, 7, 23, 0, 0, 0, 0, time.UTC),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -463,6 +463,49 @@ func TestPrimaryProjectionFetchesAllCanonicalReadFamilies(t *testing.T) {
 	}
 	if len(records) != 12 {
 		t.Fatalf("records = %d, want six revisions and six receipts", len(records))
+	}
+}
+
+func TestMonitorRereadsThirtyDaysOfTransactionsWhenItStarts(t *testing.T) {
+	starts := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/accounts", "/credit":
+			_, _ = writer.Write([]byte(`{"accounts":[],"page":{"nextPage":null}}`))
+		case "/transactions":
+			starts <- request.URL.Query().Get("start")
+			_, _ = writer.Write([]byte(`{"transactions":[],"page":{"nextPage":null}}`))
+		case "/recipients":
+			_, _ = writer.Write([]byte(`{"recipients":[],"page":{"nextPage":null}}`))
+		case "/request-send-money":
+			_, _ = writer.Write([]byte(`{"requests":[],"page":{"nextPage":null}}`))
+		default:
+			t.Errorf("unexpected path %s", request.URL.Path)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	want := time.Now().UTC().AddDate(0, 0, -30)
+	// The first poll ends the monitor, so it reads once and stops.
+	err := mercuryMonitor(
+		nexadapter.AdapterContext[*mercuryClient]{
+			Context:      ctx,
+			ConnectionID: "primary",
+			Client:       testMercuryClient(server, rolePrimaryRead),
+		},
+		func(any) { cancel() },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := time.Parse(time.RFC3339, <-starts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Before(want.Add(-time.Minute)) || start.After(want.Add(time.Minute)) {
+		t.Fatalf("transaction start = %s, want about %s", start, want)
 	}
 }
 

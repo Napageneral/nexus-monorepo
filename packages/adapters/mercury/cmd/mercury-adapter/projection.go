@@ -19,7 +19,7 @@ import (
 const (
 	mercuryMonitorInterval      = 5 * time.Minute
 	mercuryMonitorErrorBackoff  = 1 * time.Minute
-	mercuryMonitorReplayWindow  = 24 * time.Hour
+	mercuryMonitorReplayWindow  = 30 * 24 * time.Hour // Mercury lists by creation time. Only this replay sees a later post or return.
 	mercuryProjectionPageLimit  = 100
 	mercuryProjectionPageSize   = 1000
 	mercuryCaptureContract      = "nex_mercury_api_capture_v1"
