@@ -336,9 +336,7 @@ export async function runMoonSleepMainSessionTurn(
       if (!existing) {
         throw error;
       }
-      if (existing.sessionId && existing.sessionId !== sessionId) {
-        sessionId = existing.sessionId;
-      }
+      if (existing.sessionId !== sessionId) throw new Error("Unexpected Supply turn holder");
       ctx.log.warn(
         `supply turn ${idempotencyKey} was admitted by an earlier attempt (run ${existing.id}, ${existing.status}); waiting on it`,
       );

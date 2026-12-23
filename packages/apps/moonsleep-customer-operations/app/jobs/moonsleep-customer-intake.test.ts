@@ -328,7 +328,7 @@ describe("MoonSleep continuous customer intake", () => {
     const withoutBuilder = intakeContext(record);
     withoutBuilder.job.config = {
       loop_actor_entity_id: "entity-agent",
-      skip_situation_dispatch: true,
+      skip_inactive_situation_dispatch: true,
     };
     await expect(execute(withoutBuilder)).resolves.toMatchObject({
       admitted: true,
@@ -1046,7 +1046,7 @@ it("resumes only the cursor owner after a lost dispatch acknowledgement", async 
     situation_job_replayed: true,
   });
   ctx.run.id = "another-run";
-  ctx.job.config = { loop_actor_entity_id: "agent-b", skip_situation_dispatch: true };
+  ctx.job.config = { loop_actor_entity_id: "agent-b", skip_inactive_situation_dispatch: true };
   await expect(execute(ctx)).resolves.toMatchObject({
     admitted: false,
     existing_situation_run_id: "accepted",
@@ -1056,14 +1056,14 @@ it("resumes only the cursor owner after a lost dispatch acknowledgement", async 
 
 it("refuses to skip dispatch without a durable actor", async () => {
   const ctx = intakeContext();
-  ctx.job.config = { skip_situation_dispatch: true };
+  ctx.job.config = { skip_inactive_situation_dispatch: true };
   await expect(execute(ctx)).rejects.toThrow("requires a loop actor");
   expect(ctx.invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
 });
 
 it("reads back a committed cursor after losing the create response", async () => {
   const ctx = intakeContext();
-  ctx.job.config = { loop_actor_entity_id: "agent-a", skip_situation_dispatch: true };
+  ctx.job.config = { loop_actor_entity_id: "agent-a", skip_inactive_situation_dispatch: true };
   const invoke = vi.mocked(ctx.invoke);
   const original = invoke.getMockImplementation()!;
   let creates = 0;

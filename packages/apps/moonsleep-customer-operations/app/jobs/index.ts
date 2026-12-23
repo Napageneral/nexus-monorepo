@@ -1,20 +1,20 @@
-import { scopedInvoke, validateRuntimeWork, work, type JobName } from "../hooks/runtime-work.js";
 import type { JobScriptContext, Row } from "./runtime.js";
-import {
-  executeMoonSleepCustomerIntake,
-  executeMoonSleepCustomerSituation,
-} from "./moonsleep-customer-intake.js";
-import { executeMoonSleepCustomerInvestigation } from "./moonsleep-customer-investigation.js";
-import { executeMoonSleepCustomerWatch } from "./moonsleep-customer-watch.js";
-import { executeMoonSleepCustomerCloseLoops } from "./moonsleep-customer-close-loops.js";
-import { executeMoonSleepCustomerDailyReview } from "./moonsleep-customer-daily-review.js";
-import { executeMoonSleepCustomerDigestPoll } from "./moonsleep-customer-digest-poll.js";
-import { executeMoonSleepCustomerShopifyPoll } from "./moonsleep-customer-shopify-poll.js";
+import { scopedInvoke, validateRuntimeWork, work, type JobName } from "../hooks/runtime-work.js";
 import {
   executeMoonSleepCustomerAgentDraft,
   executeMoonSleepCustomerAgentEvents,
   executeMoonSleepCustomerAgentTurn,
 } from "./moonsleep-customer-agent.js";
+import { executeMoonSleepCustomerCloseLoops } from "./moonsleep-customer-close-loops.js";
+import { executeMoonSleepCustomerDailyReview } from "./moonsleep-customer-daily-review.js";
+import { executeMoonSleepCustomerDigestPoll } from "./moonsleep-customer-digest-poll.js";
+import {
+  executeMoonSleepCustomerIntake,
+  executeMoonSleepCustomerSituation,
+} from "./moonsleep-customer-intake.js";
+import { executeMoonSleepCustomerInvestigation } from "./moonsleep-customer-investigation.js";
+import { executeMoonSleepCustomerShopifyPoll } from "./moonsleep-customer-shopify-poll.js";
+import { executeMoonSleepCustomerWatch } from "./moonsleep-customer-watch.js";
 
 const handlers: Record<JobName, (ctx: JobScriptContext) => Promise<Row>> = {
   "moonsleep.customer_operations.intake_v1": executeMoonSleepCustomerIntake,
@@ -65,7 +65,7 @@ export default async function execute(ctx: JobScriptContext): Promise<Row> {
     throw new Error("derived record access refused");
   };
   return handlers[name]({
-    job: { ...job, config: { ...defaults, ...job.config } },
+    job: { ...job, config: job.config },
     input,
     run,
     execution,

@@ -1,8 +1,5 @@
 import { isAuthErrorMessage } from "./auth-error.js";
-import { MOONSLEEP_SUPPLY_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
-import { sessionAccess, type SessionAccess, type JobScriptContext } from "./runtime.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
-import { runMoonSleepMainSessionTurn } from "./session-turn.js";
 import {
   inputsLine,
   readMoonSleepSupplyInputs,
@@ -39,6 +36,9 @@ import {
 import { loopActorEntityId } from "./operations-loops-contract.js";
 import { updateLoopState } from "./operations-loops.js";
 import { asObject, asString, asArray, nonRetryable } from "./operations-values.js";
+import { MOONSLEEP_SUPPLY_OPERATIONS_INSPECT_OPERATION_ID } from "./runtime.js";
+import { sessionAccess, type SessionAccess, type JobScriptContext } from "./runtime.js";
+import { runMoonSleepMainSessionTurn } from "./session-turn.js";
 
 /**
  * The Supply Chain agent's turn: one sealed Situation in, one decision out. The turn runs in the
@@ -702,6 +702,12 @@ export function normalizeMoonSleepSupplyEnvelope(envelope: Record<string, unknow
   const fittedFacts = fitFactsToFeed(facts);
   // Projected, never spread: the runtime output carries no field named `kind` (the model's word
   // stays inside the raw envelope); the ledger reads `proposal_type`.
+  for (const value of asArray(envelope.proposals)) {
+    const row = asObject(value);
+    if (row.proposal_type != null && row.kind != null && row.proposal_type !== row.kind) {
+      throw new Error("Conflicting Supply proposal labels");
+    }
+  }
   const proposals = asArray(envelope.proposals)
     .map((row) => asObject(row))
     .filter((row) => asString(row.summary))
@@ -1285,6 +1291,6 @@ async function recordTurnOnLoop(
     ctx.log.warn(
       `supply turn loop bookkeeping failed for ${params.loopId} (run ${params.runId}): ${message}`,
     );
-    return { loop_id: params.loopId, error: message };
+    throw error;
   }
 }

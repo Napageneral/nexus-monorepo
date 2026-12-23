@@ -1,12 +1,12 @@
-import { MOONSLEEP_CUSTOMER_INVESTIGATION_RUNTIME_METHOD_ALLOWLIST as INVESTIGATE } from "../jobs/moonsleep-customer-investigation.js";
-import { INTERNAL_MOONSLEEP_CUSTOMER_INVESTIGATION_JOB_ID } from "../jobs/moonsleep-customer-investigation-contract.js";
+import type { JobScriptContext, Row } from "../jobs/runtime.js";
+import manifest from "../app.nexus.json" with { type: "json" };
 import { MOONSLEEP_CUSTOMER_CLOSE_LOOPS_RUNTIME_METHOD_ALLOWLIST as CLOSE } from "../jobs/moonsleep-customer-close-loops.js";
 import { MOONSLEEP_CUSTOMER_DIGEST_POLL_RUNTIME_METHOD_ALLOWLIST as DIGEST } from "../jobs/moonsleep-customer-digest-poll.js";
+import { INTERNAL_MOONSLEEP_CUSTOMER_INVESTIGATION_JOB_ID } from "../jobs/moonsleep-customer-investigation-contract.js";
+import { MOONSLEEP_CUSTOMER_INVESTIGATION_RUNTIME_METHOD_ALLOWLIST as INVESTIGATE } from "../jobs/moonsleep-customer-investigation.js";
 import { MOONSLEEP_CUSTOMER_SHOPIFY_POLL_RUNTIME_METHOD_ALLOWLIST as SHOPIFY } from "../jobs/moonsleep-customer-shopify-poll.js";
 import { MOONSLEEP_CUSTOMER_WATCH_RUNTIME_METHOD_ALLOWLIST as WATCH_BASE } from "../jobs/moonsleep-customer-watch.js";
 import { LOOP_RUNTIME_METHODS } from "../jobs/operations-loops.js";
-import manifest from "../app.nexus.json" with { type: "json" };
-import type { JobScriptContext, Row } from "../jobs/runtime.js";
 import { MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID as INSPECT } from "../jobs/runtime.js";
 
 export const work = manifest.definitions.runtimeWork;
@@ -100,7 +100,7 @@ export function validateRuntimeWork(plan = work): void {
     }
     const key = name as JobName;
     if (
-      !same(job.runtime_method_allowlist, grants[key]) ||
+      !same(job.runtime_method_allowlist, [...grants[key], ...(host[key] ?? [])]) ||
       !same("required_host_methods" in job ? job.required_host_methods : [], host[key] ?? []) ||
       !same(
         "derived_records" in job ? job.derived_records : [],
@@ -123,10 +123,7 @@ export async function preserveRuntimeWork(ctx: { app: { id: string }; abortSigna
 
 export function scopedInvoke(name: JobName, ctx: JobScriptContext): JobScriptContext["invoke"] {
   const job = work.jobs[name];
-  const methods = new Set([
-    ...job.runtime_method_allowlist,
-    ...("required_host_methods" in job ? job.required_host_methods : []),
-  ]);
+  const methods = new Set<string>(job.runtime_method_allowlist);
   const config = ctx.job.config;
   if (name === WATCH && !config.situation_job_id) {
     methods.delete("jobs.invoke");

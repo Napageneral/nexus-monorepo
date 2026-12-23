@@ -48,8 +48,10 @@ export async function verifyInertMailWork(ctx: HookContext): Promise<void> {
   const seen = new Set<string>();
   const limit = 1000;
   for (let offset = 0; offset < 20 * limit; offset += limit) {
-    const jobs = rows(await ctx.nex.jobs.list({ limit, offset }), "jobs");
-    if (!jobs.length) return;
+    const page = (await ctx.nex.jobs.list({ limit, offset })) as Row;
+    const jobs = rows(page, "jobs");
+    const full = ((page?.payload ?? page) as Row)?.page_full;
+    if (typeof full !== "boolean") throw new Error("Incomplete jobs page");
     for (const { name, id } of jobs) {
       if (typeof name !== "string" || !name) throw new Error("Invalid Nex job name");
       if (!Object.hasOwn(mailJobs, name)) continue;
@@ -66,6 +68,7 @@ export async function verifyInertMailWork(ctx: HookContext): Promise<void> {
         throw new Error(`Enabled trigger on ${name}. Existing owner left unchanged.`);
       }
     }
+    if (!full) return;
   }
   throw new Error("Incomplete mail job census at page bound");
 }

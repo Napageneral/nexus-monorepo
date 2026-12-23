@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { sessionAccess, type JobScriptContext } from "./runtime.js";
 import { turnInputsSnapshot } from "./moonsleep-supply-agent.js";
+import { sessionAccess, type JobScriptContext } from "./runtime.js";
 
 const binding = {
   id: "session:moonsleep-supply-operations:main",
@@ -46,7 +46,7 @@ it("refuses missing listings and foreign sessions returned by the owner", async 
 it("never replaces a corrupt snapshot with a fresh read", async () => {
   const read = vi.fn();
   const invoke = vi.fn().mockResolvedValueOnce({ inputs: { stalled: [] } });
-  await expect(turnInputsSnapshot(context(invoke), read)).rejects.toThrow("Invalid supply inputs");
+  await expect(turnInputsSnapshot(context(invoke), read)).rejects.toThrow("Invalid Supply inputs");
   expect(read).not.toHaveBeenCalled();
   expect(invoke).toHaveBeenCalledTimes(1);
 });

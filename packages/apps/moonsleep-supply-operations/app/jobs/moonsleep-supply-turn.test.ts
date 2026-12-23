@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionAccess } from "./runtime.js";
-import { runMoonSleepMainSessionTurn } from "./session-turn.js";
 import type { JobScriptContext } from "./runtime.js";
-import { INTERNAL_MOONSLEEP_SUPPLY_TURN_JOB_NAME } from "./moonsleep-supply-turn-contract.js";
 import { canonicalJsonSha256 } from "./canonical-json.js";
 import { inputsLine, readMoonSleepSupplyInputs } from "./moonsleep-supply-inputs.js";
+import { INTERNAL_MOONSLEEP_SUPPLY_TURN_JOB_NAME } from "./moonsleep-supply-turn-contract.js";
 import {
   buildMoonSleepSupplyTurnPrompt,
   factValue,
@@ -16,6 +15,7 @@ import {
   parseMoonSleepSupplyTurnEnvelope,
   parseSupplyGuidance,
 } from "./moonsleep-supply-turn.js";
+import { runMoonSleepMainSessionTurn } from "./session-turn.js";
 
 const recordId = `record_${"a".repeat(64)}`;
 const earlierRecordId = `record_${"b".repeat(64)}`;
@@ -305,17 +305,25 @@ function turnContext(
 
 describe("MoonSleep supply turn", () => {
   it("resends once after worker loss and binds the reply to the original marker", async () => {
-    const { ctx, invoke } = turnContext({}, {
-      runs: { failed: [{ status: " failed ", input: { request_id: " child " }, error: " lease_lost " }] },
-    });
+    const { ctx, invoke } = turnContext(
+      {},
+      {
+        runs: {
+          failed: [{ status: " failed ", input: { request_id: " child " }, error: " lease_lost " }],
+        },
+      },
+    );
     const message = {
       role: " assistant ",
       __nexus: { turn_id: " turn-2 " },
       content: [null, [], { text: 42 }, { text: "  ready " }, { text: " now  " }],
     };
-    const history = vi.fn().mockResolvedValueOnce({ messages: [null, []] }).mockResolvedValue({
-      messages: [{ role: "user", text: "Run child.", turn_id: "turn-2" }, message],
-    });
+    const history = vi
+      .fn()
+      .mockResolvedValueOnce({ messages: [null, []] })
+      .mockResolvedValue({
+        messages: [{ role: "user", text: "Run child.", turn_id: "turn-2" }, message],
+      });
     ctx.invoke = (method, params) =>
       method === "agents.sessions.history" ? history() : invoke(method, params);
     const result = await runMoonSleepMainSessionTurn(ctx, {
@@ -346,7 +354,9 @@ describe("MoonSleep supply turn", () => {
       message: "supply turn requires a sealed situation",
       retryable: false,
     });
-    await expect(result).rejects.toSatisfy((error) => Object.getPrototypeOf(error) === Error.prototype);
+    await expect(result).rejects.toSatisfy(
+      (error) => Object.getPrototypeOf(error) === Error.prototype,
+    );
     expect(ctx.invoke).not.toHaveBeenCalled();
   });
 
@@ -707,7 +717,7 @@ describe("MoonSleep supply turn", () => {
   it("reports an unparseable reply as a pending proposal without a decision, never as a crash", async () => {
     const { ctx } = turnContext(
       { situation, situation_digest: situationDigest },
-      { reply: "I read the thread; the invoice looks fine to pay.", loopFailure: true },
+      { reply: "I read the thread; the invoice looks fine to pay." },
     );
     const output = await executeMoonSleepSupplyTurn(ctx, {
       store: fakeStore().store,
@@ -718,8 +728,19 @@ describe("MoonSleep supply turn", () => {
     expect(proposal.envelope).toBeNull();
     expect(String(proposal.envelope_parse_error)).toContain("not JSON");
     expect(proposal.narrative).toBe("I read the thread; the invoice looks fine to pay.");
-    // Loop bookkeeping that failed is reported on the output, not thrown.
-    expect(output.loop).toMatchObject({ loop_id: situation.loop_id, error: "graph unavailable" });
+  });
+
+  it("propagates a failed loop update", async () => {
+    const { ctx } = turnContext(
+      { situation, situation_digest: situationDigest },
+      { reply: "pending", loopFailure: true },
+    );
+    await expect(
+      executeMoonSleepSupplyTurn(ctx, {
+        store: fakeStore().store,
+        wait: async () => undefined,
+      }),
+    ).rejects.toThrow("graph unavailable");
   });
 
   it("refuses a Situation whose digest does not match its payload", async () => {

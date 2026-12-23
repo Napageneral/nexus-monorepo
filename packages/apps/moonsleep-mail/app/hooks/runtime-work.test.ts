@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import manifest from "../app.nexus.json" with { type: "json" };
-import install from "./install.js";
 import activate from "./activate.js";
 import deactivate from "./deactivate.js";
-import upgrade from "./upgrade.js";
+import install from "./install.js";
 import uninstall from "./uninstall.js";
+import upgrade from "./upgrade.js";
 
 const names = Object.keys(manifest.definitions.mailJobs);
 const classifier = "moonsleep.communications.gmail_classifier_v1";
@@ -36,7 +36,10 @@ function fixture() {
     jobs: {
       list: vi.fn(
         async ({ offset }: Record<string, unknown>): Promise<unknown> => ({
-          payload: { jobs: offset === 0 ? [{ name: "other" }] : offset === 1000 ? jobs : [] },
+          payload: {
+            page_full: Number(offset) < 2000,
+            jobs: offset === 0 ? [{ name: "other" }] : offset === 1000 ? jobs : [],
+          },
         }),
       ),
     },
@@ -49,7 +52,7 @@ function fixture() {
 describe("inert lifecycle", () => {
   it("registers nothing on a fresh install or activation", async () => {
     const { ctx } = fixture();
-    ctx.nex.jobs.list.mockResolvedValue({ jobs: [] });
+    ctx.nex.jobs.list.mockResolvedValue({ page_full: false, jobs: [] });
     await install(ctx);
     await activate(ctx);
     expect(ctx.nex.events.subscriptions.list).not.toHaveBeenCalled();
@@ -98,7 +101,7 @@ describe("inert lifecycle", () => {
     const { ctx, state } = fixture();
     state.jobs.push({ ...state.jobs[0], id: "duplicate" });
     await expect(install(ctx)).rejects.toThrow("Ambiguous");
-    ctx.nex.jobs.list.mockResolvedValue({ jobs: [{ name: "unrelated" }] });
+    ctx.nex.jobs.list.mockResolvedValue({ page_full: true, jobs: [{ name: "unrelated" }] });
     await expect(install(ctx)).rejects.toThrow("page bound");
     ctx.nex.jobs.list.mockResolvedValue({});
     await expect(upgrade(ctx)).rejects.toThrow("Invalid Nex jobs");
