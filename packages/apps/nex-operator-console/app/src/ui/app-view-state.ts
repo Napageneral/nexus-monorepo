@@ -1,5 +1,4 @@
 import type { EventLogEntry } from "./app-events.ts";
-import type { CompactionStatus } from "./app-tool-stream.ts";
 import type { AclPermissionRequest } from "./controllers/acl-requests.ts";
 import type { InstalledApp, InstalledAppMethod } from "./controllers/apps.ts";
 import type {
@@ -18,19 +17,13 @@ import type {
   RecordsEntry,
   RecordsSearchEntry,
 } from "./controllers/records.ts";
-import type { AutomationMeeseeksEntry } from "./controllers/schedules.ts";
-import type { SkillMessage } from "./controllers/skills.ts";
 import type { Tab } from "./navigation.ts";
 import type { RuntimeBrowserClient, RuntimeHelloOk } from "./runtime.ts";
 import type { UiSettings } from "./storage.ts";
 import type { ThemeTransitionContext } from "./theme-transition.ts";
 import type { ThemeMode } from "./theme.ts";
 import type {
-  AgentsListResult,
-  AgentsFilesListResult,
-  AgentIdentityResult,
   ChannelsStatusSnapshot,
-  ConversationsListResult,
   ConfigSnapshot,
   ConfigUiHints,
   JobDefinition,
@@ -42,29 +35,9 @@ import type {
   LogLevel,
   NostrProfile,
   PresenceEntry,
-  MemoryReviewEpisode,
-  MemoryReviewEpisodeDetail,
-  MemoryReviewEpisodeOutputs,
-  MemoryReviewEntityDetail,
-  MemoryReviewFactDetail,
-  MemoryReviewObservationDetail,
-  MonitorOperation,
-  MonitorOperationsStatsResult,
-  MemoryReviewQualityBucket,
-  MemoryReviewQualityItemsResult,
-  MemoryReviewQualitySummary,
-  MemoryReviewRun,
-  MemoryReviewSearchResult,
-  MemoryReviewSearchType,
-  SessionsUsageResult,
-  CostUsageSummary,
-  SessionUsageTimeSeries,
-  SessionsListResult,
-  SkillStatusReport,
   StatusSummary,
 } from "./types.ts";
-import type { ChatAttachment, ChatQueueItem, ScheduleFormState } from "./ui-types.ts";
-import type { SemanticReviewState } from "./semantic-review-types.ts";
+import type { ScheduleFormState } from "./ui-types.ts";
 import type { AccessSubTab } from "./views/access-view.ts";
 import type { AdaptersSubTab } from "./views/adapters-view.ts";
 import type { AutomationsSubTab } from "./views/automations-view.ts";
@@ -72,14 +45,12 @@ import type { NostrProfileFormState } from "./views/channels.nostr-profile-form.
 import type { IdentitySubTab } from "./views/identity-view.ts";
 import type { OperationsSubTab } from "./views/operations-view.ts";
 import type { SystemSubTab } from "./views/system-view.ts";
-import type { SessionLogEntry } from "./views/usage.ts";
 
-export type AppViewState = SemanticReviewState & {
+export type AppViewState = {
   requestUpdate(): void;
   settings: UiSettings;
   password: string;
   tab: Tab;
-  onboarding: boolean;
   basePath: string;
   connected: boolean;
   theme: ThemeMode;
@@ -87,33 +58,6 @@ export type AppViewState = SemanticReviewState & {
   hello: RuntimeHelloOk | null;
   lastError: string | null;
   eventLog: EventLogEntry[];
-  assistantName: string;
-  assistantAvatar: string | null;
-  assistantAgentId: string | null;
-  conversationId: string;
-  sessionKey: string;
-  chatLoading: boolean;
-  chatSending: boolean;
-  chatMessage: string;
-  chatAttachments: ChatAttachment[];
-  chatMessages: unknown[];
-  chatToolMessages: unknown[];
-  chatStream: string | null;
-  chatStreamStartedAt: number | null;
-  chatRunId: string | null;
-  compactionStatus: CompactionStatus | null;
-  chatAvatarUrl: string | null;
-  chatThinkingLevel: string | null;
-  chatQueue: ChatQueueItem[];
-  chatManualRefreshInFlight: boolean;
-  nodesLoading: boolean;
-  nodes: Array<Record<string, unknown>>;
-  chatNewMessagesBelow: boolean;
-  sidebarOpen: boolean;
-  sidebarContent: string | null;
-  sidebarError: string | null;
-  splitRatio: number;
-  scrollToBottom: (opts?: { smooth?: boolean }) => void;
   aclRequestsLoading: boolean;
   aclRequestsError: string | null;
   aclRequests: AclPermissionRequest[];
@@ -200,103 +144,6 @@ export type AppViewState = SemanticReviewState & {
   presenceEntries: PresenceEntry[];
   presenceError: string | null;
   presenceStatus: string | null;
-  agentsLoading: boolean;
-  agentsList: AgentsListResult | null;
-  agentsError: string | null;
-  agentsSelectedId: string | null;
-  monitorPaused: boolean;
-  monitorLiveOps: MonitorOperation[];
-  monitorHistoryOps: MonitorOperation[];
-  monitorHistoryTotal: number;
-  monitorHistoryLoading: boolean;
-  monitorHistoryError: string | null;
-  monitorStats: MonitorOperationsStatsResult | null;
-  monitorStatsLoading: boolean;
-  agentsPanel: "overview" | "files" | "tools" | "skills" | "accounts" | "automations";
-  agentFilesLoading: boolean;
-  agentFilesError: string | null;
-  agentFilesList: AgentsFilesListResult | null;
-  agentFileContents: Record<string, string>;
-  agentFileDrafts: Record<string, string>;
-  agentFileActive: string | null;
-  agentFileSaving: boolean;
-  agentIdentityLoading: boolean;
-  agentIdentityError: string | null;
-  agentIdentityById: Record<string, AgentIdentityResult>;
-  agentSkillsLoading: boolean;
-  agentSkillsError: string | null;
-  agentSkillsReport: SkillStatusReport | null;
-  agentSkillsAgentId: string | null;
-  sessionsLoading: boolean;
-  sessionsResult: SessionsListResult | null;
-  sessionsError: string | null;
-  conversationsLoading: boolean;
-  conversationsResult: ConversationsListResult | null;
-  conversationsError: string | null;
-  sessionsFilterActive: string;
-  sessionsFilterLimit: string;
-  sessionsIncludeGlobal: boolean;
-  sessionsIncludeUnknown: boolean;
-  memoryLoading: boolean;
-  memoryError: string | null;
-  memoryRuns: MemoryReviewRun[];
-  memorySelectedRunId: string | null;
-  memoryEpisodesLoading: boolean;
-  memoryEpisodes: MemoryReviewEpisode[];
-  memorySelectedEpisodeId: string | null;
-  memoryInspectorLoading: boolean;
-  memoryEpisodeDetail: MemoryReviewEpisodeDetail | null;
-  memoryEpisodeOutputs: MemoryReviewEpisodeOutputs | null;
-  memorySearchQuery: string;
-  memorySearchType: MemoryReviewSearchType;
-  memorySearchLoading: boolean;
-  memorySearchResult: MemoryReviewSearchResult | null;
-  memorySubTab: "library" | "search" | "quality" | "review";
-  memoryQualityScope: "run" | "global";
-  memoryQualityLoading: boolean;
-  memoryQualitySummary: MemoryReviewQualitySummary | null;
-  memoryQualityBucket: MemoryReviewQualityBucket;
-  memoryQualityItemsLoading: boolean;
-  memoryQualityItems: MemoryReviewQualityItemsResult | null;
-  memoryQualityItemsOffset: number;
-  memoryDetailLoading: boolean;
-  memoryDetailKind: "entity" | "fact" | "observation" | null;
-  memoryDetailEntity: MemoryReviewEntityDetail | null;
-  memoryDetailFact: MemoryReviewFactDetail | null;
-  memoryDetailObservation: MemoryReviewObservationDetail | null;
-  usageLoading: boolean;
-  usageResult: SessionsUsageResult | null;
-  usageCostSummary: CostUsageSummary | null;
-  usageError: string | null;
-  usageStartDate: string;
-  usageEndDate: string;
-  usageSelectedSessions: string[];
-  usageSelectedDays: string[];
-  usageSelectedHours: number[];
-  usageChartMode: "tokens" | "cost";
-  usageDailyChartMode: "total" | "by-type";
-  usageTimeSeriesMode: "cumulative" | "per-turn";
-  usageTimeSeriesBreakdownMode: "total" | "by-type";
-  usageTimeSeries: SessionUsageTimeSeries | null;
-  usageTimeSeriesLoading: boolean;
-  usageSessionLogs: SessionLogEntry[] | null;
-  usageSessionLogsLoading: boolean;
-  usageSessionLogsExpanded: boolean;
-  usageQuery: string;
-  usageQueryDraft: string;
-  usageQueryDebounceTimer: number | null;
-  usageSessionSort: "tokens" | "cost" | "recent" | "messages" | "errors";
-  usageSessionSortDir: "asc" | "desc";
-  usageRecentSessions: string[];
-  usageTimeZone: "local" | "utc";
-  usageContextExpanded: boolean;
-  usageHeaderPinned: boolean;
-  usageSessionsTab: "all" | "recent";
-  usageVisibleColumns: string[];
-  usageLogFilterRoles: import("./views/usage.js").SessionLogRole[];
-  usageLogFilterTools: string[];
-  usageLogFilterHasTools: boolean;
-  usageLogFilterQuery: string;
   scheduleLoading: boolean;
   scheduleJobDefinitions: JobDefinition[];
   scheduleJobs: ScheduleJob[];
@@ -306,9 +153,6 @@ export type AppViewState = SemanticReviewState & {
   scheduleRunsJobId: string | null;
   scheduleRuns: ScheduleRunLogEntry[];
   scheduleBusy: boolean;
-  automationMeeseeksLoading: boolean;
-  automationMeeseeksError: string | null;
-  automationMeeseeks: AutomationMeeseeksEntry[];
   recordsLoading: boolean;
   recordsError: string | null;
   recordsItems: RecordsEntry[];
@@ -322,18 +166,9 @@ export type AppViewState = SemanticReviewState & {
   recordsSearchPlatform: string;
   recordsSearchLoading: boolean;
   recordsSearchResults: RecordsSearchEntry[] | null;
-  skillsLoading: boolean;
-  skillsReport: SkillStatusReport | null;
-  skillsError: string | null;
-  skillsFilter: string;
-  skillEdits: Record<string, string>;
-  skillMessages: Record<string, SkillMessage>;
-  skillsBusyKey: string | null;
   debugLoading: boolean;
   debugStatus: StatusSummary | null;
   debugHealth: HealthSnapshot | null;
-  debugModels: unknown[];
-  debugHeartbeat: unknown;
   debugCallMethod: string;
   debugCallParams: string;
   debugCallResult: string | null;
@@ -362,14 +197,11 @@ export type AppViewState = SemanticReviewState & {
   directorySelectedEntityId: string | null;
 
   client: RuntimeBrowserClient | null;
-  refreshSessionsAfterChat: Set<string>;
   connect: () => void;
   setTab: (tab: Tab) => void;
   setTheme: (theme: ThemeMode, context?: ThemeTransitionContext) => void;
   applySettings: (next: UiSettings) => void;
   loadOverview: () => Promise<void>;
-  loadAssistantIdentity: () => Promise<void>;
-  loadSchedules: () => Promise<void>;
   handleWhatsAppStart: (force: boolean) => Promise<void>;
   handleWhatsAppWait: () => Promise<void>;
   handleWhatsAppLogout: () => Promise<void>;
@@ -381,7 +213,6 @@ export type AppViewState = SemanticReviewState & {
   handleNostrProfileSave: () => Promise<void>;
   handleNostrProfileImport: () => Promise<void>;
   handleNostrProfileToggleAdvanced: () => void;
-  handleExecApprovalDecision: (decision: "allow-once" | "allow-always" | "deny") => Promise<void>;
   handleRuntimeUrlConfirm: () => void;
   handleRuntimeUrlCancel: () => void;
   handleConfigLoad: () => Promise<void>;
@@ -390,38 +221,18 @@ export type AppViewState = SemanticReviewState & {
   handleConfigFormUpdate: (path: string, value: unknown) => void;
   handleConfigFormModeChange: (mode: "form" | "raw") => void;
   handleConfigRawChange: (raw: string) => void;
-  handleInstallSkill: (key: string) => Promise<void>;
-  handleUpdateSkill: (key: string) => Promise<void>;
-  handleToggleSkillEnabled: (key: string, enabled: boolean) => Promise<void>;
-  handleUpdateSkillEdit: (key: string, value: string) => void;
-  handleSaveSkillApiKey: (key: string, apiKey: string) => Promise<void>;
   handleScheduleToggle: (jobId: string, enabled: boolean) => Promise<void>;
   handleScheduleRun: (jobId: string) => Promise<void>;
   handleScheduleRemove: (jobId: string) => Promise<void>;
   handleScheduleAdd: () => Promise<void>;
   handleScheduleRunsLoad: (jobId: string) => Promise<void>;
   handleScheduleFormUpdate: (path: string, value: unknown) => void;
-  handleSessionsLoad: () => Promise<void>;
-  handleSessionsPatch: (key: string, patch: unknown) => Promise<void>;
-  handleLoadNodes: () => Promise<void>;
   handleLoadPresence: () => Promise<void>;
-  handleLoadSkills: () => Promise<void>;
   handleLoadDebug: () => Promise<void>;
   handleLoadLogs: () => Promise<void>;
   handleDebugCall: () => Promise<void>;
   handleRunUpdate: () => Promise<void>;
   setPassword: (next: string) => void;
-  setSessionKey: (next: string) => void;
-  setChatMessage: (next: string) => void;
-  handleSendChat: (messageOverride?: string, opts?: { restoreDraft?: boolean }) => Promise<void>;
-  handleAbortChat: () => Promise<void>;
-  removeQueuedMessage: (id: string) => void;
-  handleChatScroll: (event: Event) => void;
-  resetToolStream: () => void;
-  resetChatScroll: () => void;
   exportLogs: (lines: string[], label: string) => void;
   handleLogsScroll: (event: Event) => void;
-  handleOpenSidebar: (content: string) => void;
-  handleCloseSidebar: () => void;
-  handleSplitRatioChange: (ratio: number) => void;
 };

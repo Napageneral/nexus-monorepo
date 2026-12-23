@@ -14,7 +14,7 @@ test.describe('Smoke Test', () => {
     // Verify nav tabs exist
     const navTabs = page.locator('.console-nav-tab, .v2-nav-tab');
     const tabCount = await navTabs.count();
-    expect(tabCount).toBeGreaterThanOrEqual(5);
+    expect(tabCount).toBe(4);
 
     // Verify brand is present
     await expect(page.locator('.console-logo-text, .v2-logo-text')).toContainText('nexus');

@@ -20,17 +20,12 @@ import type {
   RecordsEntry,
   RecordsSearchEntry,
 } from "./controllers/records.ts";
-import type { AutomationMeeseeksEntry } from "./controllers/schedules.ts";
-import type { SkillMessage } from "./controllers/skills.ts";
 import type { Tab } from "./navigation.ts";
 import type { RuntimeBrowserClient, RuntimeHelloOk } from "./runtime.ts";
 import type { ResolvedTheme, ThemeMode } from "./theme.ts";
 import type {
-  AgentsListResult,
-  AgentsFilesListResult,
   ConfigSnapshot,
   ConfigUiHints,
-  ConversationsListResult,
   JobDefinition,
   JobQueueEntry,
   ScheduleJob,
@@ -40,21 +35,8 @@ import type {
   LogLevel,
   PresenceEntry,
   ChannelsStatusSnapshot,
-  SessionsListResult,
-  SkillStatusReport,
   StatusSummary,
   NostrProfile,
-  MemoryReviewEpisode,
-  MemoryReviewEpisodeDetail,
-  MemoryReviewEpisodeOutputs,
-  MemoryReviewEntityDetail,
-  MemoryReviewFactDetail,
-  MemoryReviewObservationDetail,
-  MonitorOperation,
-  MonitorOperationsStatsResult,
-  MemoryReviewRun,
-  MemoryReviewSearchResult,
-  MemoryReviewSearchType,
 } from "./types.ts";
 import type { NostrProfileFormState } from "./views/channels.nostr-profile-form.ts";
 import type { IdentitySubTab } from "./views/identity-view.ts";
@@ -73,11 +55,6 @@ import {
   handleWhatsAppStart as handleWhatsAppStartInternal,
   handleWhatsAppWait as handleWhatsAppWaitInternal,
 } from "./app-channels.ts";
-import {
-  handleAbortChat as handleAbortChatInternal,
-  handleSendChat as handleSendChatInternal,
-  removeQueuedMessage as removeQueuedMessageInternal,
-} from "./app-chat.ts";
 import { DEFAULT_SCHEDULE_FORM, DEFAULT_LOG_LEVEL_FILTERS } from "./app-defaults.ts";
 import {
   handleConnected,
@@ -89,55 +66,21 @@ import { renderConsoleApp } from "../console/render-app.ts";
 import { connectRuntime as connectRuntimeInternal } from "./app-runtime.ts";
 import {
   exportLogs as exportLogsInternal,
-  handleChatScroll as handleChatScrollInternal,
   handleLogsScroll as handleLogsScrollInternal,
-  resetChatScroll as resetChatScrollInternal,
-  scheduleChatScroll as scheduleChatScrollInternal,
 } from "./app-scroll.ts";
 import {
   applySettings as applySettingsInternal,
-  loadSchedules as loadSchedulesInternal,
   loadOverview as loadOverviewInternal,
   setTab as setTabInternal,
   setTheme as setThemeInternal,
   onPopState as onPopStateInternal,
 } from "./app-settings.ts";
-import {
-  resetToolStream as resetToolStreamInternal,
-  type ToolStreamEntry,
-  type CompactionStatus,
-} from "./app-tool-stream.ts";
-import { resolveInjectedAssistantIdentity } from "./assistant-identity.ts";
 import { loadSettings, type UiSettings } from "./storage.ts";
-import { type ChatAttachment, type ChatQueueItem, type ScheduleFormState } from "./ui-types.ts";
-import type {
-  SemanticAttachmentPreview,
-  SemanticEvidenceBundle,
-  SemanticEvidenceMember,
-  SemanticEvidenceSet,
-  SemanticReviewBatch,
-  SemanticReviewItem,
-} from "./semantic-review-types.ts";
-
+import type { ScheduleFormState } from "./ui-types.ts";
 declare global {
   interface Window {
     __NEXUS_OPERATOR_CONSOLE_BASE_PATH__?: string;
   }
-}
-
-const injectedAssistantIdentity = resolveInjectedAssistantIdentity();
-
-function resolveOnboardingMode(): boolean {
-  if (!window.location.search) {
-    return false;
-  }
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get("onboarding");
-  if (!raw) {
-    return false;
-  }
-  const normalized = raw.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
 }
 
 @customElement("nexus-app")
@@ -145,7 +88,6 @@ export class NexusApp extends LitElement {
   @state() settings: UiSettings = loadSettings();
   @state() password = "";
   @state() tab: Tab = "home";
-  @state() onboarding = resolveOnboardingMode();
   @state() connected = false;
   @state() theme: ThemeMode = this.settings.theme ?? "system";
   @state() themeResolved: ResolvedTheme = "dark";
@@ -153,32 +95,6 @@ export class NexusApp extends LitElement {
   @state() lastError: string | null = null;
   @state() eventLog: EventLogEntry[] = [];
   private eventLogBuffer: EventLogEntry[] = [];
-  private toolStreamSyncTimer: number | null = null;
-  private sidebarCloseTimer: number | null = null;
-
-  @state() assistantName = injectedAssistantIdentity.name;
-  @state() assistantAvatar = injectedAssistantIdentity.avatar;
-  @state() assistantAgentId = injectedAssistantIdentity.agentId ?? null;
-
-  @state() conversationId = this.settings.conversationId;
-  @state() sessionKey = "";
-  @state() chatLoading = false;
-  @state() chatSending = false;
-  @state() chatMessage = "";
-  @state() chatMessages: unknown[] = [];
-  @state() chatToolMessages: unknown[] = [];
-  @state() chatRunId: string | null = null;
-  @state() compactionStatus: CompactionStatus | null = null;
-  @state() chatAvatarUrl: string | null = null;
-  @state() chatThinkingLevel: string | null = null;
-  @state() chatQueue: ChatQueueItem[] = [];
-  @state() chatAttachments: ChatAttachment[] = [];
-  @state() chatManualRefreshInFlight = false;
-  // Sidebar state for tool output viewing
-  @state() sidebarOpen = false;
-  @state() sidebarContent: string | null = null;
-  @state() sidebarError: string | null = null;
-  @state() splitRatio = this.settings.splitRatio;
 
   @state() aclRequestsLoading = false;
   @state() aclRequestsError: string | null = null;
@@ -271,151 +187,6 @@ export class NexusApp extends LitElement {
   @state() presenceError: string | null = null;
   @state() presenceStatus: string | null = null;
 
-  @state() agentsLoading = false;
-  @state() agentsList: AgentsListResult | null = null;
-  @state() agentsError: string | null = null;
-  @state() agentsSelectedId: string | null = null;
-  @state() monitorPaused = false;
-  @state() monitorLiveOps: MonitorOperation[] = [];
-  @state() monitorHistoryOps: MonitorOperation[] = [];
-  @state() monitorHistoryTotal = 0;
-  @state() monitorHistoryLoading = false;
-  @state() monitorHistoryError: string | null = null;
-  @state() monitorStats: MonitorOperationsStatsResult | null = null;
-  @state() monitorStatsLoading = false;
-  @state() agentsPanel: "overview" | "files" | "tools" | "skills" | "accounts" | "automations" =
-    "overview";
-  @state() agentFilesLoading = false;
-  @state() agentFilesError: string | null = null;
-  @state() agentFilesList: AgentsFilesListResult | null = null;
-  @state() agentFileContents: Record<string, string> = {};
-  @state() agentFileDrafts: Record<string, string> = {};
-  @state() agentFileActive: string | null = null;
-  @state() agentFileSaving = false;
-  @state() agentSkillsLoading = false;
-  @state() agentSkillsError: string | null = null;
-  @state() agentSkillsReport: SkillStatusReport | null = null;
-  @state() agentSkillsAgentId: string | null = null;
-
-  @state() sessionsLoading = false;
-  @state() sessionsResult: SessionsListResult | null = null;
-  @state() sessionsError: string | null = null;
-  @state() conversationsLoading = false;
-  @state() conversationsResult: ConversationsListResult | null = null;
-  @state() conversationsError: string | null = null;
-  @state() sessionsFilterActive = "";
-  @state() sessionsFilterLimit = "120";
-  @state() sessionsIncludeGlobal = true;
-  @state() sessionsIncludeUnknown = false;
-
-  @state() memoryLoading = false;
-  @state() memoryError: string | null = null;
-  @state() memoryRuns: MemoryReviewRun[] = [];
-  @state() memorySelectedRunId: string | null = null;
-  @state() memoryEpisodesLoading = false;
-  @state() memoryEpisodes: MemoryReviewEpisode[] = [];
-  @state() memorySelectedEpisodeId: string | null = null;
-  @state() memoryInspectorLoading = false;
-  @state() memoryEpisodeDetail: MemoryReviewEpisodeDetail | null = null;
-  @state() memoryEpisodeOutputs: MemoryReviewEpisodeOutputs | null = null;
-  @state() memorySearchQuery = "";
-  @state() memorySearchType: MemoryReviewSearchType = "all";
-  @state() memorySearchLoading = false;
-  @state() memorySearchResult: MemoryReviewSearchResult | null = null;
-  @state() memorySubTab: "library" | "search" | "quality" | "review" = "library";
-  @state() memoryQualityScope: "run" | "global" = "run";
-  @state() memoryQualityLoading = false;
-  @state() memoryQualitySummary: import("./types.js").MemoryReviewQualitySummary | null = null;
-  @state() memoryQualityBucket: import("./types.js").MemoryReviewQualityBucket =
-    "unconsolidated_facts";
-  @state() memoryQualityItemsLoading = false;
-  @state() memoryQualityItems: import("./types.js").MemoryReviewQualityItemsResult | null = null;
-  @state() memoryQualityItemsOffset = 0;
-  @state() memoryDetailLoading = false;
-  @state() memoryDetailKind: "entity" | "fact" | "observation" | null = null;
-  @state() memoryDetailEntity: MemoryReviewEntityDetail | null = null;
-  @state() memoryDetailFact: MemoryReviewFactDetail | null = null;
-  @state() memoryDetailObservation: MemoryReviewObservationDetail | null = null;
-
-  @state() semanticReviewLoading = false;
-  @state() semanticReviewError: string | null = null;
-  @state() semanticReviewBatches: SemanticReviewBatch[] = [];
-  @state() semanticReviewSelectedBatchId: string | null = null;
-  @state() semanticReviewBatchLoading = false;
-  @state() semanticReviewSelectedBatch: SemanticReviewBatch | null = null;
-  @state() semanticReviewItems: SemanticReviewItem[] = [];
-  @state() semanticReviewSelectedItemId: string | null = null;
-  @state() semanticReviewItemLoading = false;
-  @state() semanticReviewSelectedItem: SemanticReviewItem | null = null;
-  @state() semanticReviewEvidenceLoading = false;
-  @state() semanticReviewEvidenceError: string | null = null;
-  @state() semanticReviewEvidenceSet: SemanticEvidenceSet | null = null;
-  @state() semanticReviewEvidenceMembers: SemanticEvidenceMember[] = [];
-  @state() semanticReviewEvidenceBundle: SemanticEvidenceBundle | null = null;
-  @state() semanticReviewAttachmentLoading = false;
-  @state() semanticReviewAttachmentError: string | null = null;
-  @state() semanticReviewAttachmentPreview: SemanticAttachmentPreview | null = null;
-  @state() semanticReviewDecisionBusy = false;
-  @state() semanticReviewDecisionError: string | null = null;
-  @state() semanticReviewDecisionMessage: string | null = null;
-  @state() semanticReviewSelectedCandidateId: string | null = null;
-  @state() semanticReviewDecisionNotes = "";
-  @state() semanticReviewCorrectedOutputText = "";
-  @state() semanticReviewReviewerRef = "operator:console";
-
-  @state() usageLoading = false;
-  @state() usageResult: import("./types.js").SessionsUsageResult | null = null;
-  @state() usageCostSummary: import("./types.js").CostUsageSummary | null = null;
-  @state() usageError: string | null = null;
-  @state() usageStartDate = (() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  })();
-  @state() usageEndDate = (() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  })();
-  @state() usageSelectedSessions: string[] = [];
-  @state() usageSelectedDays: string[] = [];
-  @state() usageSelectedHours: number[] = [];
-  @state() usageChartMode: "tokens" | "cost" = "tokens";
-  @state() usageDailyChartMode: "total" | "by-type" = "by-type";
-  @state() usageTimeSeriesMode: "cumulative" | "per-turn" = "per-turn";
-  @state() usageTimeSeriesBreakdownMode: "total" | "by-type" = "by-type";
-  @state() usageTimeSeries: import("./types.js").SessionUsageTimeSeries | null = null;
-  @state() usageTimeSeriesLoading = false;
-  @state() usageSessionLogs: import("./views/usage.js").SessionLogEntry[] | null = null;
-  @state() usageSessionLogsLoading = false;
-  @state() usageSessionLogsExpanded = false;
-  // Applied query (used to filter the already-loaded sessions list client-side).
-  @state() usageQuery = "";
-  // Draft query text (updates immediately as the user types; applied via debounce or "Search").
-  @state() usageQueryDraft = "";
-  @state() usageSessionSort: "tokens" | "cost" | "recent" | "messages" | "errors" = "recent";
-  @state() usageSessionSortDir: "desc" | "asc" = "desc";
-  @state() usageRecentSessions: string[] = [];
-  @state() usageTimeZone: "local" | "utc" = "local";
-  @state() usageContextExpanded = false;
-  @state() usageHeaderPinned = false;
-  @state() usageSessionsTab: "all" | "recent" = "all";
-  @state() usageVisibleColumns: string[] = [
-    "channel",
-    "agent",
-    "provider",
-    "model",
-    "messages",
-    "tools",
-    "errors",
-    "duration",
-  ];
-  @state() usageLogFilterRoles: import("./views/usage.js").SessionLogRole[] = [];
-  @state() usageLogFilterTools: string[] = [];
-  @state() usageLogFilterHasTools = false;
-  @state() usageLogFilterQuery = "";
-
-  // Non-reactive (don’t trigger renders just for timer bookkeeping).
-  usageQueryDebounceTimer: number | null = null;
-
   @state() scheduleLoading = false;
   @state() scheduleJobDefinitions: JobDefinition[] = [];
   @state() scheduleJobs: ScheduleJob[] = [];
@@ -426,10 +197,6 @@ export class NexusApp extends LitElement {
   @state() scheduleRuns: ScheduleRunLogEntry[] = [];
   @state() scheduleQueueEntries: JobQueueEntry[] = [];
   @state() scheduleBusy = false;
-  @state() automationMeeseeksLoading = false;
-  @state() automationMeeseeksError: string | null = null;
-  @state() automationMeeseeks: AutomationMeeseeksEntry[] = [];
-
   @state() recordsLoading = false;
   @state() recordsError: string | null = null;
   @state() recordsItems: RecordsEntry[] = [];
@@ -444,17 +211,8 @@ export class NexusApp extends LitElement {
   @state() recordsSearchLoading = false;
   @state() recordsSearchResults: RecordsSearchEntry[] | null = null;
 
-  @state() skillsLoading = false;
-  @state() skillsReport: SkillStatusReport | null = null;
-  @state() skillsError: string | null = null;
-  @state() skillsFilter = "";
-  @state() skillEdits: Record<string, string> = {};
-  @state() skillsBusyKey: string | null = null;
-  @state() skillMessages: Record<string, SkillMessage> = {};
-
   @state() debugLoading = false;
   @state() debugStatus: StatusSummary | null = null;
-  @state() debugModels: unknown[] = [];
   @state() debugCallMethod = "";
   @state() debugCallParams = "{}";
   @state() debugCallResult: string | null = null;
@@ -487,17 +245,9 @@ export class NexusApp extends LitElement {
   @state() directorySelectedEntityId: string | null = null;
 
   client: RuntimeBrowserClient | null = null;
-  private chatScrollFrame: number | null = null;
-  private chatScrollTimeout: number | null = null;
-  private chatHasAutoScrolled = false;
-  private chatUserNearBottom = true;
-  @state() chatNewMessagesBelow = false;
   private logsPollInterval: number | null = null;
   private debugPollInterval: number | null = null;
   private logsScrollFrame: number | null = null;
-  private toolStreamById = new Map<string, ToolStreamEntry>();
-  private toolStreamOrder: string[] = [];
-  refreshSessionsAfterChat = new Set<string>();
   basePath = "";
   private popStateHandler = () =>
     onPopStateInternal(this as unknown as Parameters<typeof onPopStateInternal>[0]);
@@ -531,13 +281,6 @@ export class NexusApp extends LitElement {
     connectRuntimeInternal(this as unknown as Parameters<typeof connectRuntimeInternal>[0]);
   }
 
-  handleChatScroll(event: Event) {
-    handleChatScrollInternal(
-      this as unknown as Parameters<typeof handleChatScrollInternal>[0],
-      event,
-    );
-  }
-
   handleLogsScroll(event: Event) {
     handleLogsScrollInternal(
       this as unknown as Parameters<typeof handleLogsScrollInternal>[0],
@@ -547,23 +290,6 @@ export class NexusApp extends LitElement {
 
   exportLogs(lines: string[], label: string) {
     exportLogsInternal(lines, label);
-  }
-
-  resetToolStream() {
-    resetToolStreamInternal(this as unknown as Parameters<typeof resetToolStreamInternal>[0]);
-  }
-
-  resetChatScroll() {
-    resetChatScrollInternal(this as unknown as Parameters<typeof resetChatScrollInternal>[0]);
-  }
-
-  scrollToBottom(opts?: { smooth?: boolean }) {
-    resetChatScrollInternal(this as unknown as Parameters<typeof resetChatScrollInternal>[0]);
-    scheduleChatScrollInternal(
-      this as unknown as Parameters<typeof scheduleChatScrollInternal>[0],
-      true,
-      Boolean(opts?.smooth),
-    );
   }
 
   applySettings(next: UiSettings) {
@@ -580,32 +306,6 @@ export class NexusApp extends LitElement {
 
   async loadOverview() {
     await loadOverviewInternal(this as unknown as Parameters<typeof loadOverviewInternal>[0]);
-  }
-
-  async loadSchedules() {
-    await loadSchedulesInternal(this as unknown as Parameters<typeof loadSchedulesInternal>[0]);
-  }
-
-  async handleAbortChat() {
-    await handleAbortChatInternal(this as unknown as Parameters<typeof handleAbortChatInternal>[0]);
-  }
-
-  removeQueuedMessage(id: string) {
-    removeQueuedMessageInternal(
-      this as unknown as Parameters<typeof removeQueuedMessageInternal>[0],
-      id,
-    );
-  }
-
-  async handleSendChat(
-    messageOverride?: string,
-    opts?: Parameters<typeof handleSendChatInternal>[2],
-  ) {
-    await handleSendChatInternal(
-      this as unknown as Parameters<typeof handleSendChatInternal>[0],
-      messageOverride,
-      opts,
-    );
   }
 
   async handleWhatsAppStart(force: boolean) {
@@ -667,39 +367,6 @@ export class NexusApp extends LitElement {
 
   handleRuntimeUrlCancel() {
     this.pendingRuntimeUrl = null;
-  }
-
-  // Sidebar handlers for tool output viewing
-  handleOpenSidebar(content: string) {
-    if (this.sidebarCloseTimer != null) {
-      window.clearTimeout(this.sidebarCloseTimer);
-      this.sidebarCloseTimer = null;
-    }
-    this.sidebarContent = content;
-    this.sidebarError = null;
-    this.sidebarOpen = true;
-  }
-
-  handleCloseSidebar() {
-    this.sidebarOpen = false;
-    // Clear content after transition
-    if (this.sidebarCloseTimer != null) {
-      window.clearTimeout(this.sidebarCloseTimer);
-    }
-    this.sidebarCloseTimer = window.setTimeout(() => {
-      if (this.sidebarOpen) {
-        return;
-      }
-      this.sidebarContent = null;
-      this.sidebarError = null;
-      this.sidebarCloseTimer = null;
-    }, 200);
-  }
-
-  handleSplitRatioChange(ratio: number) {
-    const newRatio = Math.max(0.4, Math.min(0.7, ratio));
-    this.splitRatio = newRatio;
-    this.applySettings({ ...this.settings, splitRatio: newRatio });
   }
 
   render() {

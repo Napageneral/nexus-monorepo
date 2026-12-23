@@ -103,35 +103,3 @@ export async function waitWhatsAppLogin(state: ChannelsState) {
 export async function logoutWhatsApp(state: ChannelsState) {
   resetWhatsAppLogin(state, "Use Integrations to manage account sessions.");
 }
-
-export function configureChannel(
-  state: ChannelsState,
-  channel: string,
-  config: Record<string, unknown>,
-): Promise<boolean> {
-  return changeChannel(state, "channels.configure", channel, config);
-}
-
-export function enableChannel(state: ChannelsState, channel: string): Promise<boolean> {
-  return changeChannel(state, "channels.enable", channel);
-}
-
-export function disableChannel(state: ChannelsState, channel: string): Promise<boolean> {
-  return changeChannel(state, "channels.disable", channel);
-}
-
-async function changeChannel(
-  state: ChannelsState,
-  method: "channels.configure" | "channels.enable" | "channels.disable",
-  channel: string,
-  config?: Record<string, unknown>,
-): Promise<boolean> {
-  if (!state.client || !state.connected) return false;
-  try {
-    await state.client.request(method, { channel, ...config });
-    return true;
-  } catch (err) {
-    state.channelsError = err instanceof Error ? err.message : String(err);
-    return false;
-  }
-}

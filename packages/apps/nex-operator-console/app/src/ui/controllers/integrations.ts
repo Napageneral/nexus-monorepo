@@ -354,7 +354,8 @@ export async function loadIntegrations(state: IntegrationsState): Promise<void> 
     const client = state.client;
     const result = await client.request<AdapterConnectionsListResult>(
       "adapters.connections.list",
-      {},
+      // Counting each connection's records can outlast the runtime's query limit, and no page shows the counts.
+      { include_summaries: false },
     );
     const entries = (Array.isArray(result.connections) ? result.connections : [])
       .filter((entry) => trimOrEmpty(entry.adapter))

@@ -11,7 +11,7 @@ Use the Operator Console package when the task is about the browser UI used to o
 
 - browser-based operator workflows
 - runtime status and control panel UX
-- operator-facing chat, sessions, schedules, and usage views
+- operator-facing connection, job, schedule, record and identity views
 - validating the packaged browser app surface for `console`
 
 ## Do Not Use Operator Console For

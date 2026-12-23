@@ -4,23 +4,14 @@ import { html } from "lit";
 
 export type ConsoleTab =
   | "connectors"
-  | "agents"
-  | "monitor"
   | "jobs"
   | "records"
-  | "identity"
-  | "memory";
+  | "identity";
 
-export type ConsoleSubRoute =
-  | { kind: "tab"; tab: ConsoleTab }
-  | { kind: "agent-detail"; agentId: string }
-  | { kind: "agent-create" }
-;
+export const CONSOLE_TABS: ConsoleTab[] = ["connectors", "jobs", "records", "identity"];
 
-export const CONSOLE_TABS: ConsoleTab[] = ["connectors", "agents", "monitor", "jobs", "records", "identity", "memory"];
-
-export const CONSOLE_PRIMARY_TABS: ConsoleTab[] = ["connectors", "agents", "monitor", "jobs", "records"];
-export const CONSOLE_SECONDARY_TABS: ConsoleTab[] = ["identity", "memory"];
+export const CONSOLE_PRIMARY_TABS: ConsoleTab[] = ["connectors", "jobs", "records"];
+export const CONSOLE_SECONDARY_TABS: ConsoleTab[] = ["identity"];
 
 function hasIcon(name: string): name is IconName {
   return Object.hasOwn(icons, name);
@@ -29,12 +20,9 @@ function hasIcon(name: string): name is IconName {
 const recordsIcon = "database";
 const TAB_DISPLAY: Record<ConsoleTab, { icon: IconName; title: string }> = {
   connectors: { icon: "plug", title: "Connectors" },
-  agents: { icon: "bot", title: "Agents" },
-  monitor: { icon: "scrollText", title: "Monitor" },
   jobs: { icon: "fileText", title: "Jobs" },
   records: { icon: hasIcon(recordsIcon) ? recordsIcon : "folder", title: "Records" },
   identity: { icon: "users", title: "Identity" },
-  memory: { icon: "brain", title: "Memory" },
 };
 
 function displayForTab(tab: ConsoleTab) {
@@ -56,17 +44,10 @@ export function consoleTabFromLegacy(legacyTab: string): ConsoleTab {
     case "integrations":
     case "apps":
       return "connectors";
-    case "agents":
-      return "agents";
     case "operations":
       return "jobs";
-    case "system":
-    case "console":
-      return "monitor";
     case "identity":
       return "identity";
-    case "memory":
-      return "memory";
     default:
       return "connectors";
   }

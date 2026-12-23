@@ -15,19 +15,12 @@ v2/
 │   ├── shell.css             # Nav, layout, settings, dropdowns
 │   └── components.css        # All component styles
 ├── components/
-│   ├── modals.ts             # Modal components
 │   ├── dropdowns.ts          # User menu, workspace switcher, provisioning
 │   └── platform-icons.ts     # SVG platform logos
 └── pages/
-    ├── apps.ts               # Connectors (platform picker + connected list)
-    ├── agents.ts             # Agent cards + empty state
-    ├── agent-create.ts       # 4-step creation wizard
-    ├── agent-detail.ts       # Split-panel (settings + chat)
-    ├── monitor.ts            # Agent activity monitoring
     ├── jobs.ts               # Work runtime (definitions, queue, runs, schedules)
     ├── records.ts            # Ingested external data (browse, channels, search)
-    ├── identity.ts           # Entities, contacts, channels, groups, policies, merges
-    └── memory.ts             # Library, search, quality review
+    └── identity.ts           # Entities, contacts, channels, groups, policies, merges
 ```
 
 ### Key Principles
@@ -41,7 +34,7 @@ v2/
    - All inputs get gold focus ring
    - Badges use semantic color tokens
 
-3. **Navigation** — 7 top-level tabs: Connectors, Agents, Monitor, Jobs, Records, Identity, Memory. Plus Settings as a page overlay.
+3. **Navigation** — 4 top-level tabs: Connectors, Jobs, Records, Identity. Plus Settings as a page overlay.
 
 4. **Tab naming** — The v2 "Connectors" tab maps to the runtime's "adapters/integrations" domain. "Jobs" maps to "operations/schedules". This mapping is in `navigation.ts`.
 

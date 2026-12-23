@@ -1,33 +1,20 @@
 import { type DebugState, loadDebug } from "./controllers/debug.ts";
 import { type LogsState, loadLogs } from "./controllers/logs.ts";
-import { type NodesState, loadNodes } from "./controllers/nodes.ts";
 
 type PollingHost = {
-  nodesPollInterval: number | null;
   logsPollInterval: number | null;
   debugPollInterval: number | null;
   tab: string;
-  systemSubTab?: "overview" | "config" | "logs" | "debug" | "usage";
+  systemSubTab?: "overview" | "config" | "logs" | "debug";
 };
 
-type PollInterval = "nodesPollInterval" | "logsPollInterval" | "debugPollInterval";
+type PollInterval = "logsPollInterval" | "debugPollInterval";
 
 function stopPolling(host: PollingHost, key: PollInterval) {
   if (host[key] != null) {
     clearInterval(host[key]);
     host[key] = null;
   }
-}
-
-export function startNodesPolling(host: PollingHost & NodesState) {
-  host.nodesPollInterval ??= window.setInterval(
-    () => void loadNodes(host, { quiet: true }),
-    5000,
-  );
-}
-
-export function stopNodesPolling(host: PollingHost) {
-  stopPolling(host, "nodesPollInterval");
 }
 
 export function startLogsPolling(host: PollingHost & LogsState) {

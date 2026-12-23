@@ -1,6 +1,4 @@
-import { render } from "lit";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderAgentsPage } from "../console/pages/agents.js";
 import {
   handleChannelConfigSave,
   handleNostrProfileCancel,
@@ -10,9 +8,6 @@ import {
   handleNostrProfileSave,
 } from "./app-channels.js";
 import type { NexusApp } from "./app.js";
-import { renderCopyAsMarkdownButton } from "./chat/copy-as-markdown.js";
-import "./components/resizable-divider.js";
-import { createAgent, type AgentsState } from "./controllers/agents.js";
 import { loadLogs, type LogsState } from "./controllers/logs.js";
 
 afterEach(() => {
@@ -107,46 +102,6 @@ it("does not append stale poll results after a log reset", async () => {
   expect(state.logsCursor).toBe(2);
   expect(state.logsEntries.map(entry => entry.raw)).toEqual(["new"]);
   expect(state.logsLoading).toBe(false);
-});
-
-it("presents retry instead of a false empty Agents list", () => {
-  const onRefresh = vi.fn();
-  const root = document.createElement("div");
-  render(renderAgentsPage({ error: "offline", loading: false, agentsList: null,
-    onSelectAgent: vi.fn(), onCreateAgent: vi.fn(), onRefresh }), root);
-  expect(root.textContent).toContain("offline");
-  expect(root.textContent).not.toContain("No agents yet");
-  root.querySelector("button")?.click();
-  expect(onRefresh).toHaveBeenCalledOnce();
-});
-
-it("issues one create and one refresh for a double click", async () => {
-  const request = vi.fn().mockResolvedValueOnce({ id: "one" }).mockResolvedValue({ agents: [] });
-  const state = { client: { request }, connected: true } as unknown as AgentsState;
-  await Promise.all([createAgent(state, { name: "one" }), createAgent(state, { name: "one" })]);
-  expect(request.mock.calls.map(([method]) => method)).toEqual(["agents.create", "agents.list"]);
-  expect(state.agentsLoading).toBe(false);
-});
-
-it("releases the copy button even when detached during the write", async () => {
-  const root = document.createElement("div");
-  render(renderCopyAsMarkdownButton("example"), root);
-  const button = root.querySelector("button")!;
-  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  document.body.append(root);
-  button.click();
-  root.remove();
-  await vi.waitFor(() => expect(button.disabled).toBe(false));
-  expect(write).toHaveBeenCalledOnce();
-  expect(button.hasAttribute("aria-busy")).toBe(false);
-});
-
-it("ends dragging on disconnect", () => {
-  const divider = document.createElement("resizable-divider");
-  document.body.append(divider);
-  divider.dispatchEvent(new MouseEvent("mousedown"));
-  divider.remove();
-  expect(divider.classList.contains("dragging")).toBe(false);
 });
 
 it("keeps a newer profile import busy when a cancelled request settles", async () => {

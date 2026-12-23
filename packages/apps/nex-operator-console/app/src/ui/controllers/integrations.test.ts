@@ -76,7 +76,7 @@ describe("integrations controller", () => {
 
     await loadIntegrations(state);
 
-    expect(request).toHaveBeenNthCalledWith(1, "adapters.connections.list", {});
+    expect(request).toHaveBeenNthCalledWith(1, "adapters.connections.list", { include_summaries: false });
     expect(state.integrationsAdapters).toHaveLength(2);
     expect(state.integrationsSelectedAdapter).toBe(selectionKey(state.integrationsAdapters[0]));
     expect(state.integrationsError).toBeNull();
