@@ -27,7 +27,6 @@ describe("navigation metadata", () => {
     expect(titleForTab("home")).toBe("Home");
     expect(titleForTab("identity")).toBe("Identity");
     expect(titleForTab("operations")).toBe("Operations");
-    expect(titleForTab("console")).toBe("Console");
     expect(titleForTab("system")).toBe("System");
     expect(subtitleForTab("identity")).toContain("Entities");
     expect(subtitleForTab("integrations")).toContain("Integrations");
@@ -48,14 +47,14 @@ describe("path helpers", () => {
 
   it("builds canonical tab paths", () => {
     expect(pathForTab("home")).toBe("/home");
-    expect(pathForTab("console")).toBe("/console");
     expect(pathForTab("operations")).toBe("/operations");
     expect(pathForTab("system", "/ui")).toBe("/ui/system");
   });
 
   it("resolves canonical tabs from paths", () => {
     expect(tabFromPath("/")).toBe("home");
-    expect(tabFromPath("/console")).toBe("console");
+    // The entry path in app.nexus.json still opens the console.
+    expect(tabFromPath("/app/console/chat", "/app/console")).toBe("integrations");
     expect(tabFromPath("/identity")).toBe("identity");
     expect(tabFromPath("/operations")).toBe("operations");
     expect(tabFromPath("/ui/system", "/ui")).toBe("system");
@@ -67,13 +66,16 @@ describe("path helpers", () => {
     expect(tabFromPath("/access")).toBeNull();
     expect(tabFromPath("/adapters")).toBeNull();
     expect(tabFromPath("/work")).toBeNull();
+    expect(tabFromPath("/agents")).toBeNull();
+    expect(tabFromPath("/memory")).toBeNull();
+    expect(tabFromPath("/monitor")).toBeNull();
     expect(tabFromPath("/automations")).toBeNull();
     expect(tabFromPath("/system/overview")).toBe("system");
   });
 
   it("infers base paths from canonical routes", () => {
     expect(inferBasePathFromPathname("/")).toBe("");
-    expect(inferBasePathFromPathname("/console")).toBe("");
+    expect(inferBasePathFromPathname("/app/console/chat")).toBe("/app/console");
     expect(inferBasePathFromPathname("/ui/system")).toBe("/ui");
     expect(inferBasePathFromPathname("/apps/nexus/integrations")).toBe("/apps/nexus");
     expect(inferBasePathFromPathname("/index.html")).toBe("");

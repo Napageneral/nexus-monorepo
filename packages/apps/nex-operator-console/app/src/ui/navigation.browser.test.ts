@@ -36,11 +36,11 @@ afterEach(() => {
 
 describe("operator console routing", () => {
   it("hydrates the tab from the location", async () => {
-    const app = mountApp("/agents");
+    const app = mountApp("/identity");
     await app.updateComplete;
 
-    expect(app.tab).toBe("agents");
-    expect(window.location.pathname).toBe("/agents");
+    expect(app.tab).toBe("identity");
+    expect(window.location.pathname).toBe("/identity");
   });
 
   it("hydrates integrations tab from the location", async () => {
@@ -130,7 +130,7 @@ describe("operator console routing", () => {
   });
 
   it("rewrites legacy console view query URLs to canonical mounted paths", async () => {
-    const app = mountApp("/app/console/integrations?view=records&memory_scope=run");
+    const app = mountApp("/app/console/integrations?view=records");
     await app.updateComplete;
 
     expect(app.basePath).toBe("/app/console");
@@ -182,7 +182,7 @@ describe("operator console routing", () => {
     await app.updateComplete;
 
     expect(app.settings.token).toBe("abc123");
-    expect(window.location.pathname).toBe("/ui/monitor");
+    expect(window.location.pathname).toBe("/ui/settings");
     expect(window.location.search).toBe("");
   });
 
@@ -191,7 +191,7 @@ describe("operator console routing", () => {
     await app.updateComplete;
 
     expect(app.password).toBe("");
-    expect(window.location.pathname).toBe("/ui/monitor");
+    expect(window.location.pathname).toBe("/ui/settings");
     expect(window.location.search).toBe("");
   });
 
@@ -201,7 +201,7 @@ describe("operator console routing", () => {
     await app.updateComplete;
 
     expect(app.settings.token).toBe("abc123");
-    expect(window.location.pathname).toBe("/ui/monitor");
+    expect(window.location.pathname).toBe("/ui/settings");
     expect(window.location.search).toBe("");
   });
 
@@ -210,16 +210,8 @@ describe("operator console routing", () => {
     await app.updateComplete;
 
     expect(app.settings.token).toBe("abc123");
-    expect(window.location.pathname).toBe("/ui/monitor");
+    expect(window.location.pathname).toBe("/ui/settings");
     expect(window.location.hash).toBe("");
-  });
-
-  it("loads canonical console paths without redirect", async () => {
-    const app = mountApp("/console");
-    await app.updateComplete;
-
-    expect(app.tab).toBe("console");
-    expect(window.location.pathname).toBe("/connectors");
   });
 
   it("loads canonical base-path operations routes without redirect", async () => {
@@ -236,7 +228,7 @@ describe("operator console routing", () => {
     await app.updateComplete;
 
     expect(app.basePath).toBe("/app/console");
-    expect(app.tab).toBe("console");
+    expect(app.tab).toBe("integrations");
     expect(window.location.pathname).toBe("/app/console/connectors");
   });
 

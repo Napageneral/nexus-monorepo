@@ -21,7 +21,6 @@
 .console-topnav-center,
 .console-topnav-right,
 .console-logo,
-.console-workspace,
 .console-nav-tab,
 .console-env-toggle,
 .console-icon-btn,
@@ -44,7 +43,7 @@
 }
 
 /* Reference: tabs are LEFT-aligned, flowing after Personal, not centered.
-   Layout: [logo] [Personal] [Apps] [Agents] [Monitor] ---- [Production] [icons] [avatar] */
+   Layout: [logo] [Connectors] [Jobs] [Records] ---- [Identity] [icons] [avatar] */
 
 .console-topnav-left {
   gap: var(--console-space-3);
@@ -89,25 +88,6 @@
 /* ─── Workspace Switcher ──────────────────────────────────────────── */
 /* Reference: "Personal" + sparkle icon, compact */
 
-.console-workspace {
-  gap: 4px;
-  padding: 2px 6px;
-  border-radius: var(--console-radius-sm);
-  cursor: pointer;
-  color: var(--console-text);
-  font-size: var(--console-text-sm);
-  font-weight: var(--console-weight-medium);
-  transition: color var(--console-transition-fast);
-  background: none;
-  border: none;
-  font-family: inherit;
-}
-
-.console-workspace:hover {
-  color: var(--console-text-strong);
-}
-
-.console-workspace svg,
 .console-nav-tab svg,
 .console-icon-btn svg {
   stroke: currentColor;
@@ -117,14 +97,9 @@
   stroke-linejoin: round;
 }
 
-.console-workspace svg,
 .console-nav-tab svg {
   width: 13px;
   height: 13px;
-}
-
-.console-workspace svg {
-  opacity: 0.5;
 }
 
 /* ─── Nav Tabs (pill-shaped) ──────────────────────────────────────── */
@@ -167,9 +142,6 @@
   margin: 0 4px;
   opacity: 0.5;
 }
-
-/* ─── Utility Icons (right side) ──────────────────────────────────── */
-/* Reference: "Production" is a small text label with a toggle-style look */
 
 /* Reference: "Production" with a toggle switch next to it */
 .console-env-toggle {
@@ -276,10 +248,6 @@
   box-sizing: border-box;
 }
 
-.console-main--wide {
-  max-width: 1440px;
-}
-
 /* ─── Page Header ─────────────────────────────────────────────────── */
 /* Reference: title ~22-24px bold, subtitle ~12px muted, tight spacing */
 
@@ -311,18 +279,6 @@
 }
 
 /* ─── Dropdown Menus ──────────────────────────────────────────────── */
-
-.console-dropdown {
-  position: absolute;
-  top: calc(100% + 4px);
-  background: var(--console-bg-card);
-  border: 1px solid var(--console-border);
-  border-radius: var(--console-radius-lg);
-  box-shadow: var(--console-shadow-lg);
-  padding: var(--console-space-1);
-  min-width: 180px;
-  z-index: 200;
-}
 
 .console-dropdown-item {
   gap: var(--console-space-2);
@@ -356,12 +312,6 @@
   fill: none;
   stroke-width: 2;
   opacity: 0.6;
-}
-
-.console-dropdown-sep {
-  height: 1px;
-  background: var(--console-border);
-  margin: 4px 0;
 }
 
 /* ─── Notifications Slide-Out ─────────────────────────────────────── */

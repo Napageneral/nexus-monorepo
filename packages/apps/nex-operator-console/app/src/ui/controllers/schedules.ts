@@ -4,7 +4,6 @@ import type {
   ScheduleJob,
   ScheduleRunLogEntry,
   ScheduleStatus,
-  SessionsListResult,
 } from "../types.ts";
 import type { ScheduleFormState } from "../ui-types.ts";
 
@@ -16,16 +15,6 @@ export interface JobQueueEntry {
   created_at: string;
   lease_expires_at: string | null;
 }
-
-export type AutomationMeeseeksEntry = {
-  id: string;
-  agentId: string;
-  automationId: string;
-  sessionCount: number;
-  lastSeenAt: number | null;
-  platforms: string[];
-  sampleSessionKey: string;
-};
 
 export type ScheduleState = {
   client: RuntimeBrowserClient | null;
@@ -39,9 +28,6 @@ export type ScheduleState = {
   scheduleRunsJobId: string | null;
   scheduleRuns: ScheduleRunLogEntry[];
   scheduleBusy: boolean;
-  automationMeeseeksLoading: boolean;
-  automationMeeseeksError: string | null;
-  automationMeeseeks: AutomationMeeseeksEntry[];
 };
 
 function parseTimestamp(value: string | null | undefined): number | null {
@@ -106,81 +92,6 @@ export async function loadScheduleJobs(state: ScheduleState) {
     state.scheduleError = String(err);
   } finally {
     state.scheduleLoading = false;
-  }
-}
-
-export async function loadAutomationMeeseeks(state: ScheduleState) {
-  if (!state.client || !state.connected || state.automationMeeseeksLoading) {
-    return;
-  }
-  state.automationMeeseeksLoading = true;
-  state.automationMeeseeksError = null;
-  try {
-    const response = await state.client.request<SessionsListResult>("agents.sessions.list", {
-      search: "meeseeks:",
-      includeGlobal: true,
-      includeUnknown: true,
-      activeMinutes: 60 * 24 * 14,
-      limit: 500,
-    });
-    const sessions = Array.isArray(response.sessions) ? response.sessions : [];
-    type Group = Omit<AutomationMeeseeksEntry, "platforms"> & { platforms: Set<string> };
-    const grouped = new Map<string, Group>();
-
-    for (const session of sessions) {
-      if (typeof session.key !== "string" || !session.key.startsWith("meeseeks:")) {
-        continue;
-      }
-      const [, agent, automation, , source] = session.key.split(":");
-      const agentId = agent?.trim();
-      const automationId = automation?.trim();
-      if (!agentId || !automationId) {
-        continue;
-      }
-      const id = `${agentId}:${automationId}`;
-      let group = grouped.get(id);
-      if (!group) {
-        group = {
-          id,
-          agentId,
-          automationId,
-          sessionCount: 0,
-          lastSeenAt: null,
-          platforms: new Set(),
-          sampleSessionKey: session.key,
-        };
-        grouped.set(id, group);
-      }
-      group.sessionCount += 1;
-      const updatedAt = session.updatedAt;
-      if (
-        typeof updatedAt === "number" &&
-        Number.isFinite(updatedAt) &&
-        (group.lastSeenAt === null || updatedAt > group.lastSeenAt)
-      ) {
-        group.lastSeenAt = updatedAt;
-      }
-      const platform = source?.trim();
-      if (platform) {
-        group.platforms.add(platform);
-      }
-    }
-
-    state.automationMeeseeks = [...grouped.values()]
-      .map((group) => ({
-        id: group.id,
-        agentId: group.agentId,
-        automationId: group.automationId,
-        sessionCount: group.sessionCount,
-        lastSeenAt: group.lastSeenAt,
-        platforms: [...group.platforms].toSorted((a, b) => a.localeCompare(b)),
-        sampleSessionKey: group.sampleSessionKey,
-      }))
-      .toSorted((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
-  } catch (err) {
-    state.automationMeeseeksError = String(err);
-  } finally {
-    state.automationMeeseeksLoading = false;
   }
 }
 

@@ -2,7 +2,6 @@ import { html, nothing } from "lit";
 import type { NexusApp } from "../ui/app.ts";
 import type { AppViewState } from "../ui/app-view-state.ts";
 import { icons } from "../ui/icons.ts";
-import { loadAgents, createAgent, deriveAgentWorkspaceBindingId } from "../ui/controllers/agents.ts";
 import {
   clearIdentityEntityDetail,
   clearIdentityGroupDetail,
@@ -26,37 +25,9 @@ import {
   testIntegrationAdapter,
 } from "../ui/controllers/integrations.ts";
 import { loadRecords, refreshRecordsSurface, searchRecords } from "../ui/controllers/records.ts";
-import {
-  loadMemoryEntityDetail,
-  loadMemoryEpisodeInspector,
-  loadMemoryFactDetail,
-  loadMemoryObservationDetail,
-  loadMemoryQualityItems,
-  loadMemoryQualitySummary,
-  loadMemoryRunEpisodes,
-  loadMemoryRuns,
-  runMemorySearch,
-} from "../ui/controllers/memory-review.ts";
-import {
-  completeSemanticReviewBatch,
-  loadSemanticReviewBatch,
-  loadSemanticReviewBatches,
-  loadSemanticReviewItem,
-  closeSemanticReviewAttachment,
-  openSemanticReviewAttachment,
-  selectSemanticReviewCandidate,
-  setSemanticReviewRouteActive,
-  submitSemanticReviewDecision,
-} from "../ui/controllers/semantic-review.ts";
-import { renderAgentsPage } from "./pages/agents.ts";
-import { renderAgentCreateWizard, type AgentCreateStep, type AgentCreateForm } from "./pages/agent-create.ts";
-import { renderAgentDetail, type AgentDetailTab, type AgentDetailModal } from "./pages/agent-detail.ts";
-import { renderMonitorPage, type MonitorPageProps } from "./pages/monitor.ts";
-import { loadMonitorHistory, loadMonitorStats } from "../ui/controllers/monitor.ts";
 import { renderJobsPage, type JobsPageProps } from "./pages/jobs.ts";
 import { renderRecordsPage, type RecordsPageProps } from "./pages/records.ts";
 import { renderIdentityPage, type IdentityPageProps } from "./pages/identity.ts";
-import { renderMemoryPage, type MemoryPageProps } from "./pages/memory.ts";
 import { renderIntegrations } from "../ui/views/integrations.ts";
 import { loadScheduleJobs } from "../ui/controllers/schedules.ts";
 import { inferBasePathFromPathname, normalizeBasePath } from "../ui/navigation.ts";
@@ -87,71 +58,6 @@ const chromeIcons = {
   key: html`<svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.3 9.3"/><path d="m18 5 3-3"/></svg>`,
   shield: html`<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>`,
 };
-
-function flattenMemorySearchResult(result: AppViewState["memorySearchResult"]) {
-  if (!result) {
-    return [];
-  }
-  return [
-    ...(result.entities ?? []).map((entity) => ({
-      id: entity.id,
-      kind: "entity",
-      text: entity.name || entity.id,
-      entity_id: entity.id,
-    })),
-    ...(result.facts ?? []).map((fact) => ({
-      id: fact.id,
-      kind: "fact",
-      text: fact.text || fact.id,
-    })),
-    ...(result.observations ?? []).map((observation) => ({
-      id: observation.id,
-      kind: "observation",
-      text: observation.output_text ?? observation.id,
-    })),
-  ];
-}
-
-// ─── Agent wizard state helpers ──────────────────────────────────────
-function createWizardForm(): AgentCreateForm {
-  return {
-    name: "",
-    description: "",
-    model: "sonnet",
-    selectedApps: new Set<string>(),
-    actionPolicy: "full",
-    budget: "5",
-    maxSteps: "100",
-    memory: "persistent",
-  };
-}
-
-function getWizardState(state: AppViewState): { active: boolean; step: AgentCreateStep; form: AgentCreateForm } {
-  const s = state as any;
-  if (!s._consoleWizardForm) {
-    s._consoleWizardForm = createWizardForm();
-  }
-  return {
-    active: s._consoleWizardActive ?? false,
-    step: (s._consoleWizardStep as AgentCreateStep) ?? 1,
-    form: s._consoleWizardForm as AgentCreateForm,
-  };
-}
-
-function openWizard(state: AppViewState) {
-  const s = state as any;
-  s._consoleWizardActive = true;
-  s._consoleWizardStep = 1;
-  s._consoleWizardForm = createWizardForm();
-  s.tab = "__console_force__";
-  state.setTab("agents" as any);
-}
-
-function closeWizard(state: AppViewState) {
-  (state as any)._consoleWizardActive = false;
-  (state as any).tab = "__console_force__";
-  state.setTab("agents" as any);
-}
 
 // ─── Extended tab type (adds settings) ───────────────────────────────
 type ConsoleActiveView = ConsoleTab | "settings";
@@ -215,19 +121,13 @@ function resolveConsoleRouteFromLocation(state: AppViewState): ConsoleActiveView
         return "records";
       }
       return "connectors";
-    case "monitor":
     case "system":
-      if (legacyView === "settings") {
-        return "settings";
-      }
-      return "monitor";
+      return "settings";
     case "jobs":
     case "operations":
       return "jobs";
-    case "agents":
     case "records":
     case "identity":
-    case "memory":
     case "settings":
       return head;
     default:
@@ -259,13 +159,6 @@ function ensureConsoleRoute(state: AppViewState, tab: ConsoleActiveView) {
   if (url.searchParams.has("entity")) {
     url.searchParams.delete("entity");
     dirty = true;
-  }
-  if (tab !== "memory") {
-    const memoryKeys = Array.from(url.searchParams.keys()).filter((key) => key.startsWith("memory_"));
-    for (const key of memoryKeys) {
-      url.searchParams.delete(key);
-      dirty = true;
-    }
   }
   if (dirty) {
     window.history.replaceState({}, "", url.toString());
@@ -347,11 +240,6 @@ function syncIdentityRouteState(
   url.searchParams.delete("view");
   url.searchParams.delete("entity");
   url.searchParams.delete("group");
-  const memoryKeys = Array.from(url.searchParams.keys()).filter((key) => key.startsWith("memory_"));
-  for (const key of memoryKeys) {
-    url.searchParams.delete(key);
-  }
-
   window.history.replaceState({}, "", url.toString());
 }
 
@@ -393,12 +281,9 @@ function resolveConsoleTab(state: AppViewState): ConsoleActiveView {
 function legacyTabFor(tab: ConsoleActiveView): string {
   switch (tab) {
     case "connectors": return "integrations";
-    case "agents": return "agents";
-    case "monitor": return "system";
     case "jobs": return "operations";
     case "records": return "integrations";
     case "identity": return "identity";
-    case "memory": return "memory";
     case "settings": return "system";
     default: return "integrations";
   }
@@ -538,10 +423,6 @@ function renderSettingsContent(sub: SettingsSubPage, state?: AppViewState) {
               <div class="console-strong">${serverName}</div>
             </div>
             <div>
-              <div class="console-label">Agents</div>
-              <div class="console-muted" style="font-size: var(--console-text-xs);">Create, configure, delete</div>
-            </div>
-            <div>
               <div class="console-label">Integrations</div>
               <div class="console-muted" style="font-size: var(--console-text-xs);">Connect, disconnect, configure</div>
             </div>
@@ -615,7 +496,6 @@ export function renderConsoleApp(
   const activeTab = resolveConsoleTab(state);
   const basePath = (state as any).basePath ?? "";
   const isSettings = activeTab === "settings";
-  const isAgentDetail = activeTab === "agents" && !getWizardState(state).active && !!(state as any)._consoleAgentDetailId;
   ensureConsoleRoute(state, activeTab);
   if (activeTab === "identity") {
     ensureIdentityDetailFromLocation(state);
@@ -659,7 +539,7 @@ export function renderConsoleApp(
       </nav>
 
       <!-- ═══ MAIN CONTENT ═══ -->
-      <main class="console-main ${isSettings ? "console-main--settings" : ""} ${isAgentDetail ? "console-main--agent-detail" : ""}">
+      <main class="console-main ${isSettings ? "console-main--settings" : ""}">
         ${activeTab === "connectors" ? renderIntegrations({
           connected: state.connected,
           loading: state.integrationsLoading,
@@ -685,153 +565,6 @@ export function renderConsoleApp(
           onBackfill: (adapter) => void backfillIntegrationAdapter(state as any, adapter),
           onLivesyncToggle: (adapter, enabled) => void setIntegrationLivesync(state as any, adapter, enabled),
           onDisconnect: (adapter) => void disconnectIntegrationAdapter(state as any, adapter),
-        }) : nothing}
-
-        ${activeTab === "agents"
-          ? (() => {
-              const wiz = getWizardState(state);
-              if (wiz.active) {
-                return renderAgentCreateWizard({
-                  step: wiz.step,
-                  form: wiz.form,
-                  adapters: state.integrationsAdapters,
-                  onStepChange: (step) => { (state as any)._consoleWizardStep = step; (state as any).tab = "__console_force__"; state.setTab("agents" as any); },
-                  onFormChange: (patch) => { Object.assign(wiz.form, patch); (state as any).tab = "__console_force__"; state.setTab("agents" as any); },
-                  onAppToggle: (adapter) => {
-                    if (wiz.form.selectedApps.has(adapter)) wiz.form.selectedApps.delete(adapter);
-                    else wiz.form.selectedApps.add(adapter);
-                    (state as any).tab = "__console_force__"; state.setTab("agents" as any);
-                  },
-                  onCancel: () => closeWizard(state),
-                  onCreate: async () => {
-                    const form = wiz.form;
-                    const agentId = await createAgent(state as any, {
-                      name: form.name,
-                      workspace: deriveAgentWorkspaceBindingId(form.name),
-                    });
-                    if (agentId) {
-                      (state as any)._consoleAgentDetailId = agentId;
-                      closeWizard(state);
-                    }
-                  },
-                });
-              }
-              // Check if we're viewing an agent detail
-              const selectedAgent = (state as any)._consoleAgentDetailId as string | null;
-              if (selectedAgent) {
-                const detailTab = ((state as any)._consoleAgentDetailTab as AgentDetailTab) ?? "settings";
-                // Build chat props from existing state if connected
-                const chatProps = state.connected ? {
-                  conversationId: state.conversationId,
-                  onConversationIdChange: () => {},
-                  thinkingLevel: state.chatThinkingLevel,
-                  showThinking: state.settings.chatShowThinking,
-                  loading: state.chatLoading,
-                  sending: state.chatSending,
-                  messages: state.chatMessages,
-                  toolMessages: state.chatToolMessages,
-                  draft: state.chatMessage,
-                  queue: state.chatQueue,
-                  connected: state.connected,
-                  canSend: state.connected,
-                  disabledReason: state.connected ? null : "Disconnected",
-                  error: state.lastError,
-                  conversations: state.conversationsResult,
-                  sessions: state.sessionsResult,
-                  focusMode: false,
-                  assistantName: state.assistantName || "Agent",
-                  assistantAvatar: state.assistantAvatar,
-                  onRefresh: () => {},
-                  onToggleFocusMode: () => {},
-                  onDraftChange: (next: string) => { (state as any).chatMessage = next; },
-                  onSend: () => state.handleSendChat(),
-                  onAbort: () => void state.handleAbortChat(),
-                  onQueueRemove: () => {},
-                  onNewSession: () => state.handleSendChat("/new", { restoreDraft: true }),
-                  onChatScroll: () => {},
-                } as any : null;
-
-                const activeModal = ((state as any)._consoleAgentModal as AgentDetailModal) ?? null;
-                return renderAgentDetail({
-                  agentId: selectedAgent,
-                  agentsList: state.agentsList,
-                  activeTab: detailTab,
-                  activeModal,
-                  chatProps,
-                  onTabChange: (tab) => { (state as any)._consoleAgentDetailTab = tab; (state as any).tab = "__console_force__"; state.setTab("agents" as any); },
-                  onModalChange: (modal) => { (state as any)._consoleAgentModal = modal; (state as any).tab = "__console_force__"; state.setTab("agents" as any); },
-                  onBack: () => { (state as any)._consoleAgentDetailId = null; (state as any).tab = "__console_force__"; state.setTab("agents" as any); },
-                });
-              }
-              return renderAgentsPage({
-                loading: state.agentsLoading,
-                error: state.agentsError,
-                agentsList: state.agentsList,
-                onSelectAgent: (agentId) => { (state as any)._consoleAgentDetailId = agentId; (state as any).tab = "__console_force__"; state.setTab("agents" as any); },
-                onCreateAgent: () => openWizard(state),
-                onRefresh: () => void loadAgents(state as any),
-              });
-            })()
-          : nothing}
-
-        ${activeTab === "monitor" ? renderMonitorPage({
-          subTab: ((state as any)._consoleMonitorSubTab as MonitorPageProps["subTab"]) ?? "live",
-          onSubTabChange: (tab: string) => {
-            (state as any)._consoleMonitorSubTab = tab;
-            if (tab === "history") {
-              void loadMonitorHistory(state as any, {
-                method: (state as any)._consoleMonitorMethodFilter || undefined,
-                action: ((state as any)._consoleMonitorActionFilter && (state as any)._consoleMonitorActionFilter !== "all") ? (state as any)._consoleMonitorActionFilter : undefined,
-                status: ((state as any)._consoleMonitorStatusFilter && (state as any)._consoleMonitorStatusFilter !== "all") ? (state as any)._consoleMonitorStatusFilter : undefined,
-                limit: 50,
-                offset: (state as any)._consoleMonitorHistoryOffset ?? 0,
-              });
-              void loadMonitorStats(state as any);
-            }
-            state.requestUpdate();
-          },
-          // Live
-          liveOps: (state as any).monitorLiveOps ?? [],
-          paused: (state as any).monitorPaused ?? false,
-          onTogglePause: () => { (state as any).monitorPaused = !(state as any).monitorPaused; state.requestUpdate(); },
-          onClear: () => { (state as any).monitorLiveOps = []; state.requestUpdate(); },
-          // History
-          historyOps: (state as any).monitorHistoryOps ?? [],
-          historyTotal: (state as any).monitorHistoryTotal ?? 0,
-          historyLoading: (state as any).monitorHistoryLoading ?? false,
-          historyError: (state as any).monitorHistoryError ?? null,
-          historyOffset: (state as any)._consoleMonitorHistoryOffset ?? 0,
-          onHistoryPage: (offset: number) => {
-            (state as any)._consoleMonitorHistoryOffset = offset;
-            void loadMonitorHistory(state as any, {
-              method: (state as any)._consoleMonitorMethodFilter || undefined,
-              action: ((state as any)._consoleMonitorActionFilter && (state as any)._consoleMonitorActionFilter !== "all") ? (state as any)._consoleMonitorActionFilter : undefined,
-              status: ((state as any)._consoleMonitorStatusFilter && (state as any)._consoleMonitorStatusFilter !== "all") ? (state as any)._consoleMonitorStatusFilter : undefined,
-              limit: 50,
-              offset,
-            });
-            state.requestUpdate();
-          },
-          onHistoryRefresh: () => {
-            void loadMonitorHistory(state as any, {
-              method: (state as any)._consoleMonitorMethodFilter || undefined,
-              action: ((state as any)._consoleMonitorActionFilter && (state as any)._consoleMonitorActionFilter !== "all") ? (state as any)._consoleMonitorActionFilter : undefined,
-              status: ((state as any)._consoleMonitorStatusFilter && (state as any)._consoleMonitorStatusFilter !== "all") ? (state as any)._consoleMonitorStatusFilter : undefined,
-              limit: 50,
-              offset: (state as any)._consoleMonitorHistoryOffset ?? 0,
-            });
-            void loadMonitorStats(state as any);
-            state.requestUpdate();
-          },
-          // Filters
-          methodFilter: (state as any)._consoleMonitorMethodFilter ?? "",
-          actionFilter: (state as any)._consoleMonitorActionFilter ?? "all",
-          statusFilter: (state as any)._consoleMonitorStatusFilter ?? "all",
-          onMethodFilterChange: (v: string) => { (state as any)._consoleMonitorMethodFilter = v; state.requestUpdate(); },
-          onActionFilterChange: (v: string) => { (state as any)._consoleMonitorActionFilter = v; state.requestUpdate(); },
-          onStatusFilterChange: (v: string) => { (state as any)._consoleMonitorStatusFilter = v; state.requestUpdate(); },
-          // Stats
-          stats: (state as any).monitorStats ?? null,
         }) : nothing}
 
         ${activeTab === "jobs" ? renderJobsPage({
@@ -1044,163 +777,6 @@ export function renderConsoleApp(
             })();
           },
         } as IdentityPageProps) : nothing}
-
-        ${activeTab === "memory" ? renderMemoryPage({
-          subTab: state.memorySubTab,
-          onSubTabChange: (sub) => {
-            state.memorySubTab = sub;
-            setSemanticReviewRouteActive(sub === "review");
-            if (sub === "quality") {
-              void loadMemoryQualitySummary(state as any, { loadItems: true });
-            } else if (sub === "review") {
-              void loadSemanticReviewBatches(state as any, { keepSelection: true });
-            } else if (
-              sub === "search" &&
-              !(state as any).memorySearchLoading &&
-              !(state as any).memorySearchResult
-            ) {
-              void runMemorySearch(state as any);
-            } else if (
-              sub === "library" &&
-              !(state as any).memoryLoading &&
-              (!Array.isArray((state as any).memoryRuns) || (state as any).memoryRuns.length === 0)
-            ) {
-              void loadMemoryRuns(state as any);
-            }
-            state.requestUpdate();
-          },
-          loading: (state as any).memoryLoading ?? false,
-          error: (state as any).memoryError ?? null,
-          runs: (state as any).memoryRuns ?? [],
-          selectedRunId: (state as any).memorySelectedRunId ?? null,
-          onRunSelect: (runId) => {
-            (state as any).memorySelectedRunId = runId;
-            void loadMemoryRunEpisodes(state as any, runId);
-          },
-          episodes: (state as any).memoryEpisodes ?? [],
-          episodesLoading: (state as any).memoryEpisodesLoading ?? false,
-          selectedEpisodeId: (state as any).memorySelectedEpisodeId ?? null,
-          onEpisodeSelect: (episodeId) => {
-            (state as any).memorySelectedEpisodeId = episodeId;
-            void loadMemoryEpisodeInspector(state as any, episodeId);
-          },
-          inspectorLoading: (state as any).memoryInspectorLoading ?? false,
-          episodeDetail: (state as any).memoryEpisodeDetail ?? null,
-          searchQuery: (state as any).memorySearchQuery ?? "",
-          searchType: (state as any).memorySearchType ?? "all",
-          searchLoading: (state as any).memorySearchLoading ?? false,
-          searchResults: flattenMemorySearchResult((state as any).memorySearchResult ?? null),
-          onSearchQueryChange: (q) => { (state as any).memorySearchQuery = q; },
-          onSearchTypeChange: (t) => { (state as any).memorySearchType = t; },
-          onSearch: () => {
-            void runMemorySearch(state as any);
-          },
-          qualityScope: (state as any).memoryQualityScope ?? "run",
-          qualityLoading: (state as any).memoryQualityLoading ?? false,
-          qualitySummary: (state as any).memoryQualitySummary ?? null,
-          qualityItemsLoading: (state as any).memoryQualityItemsLoading ?? false,
-          qualityBucket: (state as any).memoryQualityBucket ?? "unconsolidated_facts",
-          qualityItems: (state as any).memoryQualityItems ?? null,
-          onQualityScopeChange: (scope) => {
-            (state as any).memoryQualityScope = scope;
-            (state as any).memoryQualityItemsOffset = 0;
-            void loadMemoryQualitySummary(state as any, { loadItems: true });
-          },
-          onQualityBucketSelect: (bucket) => {
-            (state as any).memoryQualityBucket = bucket;
-            (state as any).memoryQualityItemsOffset = 0;
-            void loadMemoryQualityItems(state as any, bucket, { offset: 0 });
-          },
-          onQualityPage: (offset) => {
-            (state as any).memoryQualityItemsOffset = Math.max(0, Math.trunc(offset));
-            void loadMemoryQualityItems(state as any, (state as any).memoryQualityBucket, {
-              offset: (state as any).memoryQualityItemsOffset,
-            });
-          },
-          detailKind: (state as any).memoryDetailKind ?? null,
-          detailLoading: (state as any).memoryDetailLoading ?? false,
-          detailEntity: (state as any).memoryDetailEntity ?? null,
-          detailFact: (state as any).memoryDetailFact ?? null,
-          detailObservation: (state as any).memoryDetailObservation ?? null,
-          onEntitySelect: (id) => {
-            void loadMemoryEntityDetail(state as any, id);
-          },
-          onFactSelect: (id) => {
-            void loadMemoryFactDetail(state as any, id);
-          },
-          onObservationSelect: (id) => {
-            void loadMemoryObservationDetail(state as any, id);
-          },
-          semanticReview: {
-            loading: state.semanticReviewLoading,
-            error: state.semanticReviewError,
-            batches: state.semanticReviewBatches,
-            selectedBatchId: state.semanticReviewSelectedBatchId,
-            batchLoading: state.semanticReviewBatchLoading,
-            selectedBatch: state.semanticReviewSelectedBatch,
-            items: state.semanticReviewItems,
-            selectedItemId: state.semanticReviewSelectedItemId,
-            itemLoading: state.semanticReviewItemLoading,
-            selectedItem: state.semanticReviewSelectedItem,
-            evidenceLoading: state.semanticReviewEvidenceLoading,
-            evidenceError: state.semanticReviewEvidenceError,
-            evidenceSet: state.semanticReviewEvidenceSet,
-            evidenceMembers: state.semanticReviewEvidenceMembers,
-            evidenceBundle: state.semanticReviewEvidenceBundle,
-            attachmentLoading: state.semanticReviewAttachmentLoading,
-            attachmentError: state.semanticReviewAttachmentError,
-            attachmentPreview: state.semanticReviewAttachmentPreview,
-            decisionBusy: state.semanticReviewDecisionBusy,
-            decisionError: state.semanticReviewDecisionError,
-            decisionMessage: state.semanticReviewDecisionMessage,
-            selectedCandidateId: state.semanticReviewSelectedCandidateId,
-            decisionNotes: state.semanticReviewDecisionNotes,
-            correctedOutputText: state.semanticReviewCorrectedOutputText,
-            reviewerRef: state.semanticReviewReviewerRef,
-            onBatchSelect: (batchId) => {
-              void loadSemanticReviewBatch(state as any, batchId);
-            },
-            onItemSelect: (itemId) => {
-              void loadSemanticReviewItem(state as any, itemId);
-            },
-            onCandidateSelect: (candidateId) => {
-              selectSemanticReviewCandidate(state as any, candidateId);
-              state.requestUpdate();
-            },
-            onAttachmentOpen: (source, attachment) => {
-              void openSemanticReviewAttachment(state as any, source, attachment);
-            },
-            onAttachmentClose: () => {
-              closeSemanticReviewAttachment(state as any);
-              state.requestUpdate();
-            },
-            onDecisionNotesChange: (value) => {
-              state.semanticReviewDecisionNotes = value;
-            },
-            onCorrectedOutputChange: (value) => {
-              state.semanticReviewCorrectedOutputText = value;
-            },
-            onReviewerRefChange: (value) => {
-              state.semanticReviewReviewerRef = value;
-            },
-            onDecide: (decision) => {
-              void submitSemanticReviewDecision(state as any, decision);
-            },
-            onCompleteBatch: () => {
-              void completeSemanticReviewBatch(state as any);
-            },
-            onRefresh: () => {
-              void loadSemanticReviewBatches(state as any, { keepSelection: true });
-            },
-          },
-          onRefresh: () => {
-            if (state.memorySubTab === "review") {
-              void loadSemanticReviewBatches(state as any, { keepSelection: true });
-            } else {
-              void loadMemoryRuns(state as any);
-            }
-          },
-        } as MemoryPageProps) : nothing}
       </main>
 
       <!-- ═══ OVERLAYS ═══ -->

@@ -47,29 +47,6 @@ The console currently uses **73 unique RPC methods** out of **230+ operations** 
 | `adapters.install` | No | Yes | Install new adapter |
 | `adapters.uninstall` | No | Yes | Remove adapter |
 
-### Agents
-| Method | Console Uses | Nex Has | Notes |
-|--------|-------------|---------|-------|
-| `agents.list` | Yes | Yes | |
-| `agents.conversations.list` | Yes | Yes | |
-| `agents.conversations.history` | Yes | Yes | |
-| `agents.conversations.send` | Yes | Yes | |
-| `agents.conversations.abort` | Yes | Yes | |
-| `agents.sessions.list` | Yes | Yes | |
-| `agents.sessions.patch` | Yes | Yes | |
-| `agents.sessions.archive` | Yes | Yes | |
-| `agents.sessions.usage` | Yes | Yes | |
-| `agents.sessions.usage.timeseries` | Yes | Yes | |
-| `agents.sessions.usage.logs` | Yes | Yes | |
-| `agents.files.list` | Yes | Yes | |
-| `agents.files.get` | Yes | Yes | |
-| `agents.files.set` | Yes | Yes | |
-| `agent.identity.get` | Yes | Yes | Note: singular "agent" not "agents" |
-| `agents.create` | **No** | **Yes** | **CRITICAL GAP** — v2 wizard needs this |
-| `agents.update` | **No** | **Yes** | **CRITICAL GAP** — v2 detail editing needs this |
-| `agents.delete` | **No** | **Yes** | **GAP** — v2 needs for agent management |
-| `agents.conversations.create` | No | Yes | May be needed for new sessions |
-
 ### Apps (Installed Applications)
 | Method | Console Uses | Nex Has | Notes |
 |--------|-------------|---------|-------|
@@ -146,20 +123,6 @@ The console currently uses **73 unique RPC methods** out of **230+ operations** 
 |--------|-------------|---------|-------|
 | `logs.tail` | Yes | Yes | |
 | `logs.export` | No | Yes | |
-
-### Memory
-| Method | Console Uses | Nex Has | Notes |
-|--------|-------------|---------|-------|
-| `memory.review.runs.list` | Yes | Yes | |
-| `memory.review.run.episodes.list` | Yes | Yes | |
-| `memory.review.episode.get` | Yes | Yes | |
-| `memory.review.episode.outputs.get` | Yes | Yes | |
-| `memory.review.quality.summary` | Yes | Yes | |
-| `memory.review.quality.items.list` | Yes | Yes | |
-| `memory.review.search` | Yes | Yes | |
-| `memory.review.entity.get` | Yes | Yes | |
-| `memory.review.fact.get` | Yes | Yes | |
-| `memory.review.observation.get` | Yes | Yes | |
 
 ### Skills
 | Method | Console Uses | Nex Has | Notes |

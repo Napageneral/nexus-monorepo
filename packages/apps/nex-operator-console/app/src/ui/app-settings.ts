@@ -1,34 +1,22 @@
 import type { NexusApp } from "./app.ts";
-import type { AgentsListResult } from "./types.ts";
-import { refreshChat } from "./app-chat-refresh.js";
 import {
   startLogsPolling,
   stopLogsPolling,
   startDebugPolling,
   stopDebugPolling,
 } from "./app-polling.ts";
-import { scheduleChatScroll, scheduleLogsScroll } from "./app-scroll.ts";
+import { scheduleLogsScroll } from "./app-scroll.ts";
 import { loadAclRequests } from "./controllers/acl-requests.ts";
-import { loadAgentSkills } from "./controllers/agent-skills.ts";
-import { loadAgents } from "./controllers/agents.ts";
 import { loadInstalledApps } from "./controllers/apps.ts";
 import { loadConfig, loadConfigSchema } from "./controllers/config.ts";
-import { loadConversations } from "./controllers/conversations.ts";
 import { loadDebug } from "./controllers/debug.ts";
 import { loadIdentitySurface } from "./controllers/identity.ts";
 import { loadIngressCredentials } from "./controllers/ingress-credentials.ts";
 import { loadIntegrations } from "./controllers/integrations.ts";
 import { loadLogs } from "./controllers/logs.ts";
-import { loadMemoryRuns } from "./controllers/memory-review.ts";
-import {
-  loadSemanticReviewBatches,
-  restoreSemanticReviewRoute,
-} from "./controllers/semantic-review.ts";
 import { loadPresence } from "./controllers/presence.ts";
 import { refreshRecordsSurface } from "./controllers/records.ts";
-import { loadAutomationMeeseeks, loadScheduleJobs } from "./controllers/schedules.ts";
-import { loadSessions } from "./controllers/sessions.ts";
-import { loadUsage } from "./controllers/usage.ts";
+import { loadScheduleJobs } from "./controllers/schedules.ts";
 import {
   inferBasePathFromPathname,
   normalizeBasePath,
@@ -47,38 +35,18 @@ type SettingsHost = {
   theme: ThemeMode;
   themeResolved: ResolvedTheme;
   applySessionKey: string;
-  conversationId: string;
-  sessionKey: string;
   tab: Tab;
   connected: boolean;
-  chatHasAutoScrolled: boolean;
   logsAtBottom: boolean;
   eventLog: unknown[];
   eventLogBuffer: unknown[];
   basePath: string;
-  agentsList?: AgentsListResult | null;
-  agentsSelectedId?: string | null;
-  agentsPanel?: "overview" | "files" | "tools" | "skills" | "accounts" | "automations";
   directorySearchQuery: string;
   directorySelectedEntityId: string | null;
-  memorySearchQuery?: string;
-  memorySearchType?: "all" | "facts" | "entities" | "observations";
   themeMedia: MediaQueryList | null;
   themeMediaHandler: ((event: MediaQueryListEvent) => void) | null;
   pendingRuntimeUrl?: string | null;
 };
-
-const MEMORY_SCOPED_QUERY_KEYS = [
-  "memory_run",
-  "memory_episode",
-  "memory_scope",
-  "memory_bucket",
-  "memory_detail_kind",
-  "memory_detail_id",
-  "memory_tab",
-  "memory_batch",
-  "memory_item",
-] as const;
 
 function isMountedConsoleBasePath(basePath: string): boolean {
   return /(?:^|\/)app\/[^/]+$/i.test(normalizeBasePath(basePath));
@@ -104,8 +72,6 @@ function resolveConsoleMountedViewFromPath(basePath: string): string | null {
       return "settings";
     case "connectors":
       return "connectors";
-    case "monitor":
-      return "monitor";
     default:
       return null;
   }
@@ -126,31 +92,17 @@ function shouldPreserveNestedPath(
 }
 
 export function applySettings(host: SettingsHost, next: UiSettings) {
-  const conversationId = next.conversationId?.trim() || "";
   const normalized = {
     ...next,
-    conversationId,
     lastActiveSessionKey: next.lastActiveSessionKey?.trim() || "",
   };
   host.settings = normalized;
-  host.conversationId = normalized.conversationId;
   saveSettings(normalized);
   if (next.theme !== host.theme) {
     host.theme = next.theme;
     applyResolvedTheme(host, resolveTheme(next.theme));
   }
   host.applySessionKey = host.settings.lastActiveSessionKey;
-}
-
-export function setLastActiveSessionKey(host: SettingsHost, next: string) {
-  const trimmed = next.trim();
-  if (!trimmed) {
-    return;
-  }
-  if (host.settings.lastActiveSessionKey === trimmed) {
-    return;
-  }
-  applySettings(host, { ...host.settings, lastActiveSessionKey: trimmed });
 }
 
 export function applySettingsFromUrl(host: SettingsHost) {
@@ -163,7 +115,6 @@ export function applySettingsFromUrl(host: SettingsHost) {
 
   const tokenRaw = params.get("token") ?? hashParams.get("token");
   const passwordRaw = params.get("password") ?? hashParams.get("password");
-  const conversationRaw = params.get("conversation") ?? hashParams.get("conversation");
   const runtimeUrlRaw = params.get("runtimeUrl") ?? hashParams.get("runtimeUrl");
   let shouldCleanUrl = false;
 
@@ -181,16 +132,6 @@ export function applySettingsFromUrl(host: SettingsHost) {
     params.delete("password");
     hashParams.delete("password");
     shouldCleanUrl = true;
-  }
-
-  if (conversationRaw != null) {
-    const conversationId = conversationRaw.trim();
-    if (conversationId) {
-      applySettings(host, {
-        ...host.settings,
-        conversationId,
-      });
-    }
   }
 
   if (runtimeUrlRaw != null) {
@@ -215,9 +156,6 @@ export function applySettingsFromUrl(host: SettingsHost) {
 function activateTab(host: SettingsHost, next: Tab) {
   if (host.tab !== next) {
     host.tab = next;
-  }
-  if (next === "console") {
-    host.chatHasAutoScrolled = false;
   }
   if (next === "system" && (host as unknown as NexusApp).systemSubTab === "logs") {
     startLogsPolling(host as unknown as Parameters<typeof startLogsPolling>[0]);
@@ -253,37 +191,12 @@ export function setTheme(host: SettingsHost, next: ThemeMode, context?: ThemeTra
 
 export async function refreshActiveTab(host: SettingsHost) {
   // ─── Primary tabs ────────────────────────────────────────────
-  if (host.tab === "console") {
-    await refreshChat(host as unknown as Parameters<typeof refreshChat>[0]);
-    scheduleChatScroll(
-      host as unknown as Parameters<typeof scheduleChatScroll>[0],
-      !host.chatHasAutoScrolled,
-    );
-  }
   if (host.tab === "home") {
     await Promise.all([
       loadOverview(host),
       loadAclRequests(host as unknown as Parameters<typeof loadAclRequests>[0]),
       loadIdentitySurface(host as unknown as Parameters<typeof loadIdentitySurface>[0]),
-      loadMemoryRuns(host as unknown as NexusApp),
     ]);
-  }
-  if (host.tab === "agents") {
-    await loadAgents(host as unknown as NexusApp);
-    await loadConfig(host as unknown as NexusApp);
-    const agentId =
-      host.agentsSelectedId ?? host.agentsList?.defaultId ?? host.agentsList?.agents?.[0]?.id;
-    if (agentId) {
-      if (host.agentsPanel === "skills") {
-        void loadAgentSkills(host as unknown as NexusApp, agentId);
-      }
-      if (host.agentsPanel === "accounts") {
-        void loadIntegrations(host as unknown as NexusApp);
-      }
-      if (host.agentsPanel === "automations") {
-        void loadSchedules(host);
-      }
-    }
   }
   if (host.tab === "identity") {
     await loadIdentitySurface(host as unknown as Parameters<typeof loadIdentitySurface>[0]);
@@ -300,28 +213,14 @@ export async function refreshActiveTab(host: SettingsHost) {
     await loadIngressCredentials(host as unknown as Parameters<typeof loadIngressCredentials>[0]);
     await loadInstalledApps(host as unknown as Parameters<typeof loadInstalledApps>[0]);
   }
-  if (host.tab === "memory") {
-    if (!host.memorySearchQuery?.trim()) {
-      host.memorySearchType = "all";
-    }
-    const memoryHost = host as unknown as NexusApp;
-    if (restoreSemanticReviewRoute(memoryHost)) {
-      await loadSemanticReviewBatches(memoryHost, { keepSelection: true });
-    } else {
-      await loadMemoryRuns(memoryHost);
-    }
-  }
   if (host.tab === "operations") {
-    await loadSchedules(host);
+    await loadScheduleJobs(host as unknown as NexusApp);
   }
   // ─── System sub-views ────────────────────────────────────────
   if (host.tab === "system") {
     const systemSubTab = (host as unknown as NexusApp).systemSubTab;
     if (systemSubTab === "overview") {
       await loadOverview(host);
-    }
-    if (systemSubTab === "sessions") {
-      await loadSessions(host as unknown as Parameters<typeof loadSessions>[0]);
     }
     if (systemSubTab === "config") {
       await loadConfigSchema(host as unknown as NexusApp);
@@ -335,9 +234,6 @@ export async function refreshActiveTab(host: SettingsHost) {
       host.logsAtBottom = true;
       await loadLogs(host as unknown as NexusApp, { reset: true });
       scheduleLogsScroll(host as unknown as Parameters<typeof scheduleLogsScroll>[0], true);
-    }
-    if (systemSubTab === "usage") {
-      await loadUsage(host as unknown as NexusApp);
     }
   }
 }
@@ -426,15 +322,6 @@ export function onPopState(host: SettingsHost) {
     return;
   }
 
-  const url = new URL(window.location.href);
-  const conversationId = url.searchParams.get("conversation")?.trim();
-  if (conversationId) {
-    applySettings(host, {
-      ...host.settings,
-      conversationId,
-    });
-  }
-
   setTabFromRoute(host, resolved);
 }
 
@@ -458,18 +345,6 @@ export function syncUrlWithTab(
   const currentPath = normalizePath(window.location.pathname);
   const url = new URL(window.location.href);
 
-  if (tab === "console" && host.conversationId) {
-    url.searchParams.set("conversation", host.conversationId);
-  } else {
-    url.searchParams.delete("conversation");
-  }
-
-  if (tab !== "memory") {
-    for (const key of MEMORY_SCOPED_QUERY_KEYS) {
-      url.searchParams.delete(key);
-    }
-  }
-
   const keepCurrentPath =
     opts?.preserveNestedPath && shouldPreserveNestedPath(tab, currentPath, targetPath);
 
@@ -489,15 +364,6 @@ export async function loadOverview(host: SettingsHost) {
     loadIntegrations(host as unknown as NexusApp),
     loadIngressCredentials(host as unknown as NexusApp),
     loadPresence(host as unknown as NexusApp),
-    loadConversations(host as unknown as NexusApp),
-    loadSessions(host as unknown as NexusApp),
     loadScheduleJobs(host as unknown as NexusApp),
-  ]);
-}
-
-export async function loadSchedules(host: SettingsHost) {
-  await Promise.all([
-    loadScheduleJobs(host as unknown as NexusApp),
-    loadAutomationMeeseeks(host as unknown as NexusApp),
   ]);
 }

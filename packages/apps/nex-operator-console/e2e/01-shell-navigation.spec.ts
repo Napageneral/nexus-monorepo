@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { waitForConsoleReady, screenshot, navigateToTab, setupConsoleErrorCapture } from './helpers';
 
 test.describe('OCI-002: Shell and Navigation', () => {
-  const tabs = ['Connectors', 'Agents', 'Monitor', 'Jobs', 'Records', 'Identity', 'Memory'];
+  const tabs = ['Connectors', 'Jobs', 'Records', 'Identity'];
   let consoleErrors: string[];
 
   test.beforeEach(async ({ page }) => {
@@ -53,7 +53,7 @@ test.describe('OCI-002: Shell and Navigation', () => {
 
   test('no critical JS console errors during navigation', async ({ page }) => {
     // Navigate through all tabs
-    for (const tab of ['Connectors', 'Agents', 'Monitor', 'Jobs', 'Records', 'Identity', 'Memory']) {
+    for (const tab of ['Connectors', 'Jobs', 'Records', 'Identity']) {
       await navigateToTab(page, tab);
     }
 

@@ -4,7 +4,7 @@ import type { IconName } from "./icons.js";
 export const TAB_GROUPS = [
   {
     label: "Operator",
-    tabs: ["home", "identity", "agents", "operations", "memory", "integrations", "console"],
+    tabs: ["home", "identity", "operations", "integrations"],
   },
   { label: "System", tabs: ["system"] },
 ] as const;
@@ -12,37 +12,26 @@ export const TAB_GROUPS = [
 // ─── Tab type ────────────────────────────────────────────────────────────
 export type Tab =
   // Primary tabs
-  "home" | "console" | "identity" | "agents" | "operations" | "memory" | "integrations" | "system";
+  "home" | "identity" | "operations" | "integrations" | "system";
 
 // ─── Path mapping ────────────────────────────────────────────────────────
 const TAB_PATHS: Record<Tab, string> = {
   home: "/home",
-  console: "/console",
   identity: "/identity",
-  agents: "/agents",
   operations: "/operations",
-  memory: "/memory",
   integrations: "/integrations",
   system: "/system",
 };
 
 const PATH_TO_TAB = new Map(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as Tab]));
-const MOUNTED_TAB_PATHS: Record<Tab, string> = {
-  ...TAB_PATHS,
-  console: "/chat",
-};
-const MOUNTED_PATH_TO_TAB = new Map(
-  Object.entries(MOUNTED_TAB_PATHS).map(([tab, route]) => [route, tab as Tab]),
-);
 const MOUNTED_ROUTE_ALIASES = new Map<string, Tab>([
+  // The entry path in app.nexus.json, which the runtime and the hosted front door open.
+  ["/chat", "integrations"],
   ["/connectors", "integrations"],
   ["/records", "integrations"],
-  ["/agents", "agents"],
-  ["/monitor", "system"],
   ["/settings", "system"],
   ["/jobs", "operations"],
   ["/identity", "identity"],
-  ["/memory", "memory"],
 ]);
 
 // ─── Path utilities ──────────────────────────────────────────────────────
@@ -84,20 +73,13 @@ function isMountedAppBasePath(basePath: string): boolean {
 
 function tabPathMapForBasePath(basePath: string): Map<string, Tab> {
   return isMountedAppBasePath(basePath)
-    ? new Map([...MOUNTED_PATH_TO_TAB.entries(), ...MOUNTED_ROUTE_ALIASES.entries()])
+    ? new Map([...PATH_TO_TAB.entries(), ...MOUNTED_ROUTE_ALIASES.entries()])
     : PATH_TO_TAB;
-}
-
-function pathForResolvedTab(tab: Tab, basePath = ""): string {
-  if (isMountedAppBasePath(basePath)) {
-    return MOUNTED_TAB_PATHS[tab] ?? TAB_PATHS[tab];
-  }
-  return TAB_PATHS[tab];
 }
 
 export function pathForTab(tab: Tab, basePath = ""): string {
   const base = normalizeBasePath(basePath);
-  const path = pathForResolvedTab(tab, base);
+  const path = TAB_PATHS[tab];
   return base ? `${base}${path}` : path;
 }
 
@@ -177,30 +159,15 @@ const TAB_DISPLAY = {
     title: "Home",
     subtitle: "Operator inbox for issues, merges, failures, and review work.",
   },
-  console: {
-    icon: "terminal",
-    title: "Console",
-    subtitle: "Conversation-first operator workspace with lower-level runtime context.",
-  },
   identity: {
     icon: "users",
     title: "Identity",
     subtitle: "Entities, contacts, channels, groups, policies, and merge review.",
   },
-  agents: {
-    icon: "bot",
-    title: "Agents",
-    subtitle: "Agents, prompts, workspaces, files, config, and tool permissions.",
-  },
   operations: {
     icon: "fileText",
     title: "Operations",
-    subtitle: "Queue, runs, jobs, DAGs, and schedules in one execution domain.",
-  },
-  memory: {
-    icon: "brain",
-    title: "Memory",
-    subtitle: "Observations, facts, models, review, and source lineage.",
+    subtitle: "Queue, runs, jobs, and schedules in one execution domain.",
   },
   integrations: {
     icon: "plug",
@@ -210,7 +177,7 @@ const TAB_DISPLAY = {
   system: {
     icon: "settings",
     title: "System",
-    subtitle: "Runtime health, sessions, logs, debug, access, and config.",
+    subtitle: "Runtime health, logs, debug, access, and config.",
   },
 } as const satisfies Record<Tab, { icon: IconName; title: string; subtitle: string }>;
 
