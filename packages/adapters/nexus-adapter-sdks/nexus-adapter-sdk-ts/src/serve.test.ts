@@ -236,4 +236,75 @@ describe("adapter serve output", () => {
     expectCleanup();
     stdout.end();
   });
+
+
+  it("turns invalid or unserializable invoke replies into ok:false without ending the session", async () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const cases: Array<{ name: string; reply: unknown }> = [
+      { name: "bigint", reply: { ok: true, payload: { count: 1n } } },
+      { name: "circular", reply: { ok: true, payload: circular } },
+      {
+        name: "throwing-toJSON",
+        reply: {
+          ok: true,
+          payload: {
+            toJSON() {
+              throw new Error("boom in toJSON");
+            },
+          },
+        },
+      },
+      { name: "invalid-error-code", reply: { ok: false, error: { code: 429, message: "busy" } } },
+      { name: "null-reply", reply: null },
+    ];
+
+    for (const tc of cases) {
+      const stdout = new PassThrough();
+      const { session, stdin, expectCleanup } = outputSession(stdout);
+      const running = session.serve({
+        onInvoke: async (frame) => {
+          if (frame.command === "bad") return tc.reply as never;
+          return { ok: true, payload: { handled: tc.name } };
+        },
+      });
+      stdin.end(
+        JSON.stringify({
+          type: "invoke.request",
+          request_id: `req-bad-${tc.name}`,
+          endpoint_id: "e",
+          command: "bad",
+        }) +
+          "\n" +
+          JSON.stringify({
+            type: "invoke.request",
+            request_id: `req-ok-${tc.name}`,
+            endpoint_id: "e",
+            command: "good",
+          }) +
+          "\n",
+      );
+      await running;
+      const frames = stdout
+        .read()
+        .toString()
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(frames, tc.name).toHaveLength(2);
+      expect(frames[0]).toMatchObject({
+        type: "invoke.result",
+        request_id: `req-bad-${tc.name}`,
+        ok: false,
+      });
+      expect(frames[1]).toEqual({
+        type: "invoke.result",
+        request_id: `req-ok-${tc.name}`,
+        ok: true,
+        payload: { handled: tc.name },
+      });
+      expectCleanup();
+      stdout.end();
+    }
+  });
 });

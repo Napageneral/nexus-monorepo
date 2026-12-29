@@ -4,6 +4,10 @@ export function writeJSONLine(stdout: NodeJS.WriteStream, payload: unknown): voi
   stdout.write(`${JSON.stringify(payload)}\n`);
 }
 
+export function serializeJSONLine(payload: unknown): string {
+  return `${JSON.stringify(payload)}\n`;
+}
+
 export function createAsyncJSONLineWriter(stdout: NodeJS.WriteStream, signal?: AbortSignal) {
   let pending: Promise<void> | undefined;
 
@@ -16,8 +20,7 @@ export function createAsyncJSONLineWriter(stdout: NodeJS.WriteStream, signal?: A
     if (stdout.write(line) === false) return waitForDrain(stdout, signal);
   }
 
-  return (payload: unknown) => {
-    const line = JSON.stringify(payload) + "\n";
+  function writeLine(line: string) {
     // Concurrent sends queue behind the accepted write with just one drain listener.
     const result = pending ? pending.then(() => write(line)) : write(line);
     if (!result) return;
@@ -26,7 +29,11 @@ export function createAsyncJSONLineWriter(stdout: NodeJS.WriteStream, signal?: A
     });
     pending = tail;
     return tail;
-  };
+  }
+
+  const writer = (payload: unknown) => writeLine(serializeJSONLine(payload));
+  writer.writeLine = writeLine;
+  return writer;
 }
 
 function waitForDrain(stdout: NodeJS.WriteStream, signal?: AbortSignal): Promise<void> {
