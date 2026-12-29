@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -1080,6 +1081,10 @@ func buildInventoryRecords(state *shopifyState, item shopifyGraphQLInventoryItem
 			records[index] = bindShopifyImmutableRecord(state, records[index])
 		}
 	}()
+	// Lease boundaries stay on the capture, never in the stock snapshot.
+	sourceRequest.Request = maps.Clone(sourceRequest.Request)
+	delete(sourceRequest.Request, "request_since")
+	delete(sourceRequest.Request, "window_through")
 	connectionID, itemGID := projectionIDs(state, "inventory", item.ID)
 	if itemGID == "" {
 		return nil
@@ -1106,6 +1111,10 @@ func buildInventoryRecords(state *shopifyState, item shopifyGraphQLInventoryItem
 		if levelGID == "" {
 			continue
 		}
+		at := firstParsedTime(level.UpdatedAt, item.UpdatedAt)
+		if at.IsZero() {
+			at = time.UnixMilli(0)
+		}
 		row := normalizedInventoryRow(state.ShopDomain, item, level)
 		fingerprint := snapshotFingerprint(providerSnapshotInput(item.rawProviderPayload, row))
 		logicalRowID := fmt.Sprintf("%s:%s:%s", state.ShopDomain, itemGID, levelGID)
@@ -1123,7 +1132,7 @@ func buildInventoryRecords(state *shopifyState, item shopifyGraphQLInventoryItem
 			state, sourceRequest, connectionID, threadID, threadName,
 			"inventory", "Inventory", "inventory_item+inventory_level", logicalRowID, fingerprint, providerIDs, row,
 			fmt.Sprintf("%s:%s:inventory:%s:%s:%s", platformID, nexadapter.SafeIDToken(connectionID), itemID, nexadapter.SafeIDToken(levelGID), fingerprint),
-			shopifyUpdatedAtOrNow(firstNonBlank(level.UpdatedAt, item.UpdatedAt)).UnixMilli(),
+			at.UnixMilli(),
 			fmt.Sprintf("inventory item=%s location=%s available=%d tracked=%t", threadName, firstNonBlank(level.Location.Name, "unknown"), inventoryQuantity(level, "available"), item.Tracked),
 			providerPayloadEnvelope(item.rawProviderJSON, item.rawProviderPayload, item),
 		)

@@ -449,7 +449,7 @@ func projectionProviderIDs(response *mercuryMethodResponse, source mercuryProjec
 			return nil, err
 		}
 		for _, row := range rows {
-			object, _, err := canonicalProviderObject(row)
+			object, _, err := canonicalProviderObject(row, "")
 			if err != nil {
 				return nil, err
 			}
@@ -479,7 +479,7 @@ func projectionProviderTimestamps(
 			return nil, err
 		}
 		for _, row := range rows {
-			object, _, err := canonicalProviderObject(row)
+			object, _, err := canonicalProviderObject(row, "")
 			if err != nil {
 				return nil, err
 			}
@@ -499,7 +499,7 @@ func buildMercuryRecords(
 	raw json.RawMessage,
 	capturedAt time.Time,
 ) ([]nexadapter.AdapterInboundRecord, error) {
-	object, canonical, err := canonicalProviderObject(raw)
+	object, canonical, err := canonicalProviderObject(raw, source.Family)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +543,7 @@ func buildMercuryRecords(
 	}
 	attachmentOccurrences := map[string]int{}
 	for _, attachment := range embeddedAttachments(object) {
-		attachmentObject, attachmentCanonical, err := canonicalProviderObject(attachment)
+		attachmentObject, attachmentCanonical, err := canonicalProviderObject(attachment, "attachment_snapshot")
 		if err != nil {
 			return nil, err
 		}
@@ -604,7 +604,14 @@ func mercuryAttachmentProviderID(
 	}, nil
 }
 
-func canonicalProviderObject(raw json.RawMessage) (map[string]any, []byte, error) {
+func removeAccessQuery(attachment map[string]any) {
+	link, _ := attachment["url"].(string)
+	if path, _, found := strings.Cut(link, "?"); found && (strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://")) {
+		attachment["url"] = path
+	}
+}
+
+func canonicalProviderObject(raw json.RawMessage, family string) (map[string]any, []byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var object map[string]any
@@ -613,6 +620,18 @@ func canonicalProviderObject(raw json.RawMessage) (map[string]any, []byte, error
 	}
 	if len(object) == 0 {
 		return nil, nil, errors.New("provider object is empty")
+	}
+	// Keep the payment and transaction evidence exact. Only snapshot
+	// attachments use the stable path. The capture page retains every link.
+	switch family {
+	case "attachment_snapshot":
+		removeAccessQuery(object)
+	case "recipient_snapshot", "approval_request_snapshot":
+		attachments, _ := object["attachments"].([]any)
+		for _, item := range attachments {
+			attachment, _ := item.(map[string]any)
+			removeAccessQuery(attachment)
+		}
 	}
 	canonical, err := json.Marshal(object)
 	if err != nil {

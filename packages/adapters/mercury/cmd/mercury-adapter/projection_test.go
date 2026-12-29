@@ -778,3 +778,36 @@ func TestProjectionRecordsContainNoExpandedAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestSignedQueriesBelongToExactPageOnly(t *testing.T) {
+	client := &mercuryClient{connectionID: "mercury-primary", credentialRef: "mercury/test", role: rolePrimaryRead}
+	read := func(path, signature string, tick int64) []nexadapter.AdapterInboundRecord {
+		body := `{"recipients":[{"id":"r","amount":12.50,"attachments":[{"fileName":"receipt","url":"https://example.test/` + path + `?X-Amz-Signature=` + signature + `"}]}]}`
+		records, err := projectMercuryResponse(client, mercuryProjectionSources["getRecipients"], projectionResponse("getRecipients", body), time.Unix(tick, 0).UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 3 || records[2].Payload.Metadata["provider_response_body"] != body || records[2].Payload.Metadata["provider_response_sha256"] != sha256Hex([]byte(body)) {
+			t.Fatal("lost exact page evidence")
+		}
+		if !strings.Contains(records[0].Payload.Metadata["provider_payload_canonical_json"].(string), "12.50") {
+			t.Fatal("provider number lexeme lost")
+		}
+		return records
+	}
+	a, b, c := read("a", "first", 1), read("a", "second", 2), read("b", "second", 3)
+	for i := 0; i < 2; i++ {
+		if a[i].Payload.ExternalRecordID != b[i].Payload.ExternalRecordID || a[i].Payload.Metadata["provider_payload_sha256"] != b[i].Payload.Metadata["provider_payload_sha256"] {
+			t.Fatal("rotation changed object")
+		}
+		if b[i].Payload.Metadata["provider_payload_sha256"] == c[i].Payload.Metadata["provider_payload_sha256"] {
+			t.Fatal("changed file path ignored")
+		}
+		if a[i].Payload.Metadata["captured_at"] == b[i].Payload.Metadata["captured_at"] {
+			t.Fatal("new evidence lost capture time")
+		}
+	}
+	if a[2].Payload.ExternalRecordID == b[2].Payload.ExternalRecordID {
+		t.Fatal("page receipt collapsed")
+	}
+}

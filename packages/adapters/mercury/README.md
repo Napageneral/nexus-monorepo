@@ -134,3 +134,18 @@ Mercury or mutate Nex by itself.
 
 This package has no payment, recipient-create, provider-write, journal, tax,
 bank-transfer, distribution or production-cutover authority.
+
+## Polls and immutable evidence
+
+Ship with the Nex Mercury replay change. Every object still reaches ingest.
+The writer retains the first capture time of each consecutive state for
+Finance and writes a fresh ingest receipt for subsequent observations.
+Use the canonical Nex record id for a revision and the provider payload
+digest for content. A provider id can cover successive states of an object.
+
+Recipient and approval attachments and their standalone snapshots keep the
+file path without the rotating query. To download, use the newest exact page
+for that operation and connection, match the parent and attachment id (or
+file name, type and occurrence for an id-less attachment), and use its current
+URL privately. Re-read through the same permitted GET if expired. The page
+receipt still binds every byte, including the original URL.

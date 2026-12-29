@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	nexadapter "github.com/nexus-project/adapter-sdk-go"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +115,30 @@ func TestCaptureShopifyInventoryPageRejectsTruncatedVariantBindings(t *testing.T
 	)
 	if err == nil || !strings.Contains(err.Error(), "more than 10 variant bindings") {
 		t.Fatalf("expected truncated binding rejection, got %v", err)
+	}
+}
+
+func TestInventoryRecordIgnoresOnlyPollWindow(t *testing.T) {
+	state := &shopifyState{ConnectionID: "shopify-primary", ShopDomain: "shop.myshopify.com"}
+	read := func(since, through, quantity string) nexadapter.AdapterInboundRecord {
+		var item shopifyGraphQLInventoryItem
+		body := `{"id":"gid://shopify/InventoryItem/1","inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/2","quantities":[{"name":"available","quantity":` + quantity + `} ]}}]}}`
+		if err := json.Unmarshal([]byte(body), &item); err != nil {
+			t.Fatal(err)
+		}
+		request := shopifySourceRequest{Request: map[string]any{"request_since": since, "window_through": through, "operation": "SourceInventory"}}
+		row := buildInventoryRecords(state, item, request)[0]
+		if request.Request["request_since"] != since || request.Request["window_through"] != through {
+			t.Fatal("mutated source lease")
+		}
+		saved := row.Payload.Metadata["source_request"].(map[string]any)["request"].(map[string]any)
+		if len(saved) != 1 || saved["operation"] != "SourceInventory" {
+			t.Fatal("unexpected saved request")
+		}
+		return row
+	}
+	a, b, c := read("a", "b", "7"), read("b", "c", "7"), read("c", "d", "8")
+	if !reflect.DeepEqual(a, b) || reflect.DeepEqual(b, c) {
+		t.Fatal("inventory snapshot failed to isolate poll window from quantity")
 	}
 }
