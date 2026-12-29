@@ -16,8 +16,9 @@ import {
 import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parse as parseCsv } from "csv-parse/sync";
-import { unzipSync } from "fflate";
+import { pipeline } from "node:stream/promises";
+import { parse as parseCsv } from "csv-parse";
+import { Unzip, UnzipInflate, UnzipPassThrough } from "fflate";
 import {
   defineAdapter,
   emitAdapterCheckpoint,
@@ -69,7 +70,6 @@ const DEFAULT_EXPORT_CLOSE_LAG_MS = 2 * 60 * 1000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 45_000;
 const DEFAULT_EXPORT_POLL_MS = 5_000;
 const DEFAULT_EXPORT_WAIT_MS = 15 * 60 * 1000;
-const MAX_EXPORT_BYTES = 512 * 1024 * 1024;
 const TRANSACTIONAL_SEARCH_LIMIT = 1000;
 // Mailchimp documents messages/search as a recent-message read (its default window is the
 // last seven days). Older windows must come from the activity export; the horizon is
@@ -674,25 +674,90 @@ function writeExportCheckpoint(path: string | undefined, checkpoint: ExportCheck
   chmodSync(path, 0o600);
 }
 
-async function fetchBoundedBytes(client: MailchimpClient, rawUrl: string): Promise<Uint8Array> {
+// fflate expands a complete push before calling ondata. Bound even a single push
+// from a highly compressible file, regardless of the HTTP chunk size.
+const ZIP_INPUT_BYTES = 4096;
+const EXPORT_LIMITS = { download: 512 * 1024 * 1024, expanded: 64 * 1024 * 1024 };
+
+// Unzip finishes a file at its local boundary, even if the download was cut off
+// before the central directory. Retain just the possible end record and comment.
+const ZIP_TRAILER_BYTES = 22 + 0xffff;
+
+function checkZipTrailer(tail: Buffer) {
+  for (let i = tail.length - 22; i >= 0; i -= 1) {
+    if (tail.readUInt32LE(i) === 0x06054b50 && i + 22 + tail.readUInt16LE(i + 20) === tail.length) return;
+  }
+  throw new Error("Incomplete Mailchimp export ZIP");
+}
+
+async function* activityCsvChunks(client: MailchimpClient, rawUrl: string, limits = EXPORT_LIMITS) {
   const url = new URL(rawUrl);
   const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
     throw new Error("Mailchimp export URL must use HTTPS");
   }
+  let selected = false;
+  let complete = false;
+  let expanded = 0;
+  const chunks: Uint8Array[] = [];
+  const unzip = new Unzip((file) => {
+    if (selected || !/(?:^|\/)activity\.csv$/u.test(file.name)) {
+      // Unstarted files retain their compressed chunks for a possible later
+      // start(). Drain them through a pass-through decoder without inflating.
+      unzip.register(class extends UnzipPassThrough { static compression = file.compression; });
+      file.ondata = () => {};
+    } else {
+      selected = true;
+      if (file.compression === 8) unzip.register(UnzipInflate);
+      else if (file.compression !== 0) throw new Error("Unsupported Mailchimp activity.csv compression");
+      const tooLarge = () => new Error("Mailchimp activity.csv exceeds the expanded byte bound");
+      if (file.originalSize !== undefined && file.originalSize > limits.expanded) throw tooLarge();
+      file.ondata = (error, chunk, final) => {
+        if (error) throw error;
+        expanded += chunk.byteLength;
+        if (expanded > limits.expanded) throw tooLarge();
+        if (chunk.byteLength) chunks.push(chunk);
+        complete = final;
+      };
+    }
+    file.start();
+  });
+
   const controller = new AbortController();
   const timeout = positiveNumber(client.runtimeConfig.request_timeout_ms, 120_000, 120_000);
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await client.fetchFn(url, { method: "GET", signal: controller.signal });
     if (!response.ok) throw new Error(`Mailchimp export download failed: HTTP ${response.status}`);
-    const length = Number(response.headers.get("content-length"));
-    if (Number.isFinite(length) && length > MAX_EXPORT_BYTES) {
-      throw new Error("Mailchimp export exceeds the configured byte bound");
+    if (!response.body) throw new Error("Mailchimp export download has no body");
+    const tooLarge = () => new Error("Mailchimp export exceeds the configured byte bound");
+    if (Number(response.headers.get("content-length")) > limits.download) {
+      void response.body.cancel().catch(() => {});
+      throw tooLarge();
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_EXPORT_BYTES) throw new Error("Mailchimp export exceeds the configured byte bound");
-    return bytes;
+    const tail = Buffer.alloc(2 * ZIP_TRAILER_BYTES);
+    let used = 0;
+    let downloaded = 0;
+    for await (const chunk of response.body) {
+      downloaded += chunk.byteLength;
+      if (downloaded > limits.download) throw tooLarge();
+      for (let offset = 0; offset < chunk.length; offset += ZIP_INPUT_BYTES) {
+        const part = chunk.subarray(offset, offset + ZIP_INPUT_BYTES);
+        if (used + part.length > tail.length) {
+          tail.copyWithin(0, used - ZIP_TRAILER_BYTES, used);
+          used = ZIP_TRAILER_BYTES;
+        }
+        tail.set(part, used);
+        used += part.length;
+        unzip.push(part);
+        yield* chunks;
+        chunks.length = 0;
+      }
+    }
+    unzip.push(new Uint8Array(), true);
+    yield* chunks;
+    checkZipTrailer(tail.subarray(Math.max(0, used - ZIP_TRAILER_BYTES), used));
+    if (!complete) throw new Error("Mailchimp Transactional export did not contain activity.csv");
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -770,38 +835,27 @@ async function exportTransactionalHistory(
   }
   const resultUrl = textValue(info.result_url);
   if (!resultUrl) throw new Error("Mailchimp Transactional export result URL is missing");
-  const archive = await fetchBoundedBytes(client, resultUrl);
-  const files = unzipSync(archive);
-  const csvEntry = Object.entries(files).find(([name]) => name.endsWith("activity.csv"));
-  if (!csvEntry) throw new Error("Mailchimp Transactional export did not contain activity.csv");
-  const rows = parseCsv(Buffer.from(csvEntry[1]), {
-    columns: true,
-    bom: true,
-    relax_column_count: true,
-    skip_empty_lines: true,
-  }) as UnknownRecord[];
-  if (options.coverage && rows.length < options.coverage.minimumRows) {
-    throw new Error(
-      `Mailchimp Transactional export does not cover the window (${options.coverage.reason}): the export returned ${rows.length} rows but the search found ${options.coverage.minimumRows} messages, so the provider's export retention no longer reaches this window`,
-    );
-  }
   const searchIds = new Map([...(options.searchIds ?? [])].map(([key, ids]) => [key, [...ids]]));
-  const emittedIds = options.emittedIds ?? new Set<string>();
   const duplicateCounts = new Map<string, number>();
-  const timestamps: number[] = [];
-  let emittedCount = 0;
+  // Keep only the sanitized records needed for the ordered merge. Neither the
+  // caller's ids nor its output can advance until the entire export validates.
+  const pending = new Map<string, AdapterInboundRecord>();
+  let rowCount = 0;
+  let oldest = Infinity;
+  let newest = -Infinity;
   let deduplicatedCount = 0;
   let searchMatchedCount = 0;
-  for (const raw of rows) {
-    const row = asRecord(raw);
+  const acceptRow = (row: UnknownRecord) => {
+    rowCount += 1;
     const recipientHash = exportRowRecipientHash(row);
     const timestamp = exportTimestamp(row);
-    timestamps.push(timestamp);
+    oldest = Math.min(oldest, timestamp);
+    newest = Math.max(newest, timestamp);
     const correlated = searchIds
       .get(transactionalCorrelationKey(timestamp, recipientHash, exportRowSubject(row)))
       ?.shift();
     if (correlated) searchMatchedCount += 1;
-    const identity = stableJson({ sanitized: withoutFields(row, ["Email Address", "email"]), recipientHash });
+    const identity = sha256(stableJson({ sanitized: withoutFields(row, ["Email Address", "email"]), recipientHash }));
     const ordinal = duplicateCounts.get(identity) ?? 0;
     duplicateCounts.set(identity, ordinal + 1);
     const record = transactionalExportRecord(
@@ -809,22 +863,40 @@ async function exportTransactionalHistory(
       row,
       correlated ?? transactionalExportMessageRef(row, recipientHash, ordinal),
     );
-    if (emittedIds.has(record.payload.external_record_id)) {
+    const id = record.payload.external_record_id;
+    if (pending.has(id) || options.emittedIds?.has(id)) {
       deduplicatedCount += 1;
-      continue;
+      return;
     }
-    emittedIds.add(record.payload.external_record_id);
+    pending.set(id, record);
+  };
+  await pipeline(activityCsvChunks(client, resultUrl), parseCsv({
+    columns: true,
+    bom: true,
+    relax_column_count: true,
+    skip_empty_lines: true,
+    on_record(row) {
+      acceptRow(asRecord(row));
+      return null;
+    },
+  }));
+  if (options.coverage && rowCount < options.coverage.minimumRows) {
+    throw new Error(
+      `Mailchimp Transactional export does not cover the window (${options.coverage.reason}): the export returned ${rowCount} rows but the search found ${options.coverage.minimumRows} messages, so the provider's export retention no longer reaches this window`,
+    );
+  }
+  for (const [id, record] of pending) {
+    options.emittedIds?.add(id);
     emit(record);
-    emittedCount += 1;
   }
   return {
     exportId: checkpoint.export_id,
-    rowCount: rows.length,
-    emittedCount,
+    rowCount,
+    emittedCount: pending.size,
     deduplicatedCount,
     searchMatchedCount,
-    oldestRowAt: timestamps.length > 0 ? new Date(Math.min(...timestamps)).toISOString() : null,
-    newestRowAt: timestamps.length > 0 ? new Date(Math.max(...timestamps)).toISOString() : null,
+    oldestRowAt: rowCount > 0 ? new Date(oldest).toISOString() : null,
+    newestRowAt: rowCount > 0 ? new Date(newest).toISOString() : null,
   };
 }
 
@@ -854,28 +926,33 @@ async function searchTransactional(
     date_from: since.toISOString().slice(0, 10),
     date_to: to.toISOString().slice(0, 10),
     limit: TRANSACTIONAL_SEARCH_LIMIT,
-  })).map(asRecord);
+  }));
   const records = new Map<string, AdapterInboundRecord>();
   const correlationIds = new Map<string, string[]>();
-  const timestamps: number[] = [];
-  for (const message of messages) {
+  let oldest = Infinity;
+  let newest = -Infinity;
+  for (const raw of messages) {
+    const message = asRecord(raw);
     const record = transactionalRecord(client, message);
-    timestamps.push(record.payload.timestamp);
+    oldest = Math.min(oldest, record.payload.timestamp);
+    newest = Math.max(newest, record.payload.timestamp);
     records.set(record.payload.external_record_id, record);
     const key = transactionalCorrelationKey(
       record.payload.timestamp,
       normalizedEmailHash(message.email),
       textValue(message.subject),
     );
-    correlationIds.set(key, [...(correlationIds.get(key) ?? []), transactionalMessageId(message)]);
+    const ids = correlationIds.get(key) ?? [];
+    ids.push(transactionalMessageId(message));
+    correlationIds.set(key, ids);
   }
   return {
     records,
     correlationIds,
     candidateCount: messages.length,
     capObserved: messages.length >= TRANSACTIONAL_SEARCH_LIMIT,
-    oldestMessageAt: timestamps.length > 0 ? new Date(Math.min(...timestamps)).toISOString() : null,
-    newestMessageAt: timestamps.length > 0 ? new Date(Math.max(...timestamps)).toISOString() : null,
+    oldestMessageAt: messages.length > 0 ? new Date(oldest).toISOString() : null,
+    newestMessageAt: messages.length > 0 ? new Date(newest).toISOString() : null,
   };
 }
 
@@ -962,21 +1039,16 @@ async function ingestTransactionalHistory(
   since: Date,
   to: Date,
   emit: (record: AdapterInboundRecord) => void,
-  emittedIds: Set<string>,
 ): Promise<TransactionalIngestStats> {
   const search = await searchTransactional(client, since, to);
   if (!search.capObserved && withinTransactionalSearchHorizon(client, since)) {
-    for (const record of search.records.values()) {
-      emittedIds.add(record.payload.external_record_id);
-      emit(record);
-    }
+    for (const record of search.records.values()) emit(record);
     return searchIngestStats(search, { continuityProven: true, historicalGapDetected: false });
   }
   const exportReason = search.capObserved ? "search_cap" : "beyond_search_horizon";
   // Nothing from the export is emitted unless it covers at least what the search saw.
   const exported = await exportTransactionalHistory(client, since, to, emit, {
     searchIds: search.correlationIds,
-    emittedIds,
     coverage: { minimumRows: search.candidateCount, reason: exportReason },
   });
   return {
@@ -1145,7 +1217,7 @@ async function ingestWindow(
     };
     transactional = mode.kind === "monitor"
       ? await searchTransactionalTail(client, args.since, to, collect, mode.continuityFloor)
-      : await ingestTransactionalHistory(client, args.since, to, collect, new Set());
+      : await ingestTransactionalHistory(client, args.since, to, collect);
     transactionalRecords.sort((left, right) => left.payload.timestamp - right.payload.timestamp);
     let nextTransactional = 0;
     const emitTransactionalThrough = (timestamp: number) => {
@@ -1469,6 +1541,7 @@ export const __test__ = {
   searchTransactional,
   searchTransactionalTail,
   exportTransactionalHistory,
+  activityCsvChunks,
   exportDateBounds,
   ingestWindow,
   planBackfillWindow,
