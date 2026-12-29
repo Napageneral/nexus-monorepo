@@ -120,7 +120,7 @@ func TestProjectionRevisionIdentityIsContentAddressed(t *testing.T) {
 	if firstRecords[0].Payload.ExternalRecordID != secondRecords[0].Payload.ExternalRecordID {
 		t.Fatal("object key order changed immutable revision identity")
 	}
-	if firstRecords[0].Payload.ExternalRecordID == changedRecords[0].Payload.ExternalRecordID {
+	if firstRecords[0].Payload.ExternalRecordID != changedRecords[0].Payload.ExternalRecordID || firstRecords[0].Payload.Metadata["revision_hash"] == changedRecords[0].Payload.Metadata["revision_hash"] {
 		t.Fatal("changed provider content reused immutable revision identity")
 	}
 }
@@ -277,7 +277,7 @@ func TestTransactionDerivesStableIdentityForLiveAttachmentShape(t *testing.T) {
 	if attachments[0].Routing.ThreadID != nextAttachments[0].Routing.ThreadID {
 		t.Fatal("rotating attachment URL changed the stable attachment identity")
 	}
-	if attachments[0].Payload.ExternalRecordID == nextAttachments[0].Payload.ExternalRecordID {
+	if attachments[0].Payload.Metadata["revision_hash"] == nextAttachments[0].Payload.Metadata["revision_hash"] {
 		t.Fatal("rotating attachment URL did not create an immutable successor revision")
 	}
 }
@@ -767,5 +767,38 @@ func TestProjectionRecordsContainNoExpandedAuthority(t *testing.T) {
 		if strings.Contains(string(raw), forbidden) {
 			t.Fatalf("expanded authority %s", forbidden)
 		}
+	}
+}
+
+func TestSignedQueriesBelongToExactPageOnly(t *testing.T) {
+	client := &mercuryClient{connectionID: "mercury-primary", credentialRef: "mercury/test", role: rolePrimaryRead}
+	read := func(path, signature string, tick int64) []nexadapter.AdapterInboundRecord {
+		body := `{"recipients":[{"id":"r","amount":12.50,"attachments":[{"fileName":"receipt","url":"https://example.test/` + path + `?X-Amz-Signature=` + signature + `"}]}]}`
+		records, err := projectMercuryResponse(client, mercuryProjectionSources["getRecipients"], projectionResponse("getRecipients", body), time.Unix(tick, 0).UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 3 || records[2].Payload.Metadata["provider_response_body"] != body || records[2].Payload.Metadata["provider_response_sha256"] != sha256Hex([]byte(body)) {
+			t.Fatal("lost exact page evidence")
+		}
+		if !strings.Contains(records[0].Payload.Metadata["provider_payload_canonical_json"].(string), "12.50") {
+			t.Fatal("provider number lexeme lost")
+		}
+		return records
+	}
+	a, b, c := read("a", "first", 1), read("a", "second", 2), read("b", "second", 3)
+	for i := 0; i < 2; i++ {
+		if a[i].Payload.ExternalRecordID != b[i].Payload.ExternalRecordID || a[i].Payload.Metadata["provider_payload_sha256"] != b[i].Payload.Metadata["provider_payload_sha256"] {
+			t.Fatal("rotation changed object")
+		}
+		if b[i].Payload.Metadata["provider_payload_sha256"] == c[i].Payload.Metadata["provider_payload_sha256"] {
+			t.Fatal("changed file path ignored")
+		}
+		if a[i].Payload.Metadata["captured_at"] == b[i].Payload.Metadata["captured_at"] {
+			t.Fatal("new evidence lost capture time")
+		}
+	}
+	if a[2].Payload.ExternalRecordID == b[2].Payload.ExternalRecordID {
+		t.Fatal("page receipt collapsed")
 	}
 }
