@@ -446,6 +446,8 @@ func TestPrimaryProjectionFetchesAllCanonicalReadFamilies(t *testing.T) {
 	}))
 	defer server.Close()
 
+	// A bounded window keeps the statement read to one three-month window whatever today's date: open-ended, it read up
+	// to the clock, which made a second window after 2026-10-20 and failed this test.
 	records, cursor, err := fetchMercuryProjection(
 		context.Background(),
 		testMercuryClient(server, rolePrimaryRead),
