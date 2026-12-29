@@ -1,4 +1,4 @@
-import { readJSONLines, writeJSONLine } from "./io.js";
+import { createAsyncJSONLineWriter, readJSONLines } from "./io.js";
 import {
   AdapterServeEndpointSchema,
   AdapterServeInputFrameSchema,
@@ -85,14 +85,14 @@ export class AdapterServeEndpointRegistry {
 
 export class AdapterServeSession {
   private readonly stdin: NodeJS.ReadableStream;
-  private readonly stdout: NodeJS.WriteStream;
+  private readonly writeLine: ReturnType<typeof createAsyncJSONLineWriter>;
   private readonly signal?: AbortSignal;
   private readonly validateFrames: boolean;
   private readonly log?: ServeSessionLogger;
 
   constructor(opts: AdapterServeSessionOptions) {
     this.stdin = opts.stdin;
-    this.stdout = opts.stdout;
+    this.writeLine = createAsyncJSONLineWriter(opts.stdout, opts.signal);
     this.signal = opts.signal;
     this.validateFrames = opts.validateFrames ?? true;
     this.log = opts.log;
@@ -104,7 +104,7 @@ export class AdapterServeSession {
 
   async send(frame: AdapterServeOutputFrame): Promise<void> {
     const payload = this.validateFrames ? AdapterServeOutputFrameSchema.parse(frame) : frame;
-    writeJSONLine(this.stdout, payload);
+    return this.writeLine(payload);
   }
 
   async upsertEndpoint(endpoint: AdapterServeEndpoint): Promise<void> {
@@ -156,22 +156,19 @@ export class AdapterServeSession {
         continue;
       }
       if (frame.type !== "invoke.request" || !handlers.onInvoke) continue;
+      let result: AdapterServeInvokeReply | void;
       try {
-        const result = await handlers.onInvoke(frame);
-        if (result === undefined) continue;
-        await this.respondInvokeResult({
-          request_id: frame.request_id,
-          ok: result.ok,
-          payload: result.payload,
-          error: result.error,
-        });
+        result = await handlers.onInvoke(frame);
       } catch (error) {
-        await this.respondInvokeResult({
-          request_id: frame.request_id,
-          ok: false,
-          error: { message: errorToString(error) },
-        });
+        result = { ok: false, error: { message: errorToString(error) } };
       }
+      if (result === undefined) continue;
+      await this.respondInvokeResult({
+        request_id: frame.request_id,
+        ok: result.ok,
+        payload: result.payload,
+        error: result.error,
+      });
     }
   }
 
