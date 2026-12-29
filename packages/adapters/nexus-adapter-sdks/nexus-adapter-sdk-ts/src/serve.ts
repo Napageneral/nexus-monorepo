@@ -1,4 +1,4 @@
-import { readJSONLines, writeJSONLine } from "./io.js";
+import { createAsyncJSONLineWriter, readJSONLines, serializeJSONLine } from "./io.js";
 import {
   AdapterServeEndpointSchema,
   AdapterServeInputFrameSchema,
@@ -85,14 +85,15 @@ export class AdapterServeEndpointRegistry {
 
 export class AdapterServeSession {
   private readonly stdin: NodeJS.ReadableStream;
-  private readonly stdout: NodeJS.WriteStream;
+  private readonly writeLine: ReturnType<typeof createAsyncJSONLineWriter>;
+  private readonly preparedLines = new WeakMap<object, string>();
   private readonly signal?: AbortSignal;
   private readonly validateFrames: boolean;
   private readonly log?: ServeSessionLogger;
 
   constructor(opts: AdapterServeSessionOptions) {
     this.stdin = opts.stdin;
-    this.stdout = opts.stdout;
+    this.writeLine = createAsyncJSONLineWriter(opts.stdout, opts.signal);
     this.signal = opts.signal;
     this.validateFrames = opts.validateFrames ?? true;
     this.log = opts.log;
@@ -102,9 +103,13 @@ export class AdapterServeSession {
     return new AdapterServeEndpointRegistry(this);
   }
 
-  async send(frame: AdapterServeOutputFrame): Promise<void> {
+  private serializeFrame(frame: AdapterServeOutputFrame): string {
     const payload = this.validateFrames ? AdapterServeOutputFrameSchema.parse(frame) : frame;
-    writeJSONLine(this.stdout, payload);
+    return serializeJSONLine(payload);
+  }
+
+  async send(frame: AdapterServeOutputFrame): Promise<void> {
+    return this.writeLine.writeLine(this.serializeFrame(frame));
   }
 
   async upsertEndpoint(endpoint: AdapterServeEndpoint): Promise<void> {
@@ -127,19 +132,34 @@ export class AdapterServeSession {
     await this.send({ type: "record.ingest", record } satisfies AdapterServeRecordIngestFrame);
   }
 
-  async respondInvokeResult(params: {
+  private serializeInvokeResult(params: {
     request_id: string;
     ok: boolean;
     payload?: unknown;
     error?: AdapterServeInvokeError | string | null;
-  }): Promise<void> {
-    await this.send({
+  }): string {
+    return this.serializeFrame({
       type: "invoke.result",
       request_id: requiredId(params.request_id, "request_id"),
       ok: params.ok === true,
       payload: params.payload,
       error: normalizeInvokeError(params.error),
     });
+  }
+
+  async respondInvokeResult(params: {
+    request_id: string;
+    ok: boolean;
+    payload?: unknown;
+    error?: AdapterServeInvokeError | string | null;
+  }): Promise<void> {
+    const prepared = this.preparedLines.get(params);
+    if (prepared !== undefined) {
+      this.preparedLines.delete(params);
+      await this.writeLine.writeLine(prepared);
+      return;
+    }
+    await this.writeLine.writeLine(this.serializeInvokeResult(params));
   }
 
   async serve(handlers: AdapterServeHandlers): Promise<void> {
@@ -156,22 +176,30 @@ export class AdapterServeSession {
         continue;
       }
       if (frame.type !== "invoke.request" || !handlers.onInvoke) continue;
+      let replyParams: {
+        request_id: string;
+        ok: boolean;
+        payload?: unknown;
+        error?: AdapterServeInvokeError | string | null;
+      };
       try {
         const result = await handlers.onInvoke(frame);
         if (result === undefined) continue;
-        await this.respondInvokeResult({
+        replyParams = {
           request_id: frame.request_id,
           ok: result.ok,
           payload: result.payload,
           error: result.error,
-        });
+        };
+        this.preparedLines.set(replyParams, this.serializeInvokeResult(replyParams));
       } catch (error) {
-        await this.respondInvokeResult({
+        replyParams = {
           request_id: frame.request_id,
           ok: false,
           error: { message: errorToString(error) },
-        });
+        };
       }
+      await this.respondInvokeResult(replyParams);
     }
   }
 
