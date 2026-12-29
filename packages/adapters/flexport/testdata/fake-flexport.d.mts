@@ -34,6 +34,10 @@ export type FakeFlexport = {
   fixtures: FakeFixtures;
   requests: FakeRequest[];
   downloads: Record<string, number>;
+  /** Milliseconds to wait before answering a GET, by path. */
+  delays: Record<string, number>;
+  completedGets: string[];
+  readonly peakGets: number;
   readonly tokenRequests: number;
   apiRequests(): FakeRequest[];
   inject(entry: FakeInjection): void;

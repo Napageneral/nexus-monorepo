@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
   FAKE_CLIENT_ID,
@@ -51,7 +52,8 @@ function clientFor(
   options: {
     config?: Record<string, unknown>;
     secret?: string;
-    sleeps?: number[];
+    sleep?: (ms: number) => Promise<void>;
+    signal?: AbortSignal;
     now?: () => number;
     requestTimeoutMs?: number;
   } = {},
@@ -63,9 +65,8 @@ function clientFor(
     clientSecret: options.secret ?? FAKE_CLIENT_SECRET,
     config,
     stateDir: dir,
-    sleep: async (milliseconds) => {
-      options.sleeps?.push(milliseconds);
-    },
+    signal: options.signal,
+    sleep: options.sleep,
     ...(options.now ? { now: options.now } : {}),
     ...(options.requestTimeoutMs ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
   });
@@ -209,6 +210,34 @@ test("one token request serves many calls and a second client instance", async (
     assert.equal(cache.requests.length, 1);
     assert.ok(Date.parse(cache.expires_at) > Date.now() + 23 * 60 * 60 * 1000);
   });
+});
+
+test("concurrent callers share a token request, its failure and the next renewal", async () => {
+  const dir = stateDir();
+  try {
+    const clock = { now: Date.now() };
+    const { calls, client } = scriptedFlexport(clock);
+    const api = client(dir);
+    const failed = await Promise.allSettled([api.bearerToken(), api.bearerToken()]);
+    assert.equal(calls.token, 1);
+    assert.ok(failed[0].status === "rejected" && failed[1].status === "rejected");
+    assert.equal(failed[0].reason, failed[1].reason, "both see the original failure, not a later backoff");
+    assert.equal(readCache(dir).requests.length, 1);
+
+    calls.tokenUp = true;
+    clock.now += 16 * MINUTE;
+    await api.network();
+    assert.equal(calls.token, 2);
+    assert.equal(new Set(calls.api).size, 1);
+    clock.now += 23 * HOUR + MINUTE;
+    await api.network();
+    assert.equal(calls.token, 3);
+    assert.equal(new Set(calls.api.slice(4)).size, 1);
+    assert.notEqual(calls.api[0], calls.api[4]);
+    assert.equal(readCache(dir).requests.length, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("one token request across concurrent processes sharing the state dir", async () => {
@@ -555,7 +584,7 @@ test("error text never carries the response body, the token or the secret", asyn
 test("reads retry 429/5xx honoring Retry-After; long waits and writes are not retried", async () => {
   await withFake(async (fake, dir) => {
     const sleeps: number[] = [];
-    const client = clientFor(fake, dir, { sleeps });
+    const client = clientFor(fake, dir, { sleep: async (ms) => { sleeps.push(ms); } });
     fake.inject({ path: "/shipments", status: 429, headers: { "retry-after": "1" } });
     fake.inject({ path: "/shipments", status: 503 });
     assert.equal((await client.listShipments()).length, 1);
@@ -579,6 +608,155 @@ test("reads retry 429/5xx honoring Retry-After; long waits and writes are not re
   });
   assert.equal(retryAfterMs("Wed, 21 Oct 2026 00:00:10 GMT", 0, Date.parse("Wed, 21 Oct 2026 00:00:00 GMT")), 10_000);
   assert.equal(retryAfterMs(null, 2, 0), 4000);
+});
+
+test("shipment identity is checked before any child GET starts", async () => {
+  await withFake(async (fake, dir) => {
+    fake.inject({ path: "/shipments/1234567", status: 200, body: { data: { id: 42 } } });
+    await assert.rejects(clientFor(fake, dir).bundle("1234567"), /different shipment/);
+    assert.deepEqual(fake.apiRequests().map((request) => request.path), ["/shipments/1234567"]);
+  });
+});
+
+test("six independent shipment GETs and four network GETs each peak at two", async (t) => {
+  const groups = {
+    bundle: ["/ocean/shipment_containers", "/shipment_legs", "/customs_entries", "/invoices", "/documents", "/events"],
+    network: ["/network/me/companies", "/network/company_entities", "/network/companies", "/network/locations"],
+  };
+  for (const [name, paths] of Object.entries(groups)) {
+    await withFake(async (fake, dir) => {
+      const client = clientFor(fake, dir);
+      await client.bearerToken();
+      for (const path of paths) fake.delays[path] = 60;
+      const start = performance.now();
+      if (name === "bundle") await client.bundle("1234567");
+      else await client.network();
+      const elapsed = Math.round(performance.now() - start);
+      assert.equal(fake.peakGets, 2, name);
+      assert.equal(fake.completedGets.filter((path) => paths.includes(path)).length, paths.length);
+      t.diagnostic(`${name}: ${elapsed} ms for ${paths.length} delayed reads (60 ms each), peak ${fake.peakGets}`);
+    });
+  }
+});
+
+test("the earlier endpoint's error wins even when it finishes later", async () => {
+  await withFake(async (fake, dir) => {
+    fake.delays["/ocean/shipment_containers"] = 30;
+    fake.inject({ path: "/ocean/shipment_containers", status: 500 });
+    fake.inject({ path: "/shipment_legs", status: 404 });
+    await assert.rejects(clientFor(fake, dir).bundle("1234567"), /shipment_containers failed \(HTTP 500\)/);
+    assert.equal(fake.apiRequests().length, 3);
+  });
+  await withFake(async (fake, dir) => {
+    for (const path of ["/ocean/shipment_container_legs", "/events"]) {
+      fake.inject({ path, status: 503, times: 4, headers: { "retry-after": "0" } });
+    }
+    await assert.rejects(clientFor(fake, dir).bundle("1234567"), /shipment_container_legs failed \(HTTP 503\)/);
+  });
+});
+
+test("a child 401 cancels the sibling and aborts before queued reads or a replacement token", async () => {
+  await withFake(async (fake, dir) => {
+    const client = clientFor(fake, dir);
+    fake.inject({ path: "/ocean/shipment_containers", status: 200, stallAfter: 1 });
+    fake.delays["/shipment_legs"] = 25;
+    fake.inject({ path: "/shipment_legs", status: 401, body: { error: { code: "unauthorized" } } });
+    await assert.rejects(client.bundle("1234567"), {
+      status: 401, abortsPass: true, message: /shipment_legs failed \(HTTP 401, unauthorized\)/,
+    });
+    assert.equal(fake.apiRequests().length, 3);
+    assert.equal(readCache(dir).access_token, null);
+    await assert.rejects(client.network(), /token requests are paused/);
+    assert.equal(fake.tokenRequests, 1);
+    assert.equal(fake.apiRequests().length, 3);
+  });
+});
+
+test("an old token refused during network reads is replaced once on the next pass", async () => {
+  await withFake(async (fake, dir) => {
+    let now = Date.now();
+    const client = clientFor(fake, dir, { now: () => now });
+    await client.bearerToken();
+    now += 15 * MINUTE;
+    fake.inject({ path: "/network/me/companies", status: 401 });
+    fake.delays["/network/me/companies"] = 20;
+    await assert.rejects(client.network(), { status: 401, abortsPass: true });
+    assert.equal(fake.tokenRequests, 1);
+    assert.equal(readCache(dir).auth_failed_at, null);
+    await client.network();
+    assert.equal(fake.tokenRequests, 2);
+    assert.equal(readCache(dir).requests.length, 2);
+  });
+});
+
+test("a late 401 cannot retire or pause a newer token in the shared cache", async (t) => {
+  await withFake(async (fake, dir) => {
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+      const response = await fetch(...args);
+      if (response.status === 401) {
+        // Another process renewed the token while these GETs were in flight.
+        writeCache(dir, { ...readCache(dir), access_token: "newer.token.value" });
+      }
+      return response;
+    });
+    const client = clientFor(fake, dir);
+    fake.inject({ path: "/network/me/companies", status: 401 });
+    await assert.rejects(client.network(), (error: FlexportError) => {
+      assert.equal(error.abortsPass, true);
+      assert.doesNotMatch(error.message, /paused/);
+      return true;
+    });
+    assert.equal(await client.bearerToken(), "newer.token.value");
+    assert.equal(readCache(dir).auth_failed_at, null);
+    assert.equal(fake.tokenRequests, 1);
+  });
+});
+
+test("429 holds sibling pagination and queued reads until Retry-After elapses", async () => {
+  await withFake(async (fake, dir) => {
+    const path = "/network/me/companies";
+    const entities = "/network/company_entities";
+    fake.inject({ path, status: 429, headers: { "retry-after": "2" } });
+    fake.delays[entities] = 20;
+    const waits: number[] = [];
+    const client = clientFor(fake, dir, {
+      sleep: async (ms) => {
+        waits.push(ms);
+        await delay(70);
+        assert.ok(fake.completedGets.includes(entities));
+        assert.equal(fake.apiRequests().length, 2, "no retry, second page or next pair during cooldown");
+      },
+    });
+    const result = await client.network();
+    assert.equal(result.company_entities.length, 2);
+    assert.deepEqual(waits, [2000]);
+    assert.equal(fake.apiRequests().filter((request) => request.path === path).length, 2);
+    assert.ok(fake.peakGets <= 2);
+  }, { pageSize: 1 });
+});
+
+test("a terminal 429 stops the pair and a caller abort interrupts a real retry wait", async () => {
+  await withFake(async (fake, dir) => {
+    fake.inject({ path: "/network/company_entities", status: 429, headers: { "retry-after": "120" } });
+    await assert.rejects(clientFor(fake, dir).network(), /rate limited .*retry after 120 s/);
+    assert.ok(fake.apiRequests().every((request) => !["/network/companies", "/network/locations"].includes(request.path)));
+  });
+  await withFake(async (fake, dir) => {
+    const controller = new AbortController();
+    const path = "/network/me/companies";
+    fake.inject({ path, status: 429, headers: { "retry-after": "30" } });
+    fake.inject({ path: "/network/company_entities", status: 200, stallAfter: 1 });
+    const pending = clientFor(fake, dir, { signal: controller.signal }).network();
+    for (let i = 0; i < 200 && !fake.completedGets.includes(path); i++) await delay(5);
+    assert.ok(fake.completedGets.includes(path));
+    await delay(20);
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.equal(fake.apiRequests().length, 2);
+    await assert.rejects(clientFor(fake, dir, { signal: controller.signal }).bundle("1234567"), { name: "AbortError" });
+    assert.equal(fake.apiRequests().length, 2);
+  });
 });
 
 test("collections page by number with the original filters; other shipments' rows are dropped", async () => {
@@ -651,7 +829,7 @@ test("0.1.2: a list Flexport refuses or answers unreadably is null and the bundl
   });
   await withFake(async (fake, dir) => {
     // Busy after every retry: the bundle fails as any older read would, so the list never flips to null and back.
-    for (let attempt = 0; attempt < 4; attempt += 1) fake.inject({ path: "/events", method: "GET", status: 503 });
+    for (let attempt = 0; attempt < 4; attempt += 1) fake.inject({ path: "/events", method: "GET", status: 503, headers: { "retry-after": "0" } });
     await assert.rejects(clientFor(fake, dir).bundle("1234567"), /GET \/events failed \(HTTP 503\)/);
   });
 });

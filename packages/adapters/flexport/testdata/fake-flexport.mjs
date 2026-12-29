@@ -61,6 +61,10 @@ export async function startFakeFlexport(options = {}) {
   const injections = [];
   const requests = [];
   const downloads = {};
+  const delays = {};
+  const completedGets = [];
+  let activeGets = 0;
+  let peakGets = 0;
   let tokenRequests = 0;
   let origin = "";
 
@@ -278,7 +282,7 @@ export async function startFakeFlexport(options = {}) {
   const server = createServer((request, response) => {
     const chunks = [];
     request.on("data", (chunk) => chunks.push(chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       const body = Buffer.concat(chunks);
       const url = new URL(request.url ?? "/", origin);
       requests.push({
@@ -290,6 +294,16 @@ export async function startFakeFlexport(options = {}) {
         accept: request.headers.accept ?? null,
         body,
       });
+      if (request.method === "GET") {
+        peakGets = Math.max(peakGets, ++activeGets);
+        response.once("close", () => {
+          activeGets -= 1;
+          if (response.writableFinished) completedGets.push(url.pathname);
+        });
+        const delay = delays[url.pathname];
+        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+        if (response.destroyed) return;
+      }
       const injected = injections.find(
         (entry) => entry.times > 0 && entry.path === url.pathname && (!entry.method || entry.method === request.method),
       );
@@ -324,6 +338,11 @@ export async function startFakeFlexport(options = {}) {
     fixtures,
     requests,
     downloads,
+    delays,
+    completedGets,
+    get peakGets() {
+      return peakGets;
+    },
     get tokenRequests() {
       return tokenRequests;
     },

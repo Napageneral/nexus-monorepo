@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -563,10 +564,6 @@ export function readTokenStatus(params: {
   };
 }
 
-async function delay(milliseconds: number): Promise<void> {
-  await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, milliseconds));
-}
-
 async function withExclusiveLock<T>(lockPath: string, run: () => Promise<T>): Promise<T> {
   const deadline = Date.now() + TOKEN_LOCK_WAIT_MS;
   for (;;) {
@@ -705,7 +702,16 @@ export function isFinalDocument(document: FlexportRow): boolean {
   return !textValue(document.archived_at);
 }
 
+// Only the two independent reads share these waits. Keep cancellation local to the pair
+// so a rejected token ends this pass without poisoning the next one.
+type PairedRead = {
+  signal: AbortSignal;
+  stopSibling: () => void;
+  cooldowns: Set<Promise<void>>;
+};
+
 type RequestOptions = {
+  pair?: PairedRead;
   params?: Record<string, string | number | undefined>;
   body?: string;
   accept?: string;
@@ -753,12 +759,39 @@ export function createFlexportClient(options: FlexportClientOptions) {
   const baseUrl = normalizeBaseUrl(config.base_url);
   const origin = new URL(baseUrl).origin;
   const fetchImpl = options.fetch ?? fetch;
-  const sleep = options.sleep ?? delay;
   const now = options.now ?? Date.now;
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const fingerprint = credentialFingerprint(clientId, clientSecret);
   const client = clientFingerprint(clientId);
   let memoToken: HeldToken | undefined;
+  let pendingToken: Promise<HeldToken> | undefined;
+
+  // Fixed pairs bound the work to two GETs, including pagination and retries. Drain both
+  // before advancing. A pass-ending refusal must never be masked by a sibling failure.
+  async function readPair<A, B>(
+    first: (read: PairedRead) => Promise<A>,
+    second: (read: PairedRead) => Promise<B>,
+  ): Promise<[A, B]> {
+    const left = new AbortController();
+    const right = new AbortController();
+    const cooldowns = new Set<Promise<void>>();
+    const read = (own: AbortController, sibling: AbortController): PairedRead => ({
+      signal: options.signal ? AbortSignal.any([options.signal, own.signal]) : own.signal,
+      stopSibling: () => sibling.abort(),
+      cooldowns,
+    });
+    const [a, b] = await Promise.allSettled([first(read(left, right)), second(read(right, left))]);
+    options.signal?.throwIfAborted();
+    for (const result of [a, b]) {
+      if (result.status === "rejected" && result.reason instanceof FlexportError && result.reason.abortsPass) {
+        throw result.reason;
+      }
+    }
+    if (b.status === "rejected" && left.signal.aborted && !right.signal.aborted) throw b.reason;
+    if (a.status === "rejected") throw a.reason;
+    if (b.status === "rejected") throw b.reason;
+    return [a.value, b.value];
+  }
 
   function requireStateDir(): string {
     const stateDir = textValue(options.stateDir);
@@ -772,9 +805,9 @@ export function createFlexportClient(options: FlexportClientOptions) {
     return statePaths(requireStateDir(), connectionId);
   }
 
-  function requestSignal(timeoutMs = requestTimeoutMs): AbortSignal {
+  function requestSignal(timeoutMs = requestTimeoutMs, signal = options.signal): AbortSignal {
     const timeout = AbortSignal.timeout(timeoutMs);
-    return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    return signal ? AbortSignal.any([signal, timeout]) : timeout;
   }
 
   function resolveUrl(pathOrUrl: string, params?: RequestOptions["params"]): URL {
@@ -793,25 +826,29 @@ export function createFlexportClient(options: FlexportClientOptions) {
    * On a token issued less than 10 min earlier it is an authentication failure, not an expiry:
    * auth_failed_at then holds back every new token request for an hour.
    */
-  async function retireToken(rejected: HeldToken, authFailedAt: number | undefined): Promise<boolean> {
+  async function retireToken(
+    rejected: HeldToken,
+    authFailedAt: number | undefined,
+  ): Promise<"retired" | "superseded" | "failed"> {
     if (memoToken?.token === rejected.token) memoToken = undefined;
-    if (!textValue(options.stateDir)) return false;
+    if (!textValue(options.stateDir)) return "failed";
     try {
       const file = paths().tokenCache();
       return await withExclusiveLock(`${file}.lock`, async () => {
         const cache = parseTokenCache(readPrivateJson(file));
-        if (!cache || cache.credential_fingerprint !== fingerprint) return false;
-        const retire = cache.access_token === rejected.token;
-        if (!retire && authFailedAt === undefined) return true;
+        if (!cache || cache.credential_fingerprint !== fingerprint) return "failed";
+        if (cache.access_token !== rejected.token) return "superseded";
         writePrivateJson(file, {
           ...cache,
-          ...(retire ? { access_token: null, expires_at: null, issued_at: null } : {}),
+          access_token: null,
+          expires_at: null,
+          issued_at: null,
           ...(authFailedAt !== undefined ? { auth_failed_at: isoAt(authFailedAt) } : {}),
         } satisfies TokenCache);
-        return true;
+        return "retired";
       });
     } catch {
-      return false;
+      return "failed";
     }
   }
 
@@ -873,8 +910,7 @@ export function createFlexportClient(options: FlexportClientOptions) {
    * keeps the old token until a new one is in hand: while a renewal is refused (authentication
    * pause, failure backoff, budget) or fails, the old token is used until it expires.
    */
-  async function bearerToken(): Promise<HeldToken> {
-    if (memoToken && isFresh(memoToken, now())) return memoToken;
+  async function loadToken(): Promise<HeldToken> {
     const file = paths().tokenCache();
     const fast = heldToken(cacheForCredential(parseTokenCache(readPrivateJson(file)), fingerprint, client));
     if (fast && isFresh(fast, now())) {
@@ -932,11 +968,26 @@ export function createFlexportClient(options: FlexportClientOptions) {
     });
   }
 
+  function bearerToken(): Promise<HeldToken> {
+    if (memoToken && isFresh(memoToken, now())) return Promise.resolve(memoToken);
+    pendingToken ??= loadToken().finally(() => {
+      pendingToken = undefined;
+    });
+    return pendingToken;
+  }
+
   async function request(method: string, pathOrUrl: string, requestOptions: RequestOptions): Promise<Response> {
     const url = resolveUrl(pathOrUrl, requestOptions.params);
     const label = `Flexport ${method} ${url.pathname}`;
+    const { pair } = requestOptions;
+    const signal = pair?.signal ?? options.signal;
     for (let attempt = 0; ; attempt += 1) {
+      while (pair?.cooldowns.size) await Promise.all(pair.cooldowns);
+      signal?.throwIfAborted();
       const token = await bearerToken();
+      // A sibling can receive a 429 while this read is renewing its token.
+      while (pair?.cooldowns.size) await Promise.all(pair.cooldowns);
+      signal?.throwIfAborted();
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token.token}`,
         "Flexport-Version": API_VERSION,
@@ -950,7 +1001,7 @@ export function createFlexportClient(options: FlexportClientOptions) {
           headers,
           ...(requestOptions.body !== undefined ? { body: requestOptions.body } : {}),
           redirect: "manual",
-          signal: requestSignal(requestOptions.timeoutMs),
+          signal: requestSignal(requestOptions.timeoutMs, signal),
         });
       } catch (error) {
         throw new FlexportError(`${label} failed (${error instanceof Error ? error.name : "error"})`);
@@ -965,18 +1016,32 @@ export function createFlexportClient(options: FlexportClientOptions) {
         requestOptions.retry === "read" ? [429, 502, 503, 504].includes(response.status) : response.status === 429;
       if (retryable && attempt < MAX_RETRIES) {
         const wait = retryAfterMs(response.headers.get("retry-after"), attempt, now());
-        await response.body?.cancel();
         if (wait > MAX_RETRY_WAIT_MS) {
+          if (response.status === 429) pair?.stopSibling();
+          await response.body?.cancel();
           throw new FlexportError(
             `${label} is ${response.status === 429 ? "rate limited" : "unavailable"} (HTTP ${response.status}); ` +
               `retry after ${Math.ceil(wait / 1000)} s`,
             { status: response.status },
           );
         }
-        await sleep(wait);
+        // Publish a 429 wait before yielding, so even the sibling's next page observes it.
+        const pause = (async () => {
+          await response.body?.cancel();
+          signal?.throwIfAborted();
+          if (options.sleep) await options.sleep(wait);
+          else await delay(wait, undefined, { signal });
+        })();
+        if (response.status === 429) pair?.cooldowns.add(pause);
+        try {
+          await pause;
+        } finally {
+          pair?.cooldowns.delete(pause);
+        }
         continue;
       }
       if (!response.ok) {
+        if (response.status === 401 || response.status === 429) pair?.stopSibling();
         const { code, message } = await errorEnvelope(response);
         const refused = requestOptions.retry === "write" && response.status >= 400 && response.status < 500;
         const detail = refused ? refusalDetail(message, [token.token, clientId, clientSecret]) : undefined;
@@ -984,10 +1049,10 @@ export function createFlexportClient(options: FlexportClientOptions) {
         if (response.status === 401) {
           // A fresh token refused is an authentication failure that a new token will not fix.
           const authFailure = token.issuedAt !== undefined && now() - token.issuedAt < AUTH_FAILURE_TOKEN_AGE_MS;
-          const updated = await retireToken(token, authFailure ? now() : undefined);
-          const suffix = !updated
+          const retirement = await retireToken(token, authFailure ? now() : undefined);
+          const suffix = retirement === "failed"
             ? "; token cache update failed"
-            : authFailure ? "; Flexport refused a fresh token, token requests paused for 1 h" : "";
+            : authFailure && retirement === "retired" ? "; Flexport refused a fresh token, token requests paused for 1 h" : "";
           throw new FlexportError(
             failure + suffix,
             { status: 401, abortsPass: true },
@@ -1014,9 +1079,9 @@ export function createFlexportClient(options: FlexportClientOptions) {
     return document.data;
   }
 
-  async function getJson(pathOrUrl: string, params?: RequestOptions["params"]): Promise<unknown> {
+  async function getJson(pathOrUrl: string, params?: RequestOptions["params"], pair?: PairedRead): Promise<unknown> {
     const label = `Flexport GET ${resolveUrl(pathOrUrl).pathname}`;
-    const response = await request("GET", pathOrUrl, { params, retry: "read" });
+    const response = await request("GET", pathOrUrl, { params, retry: "read", pair });
     return await dataOf(response, label);
   }
 
@@ -1028,10 +1093,11 @@ export function createFlexportClient(options: FlexportClientOptions) {
     path: string,
     params: Record<string, string | number | undefined> = {},
     limit?: number,
+    pair?: PairedRead,
   ): Promise<FlexportRow[]> {
     const rows: FlexportRow[] = [];
     for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const data = asRecord(await getJson(path, { ...params, per: PAGE_SIZE, page }));
+      const data = asRecord(await getJson(path, { ...params, per: PAGE_SIZE, page }, pair));
       if (!Array.isArray(data.data)) {
         throw new FlexportError(`Flexport ${path} is not a paginated collection`, { unreadable: true });
       }
@@ -1056,8 +1122,8 @@ export function createFlexportClient(options: FlexportClientOptions) {
     });
   }
 
-  async function children(path: string, shipmentId: string): Promise<FlexportRow[]> {
-    return ownRows(await collection(path, { "f.shipment.id": shipmentId }), shipmentId);
+  async function children(path: string, shipmentId: string, pair: PairedRead): Promise<FlexportRow[]> {
+    return ownRows(await collection(path, { "f.shipment.id": shipmentId }, undefined, pair), shipmentId);
   }
 
   async function listShipments(limit?: number): Promise<FlexportRow[]> {
@@ -1098,12 +1164,16 @@ export function createFlexportClient(options: FlexportClientOptions) {
   }
 
   /** Container legs, read per shipment leg; a row naming another leg (a filter Flexport ignored) is dropped. */
-  async function containerLegs(legs: FlexportRow[], containers: FlexportRow[]): Promise<FlexportRow[]> {
+  async function containerLegs(
+    legs: FlexportRow[],
+    containers: FlexportRow[],
+    pair: PairedRead,
+  ): Promise<FlexportRow[]> {
     if (containers.length === 0) return [];
     const rows: FlexportRow[] = [];
     const legIds = byId(legs).map((leg) => textValue(leg.id) as string);
     for (const legId of legIds) {
-      for (const row of await collection("/ocean/shipment_container_legs", { "f.leg.id": legId })) {
+      for (const row of await collection("/ocean/shipment_container_legs", { "f.leg.id": legId }, undefined, pair)) {
         // Only a row that names this leg: a filter Flexport ignored never brings in other shipments' containers.
         if (textValue(asRecord(row.leg).id) === legId) rows.push(row);
       }
@@ -1115,8 +1185,8 @@ export function createFlexportClient(options: FlexportClientOptions) {
    * The shipment's events, oldest first: only events that name this shipment. More than MAX_SHIPMENT_EVENTS rows means
    * the filter was not applied (the account's whole feed): null, never a partial list, and no paging the whole feed.
    */
-  async function shipmentEvents(shipmentId: string): Promise<FlexportRow[] | null> {
-    const listed = await collection("/events", { "f.data.shipment.id": shipmentId }, MAX_SHIPMENT_EVENTS + 1);
+  async function shipmentEvents(shipmentId: string, pair: PairedRead): Promise<FlexportRow[] | null> {
+    const listed = await collection("/events", { "f.data.shipment.id": shipmentId }, MAX_SHIPMENT_EVENTS + 1, pair);
     if (listed.length > MAX_SHIPMENT_EVENTS) return null;
     const rows = listed.filter((row) => textValue(asRecord(asRecord(row.data).shipment).id) === shipmentId);
     return byId(rows).sort((left, right) =>
@@ -1129,27 +1199,36 @@ export function createFlexportClient(options: FlexportClientOptions) {
     if (textValue(shipment.id) !== shipmentId) {
       throw new FlexportError(`Flexport GET ${shipmentPath(shipmentId)} returned a different shipment`);
     }
-    const containers = await children("/ocean/shipment_containers", shipmentId);
-    const legs = await children("/shipment_legs", shipmentId);
-    return {
-      shipment,
-      containers,
-      legs,
-      customs_entries: await children("/customs_entries", shipmentId),
-      invoices: await children("/invoices", shipmentId),
-      documents: await children("/documents", shipmentId),
-      container_legs: await optionalRead(() => containerLegs(legs, containers)),
-      events: await optionalRead(() => shipmentEvents(shipmentId)),
-    };
+    const [containers, legs] = await readPair(
+      (read) => children("/ocean/shipment_containers", shipmentId, read),
+      (read) => children("/shipment_legs", shipmentId, read),
+    );
+    const [customs_entries, invoices] = await readPair(
+      (read) => children("/customs_entries", shipmentId, read),
+      (read) => children("/invoices", shipmentId, read),
+    );
+    // Keep the per-leg walk serial after documents, ahead of events in error order.
+    const [{ documents, container_legs }, events] = await readPair(
+      async (read) => {
+        const documents = await children("/documents", shipmentId, read);
+        const container_legs = await optionalRead(() => containerLegs(legs, containers, read));
+        return { documents, container_legs };
+      },
+      (read) => optionalRead(() => shipmentEvents(shipmentId, read)),
+    );
+    return { shipment, containers, legs, customs_entries, invoices, documents, container_legs, events };
   }
 
   async function network(): Promise<FlexportNetwork> {
-    return {
-      me_company: await getJson("/network/me/companies"),
-      company_entities: await collection("/network/company_entities"),
-      companies: await collection("/network/companies"),
-      locations: await collection("/network/locations"),
-    };
+    const [me_company, company_entities] = await readPair(
+      (read) => getJson("/network/me/companies", undefined, read),
+      (read) => collection("/network/company_entities", {}, undefined, read),
+    );
+    const [companies, locations] = await readPair(
+      (read) => collection("/network/companies", {}, undefined, read),
+      (read) => collection("/network/locations", {}, undefined, read),
+    );
+    return { me_company, company_entities, companies, locations };
   }
 
   function custodyFile(sha256: string, size: number): string | undefined {

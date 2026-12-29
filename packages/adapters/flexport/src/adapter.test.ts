@@ -302,6 +302,37 @@ test("backfill emits the shipment bundle with its final document attached, and t
   });
 });
 
+test("out-of-order shipment and network responses emit the serial backfill bytes", async (t) => {
+  await withHarness(async (harness) => {
+    const { fake } = harness;
+    // Force one request at a time on the first pass, keeping the same custody paths and timestamps.
+    const fetch = globalThis.fetch;
+    let tail = Promise.resolve();
+    const serial = t.mock.method(globalThis, "fetch", (...args: Parameters<typeof fetch>) => {
+      const response = tail.then(() => fetch(...args));
+      tail = response.then(() => {});
+      return response;
+    });
+    const baseline = await backfill(harness);
+    serial.mock.restore();
+    assert.equal(fake.peakGets, 1);
+    assert.deepEqual(baseline.map((record) => record.payload.provider_version_ref), [
+      "bundle:sha256:a24855e63e55e6a9005a102a73494b6062ea4c2682468101a2e5ad6f3196f954",
+      "network:sha256:3f5c4cc8ee5538500040da3c0f8f4cf0607d2edc299ec02e7410c8b4febbd98e",
+    ]);
+
+    fake.completedGets.length = 0;
+    fake.delays["/ocean/shipment_containers"] = 50;
+    fake.delays["/network/me/companies"] = 50;
+    const delayed = await backfill(harness);
+    assert.equal(JSON.stringify(delayed), JSON.stringify(baseline));
+    assert.equal(fake.peakGets, 2);
+    assert.ok(fake.completedGets.indexOf("/shipment_legs") < fake.completedGets.indexOf("/ocean/shipment_containers"));
+    assert.ok(fake.completedGets.indexOf("/network/company_entities") < fake.completedGets.indexOf("/network/me/companies"));
+    assert.equal(downloadRequests(harness, "D1"), 1);
+  });
+});
+
 test("one failing shipment does not stop the pass, and the backfill still fails loudly", async () => {
   await withHarness(async (harness) => {
     harness.fake.fixtures.shipments.push({ ...harness.fake.fixtures.shipments[0], id: 2000002, name: "second" });
