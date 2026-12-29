@@ -16,9 +16,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { AdapterInboundRecordSchema } from "@nexus-project/adapter-sdk-ts";
+import { type AdapterInboundRecord, AdapterInboundRecordSchema } from "@nexus-project/adapter-sdk-ts";
 import { __test__, alibabaAdapter } from "./adapter.ts";
 
 const PDF_BYTES = Buffer.from("%PDF-1.7\nimmutable pdf fixture\n%%EOF\n", "ascii");
@@ -257,6 +257,225 @@ function config(root: string, objectRoot?: string, adapterStateDir?: string) {
     ...(adapterStateDir ? { adapter_state_dir: adapterStateDir } : {}),
   };
 }
+
+const POLL_MS = 15 * 60 * 1000;
+const FIRST_SCAN_MS = Date.parse("2026-07-17T15:00:00Z");
+
+function monitorFixture(t: TestContext) {
+  const files = fixture();
+  t.after(() => rmSync(files.root, { recursive: true, force: true }));
+  let now = FIRST_SCAN_MS;
+  t.mock.method(Date, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  async function start(onEmit?: (row: AdapterInboundRecord, controller: AbortController) => void) {
+    const monitor = alibabaAdapter.operations["adapter.monitor.start"];
+    assert.ok(monitor);
+    const controller = new AbortController();
+    const errors: string[] = [];
+    const emitted: AdapterInboundRecord[] = [];
+    const connection_id = "monitor-test";
+    const ctx = {
+      runtime: { platform: "alibaba", connection_id, config: { snapshot_root: files.root } },
+      signal: controller.signal,
+      stdout: process.stdout,
+      stderr: process.stderr,
+      log: {
+        debug() {},
+        info() {},
+        error(_format: string, message: unknown) { errors.push(String(message)); },
+      },
+    };
+    const running = monitor(ctx, { connection_id }, (row) => {
+      onEmit?.(row, controller);
+      emitted.push(row);
+    });
+    async function stop() {
+      controller.abort();
+      await running;
+      assert.deepEqual(errors, []);
+    }
+    t.after(stop);
+    await nextTurn();
+    return {
+      ctx,
+      errors,
+      stop,
+      initial: emitted.splice(0),
+      async poll(at = now + POLL_MS) {
+        now = at;
+        t.mock.timers.tick(POLL_MS);
+        await nextTurn();
+        return emitted.splice(0);
+      },
+    };
+  }
+  return { ...files, start };
+}
+
+function reviseProjection(
+  snapshotPath: string,
+  projection: "messages" | "conversations" | "identity-directory" | "attachments",
+  index: number,
+  fields: Record<string, unknown>,
+) {
+  const adapterDir = join(snapshotPath, "adapter");
+  const path = join(adapterDir, `${projection}.jsonl`);
+  const rows = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  Object.assign(rows[index], fields);
+  writeJsonl(path, rows);
+  const receipt = JSON.parse(readFileSync(join(adapterDir, "complete.json"), "utf8"));
+  const name = projection === "identity-directory" ? "identityDirectory" : projection;
+  receipt.adapterProjection[`${name}Sha256`] = sha256(path);
+  writeJson(join(adapterDir, "complete.json"), receipt);
+  writeJson(join(snapshotPath, "complete.json"), receipt);
+}
+
+test("monitor replays unchanged records every six hours across 288 quarter-hour scans", async (t) => {
+  const { initial, poll } = await monitorFixture(t).start();
+  assert.equal(initial.length, 4);
+  let count = initial.length;
+  for (let scan = 1; scan < 288; scan++) {
+    const rows = await poll();
+    assert.deepEqual(rows, scan % 24 === 0 ? initial : [], `scan ${scan}`);
+    count += rows.length;
+  }
+  assert.equal(count, 12 * initial.length);
+});
+
+test("monitor immediately emits contact, routing, recipient and body changes", async (t) => {
+  const { snapshotPath, start } = monitorFixture(t);
+  upgradeFixtureToIdentityV2(snapshotPath);
+  const { initial, poll } = await start();
+  assert.equal(initial.length, 4);
+  const ids = (rows: AdapterInboundRecord[]) => rows.map((row) => row.payload.external_record_id);
+
+  reviseProjection(snapshotPath, "identity-directory", 0, { aliases: ["New alias"] });
+  const contacts = await poll();
+  assert.deepEqual(ids(contacts), ["message:m-1", "message:m-2"]);
+  assert.deepEqual(
+    contacts.map((row) => row.payload.metadata?.snapshot_fingerprint_sha256),
+    initial.filter((row) => row.payload.source_record_type === "alibaba.message")
+      .map((row) => row.payload.metadata?.snapshot_fingerprint_sha256),
+  );
+
+  reviseProjection(snapshotPath, "conversations", 0, { accountId: "corrected-account" });
+  const rerouted = await poll();
+  assert.deepEqual(ids(rerouted), ids(initial));
+  assert.ok(rerouted.every((row) => row.routing.metadata?.supplier_account_id === "corrected-account"));
+
+  reviseProjection(snapshotPath, "messages", 1, { receiverAliId: "new-recipient" });
+  const recipients = await poll();
+  assert.deepEqual(ids(recipients), ["message:m-2"]);
+  assert.deepEqual(recipients[0]!.payload.recipients, ["new-recipient"]);
+
+  reviseProjection(snapshotPath, "messages", 0, { text: "Revised shipping date" });
+  const body = await poll();
+  assert.deepEqual(ids(body), ["message:m-1"]);
+  assert.equal(body[0]!.payload.content, "Revised shipping date");
+  // Each change starts its own six-hour replay clock, independent of the initial scan.
+  const firstDeadline = FIRST_SCAN_MS + 6 * 60 * 60 * 1000;
+  assert.deepEqual(await poll(firstDeadline), []);
+  assert.deepEqual(
+    await poll(firstDeadline + 2 * POLL_MS),
+    rerouted.filter((row) => row.payload.source_record_type === "alibaba.attachment"),
+  );
+});
+
+test("monitor detects new bytes, extraction and attribution under stable attachment IDs", async (t) => {
+  const { snapshotPath, attachmentPath, start } = monitorFixture(t);
+  const { initial, poll } = await start();
+  const [pdf, orphan] = initial.filter((row) => row.payload.source_record_type === "alibaba.attachment");
+  assert.ok(pdf && orphan);
+  writeFileSync(attachmentPath, PDF_BYTES.toString().replace("immutable", "corrected"));
+  reviseProjection(snapshotPath, "attachments", 0, { contentHash: sha256(attachmentPath) });
+  const bytes = await poll();
+  assert.equal(bytes.length, 1);
+  assert.equal(bytes[0]!.payload.external_record_id, pdf.payload.external_record_id);
+  assert.equal(bytes[0]!.payload.attachments?.[0]?.content_hash, sha256(attachmentPath));
+
+  writeFileSync(join(snapshotPath, "attachment-text", "shipping-schedule.pdf.txt"), "New ETA");
+  const extraction = await poll();
+  assert.equal(extraction.length, 1);
+  assert.equal(extraction[0]!.payload.external_record_id, pdf.payload.external_record_id);
+  assert.match(extraction[0]!.payload.content, /New ETA/);
+
+  // The parent arrives without changing the sealed attachment or its partial fingerprint.
+  reviseProjection(snapshotPath, "messages", 1, { messageId: "provider-message-not-in-export" });
+  const resolved = await poll();
+  assert.equal(resolved.length, 2);
+  const linked = resolved.find((row) => row.payload.external_record_id === orphan.payload.external_record_id);
+  assert.equal(
+    linked?.payload.metadata?.snapshot_fingerprint_sha256,
+    orphan.payload.metadata?.snapshot_fingerprint_sha256,
+  );
+  assert.equal(linked?.routing.metadata?.source_attribution, "linked_provider_message");
+  assert.deepEqual(await poll(), []);
+});
+
+test("monitor keeps prior successes across custody and emission failures and retries failed rows", async (t) => {
+  const { snapshotPath, attachmentPath, start } = monitorFixture(t);
+  let fail = false;
+  const { initial, errors, poll } = await start((row) => {
+    if (fail && row.payload.external_record_id === "message:m-1") throw new Error("write failed");
+  });
+  assert.equal(initial.length, 4);
+  writeFileSync(attachmentPath, "tampered");
+  assert.deepEqual(await poll(), []);
+  assert.match(errors.shift() ?? "", /attachment digest mismatch/);
+  writeFileSync(attachmentPath, PDF_BYTES);
+  assert.deepEqual(await poll(), []);
+
+  writeFileSync(join(snapshotPath, "attachment-text", "shipping-schedule.pdf.txt"), "Changed ETA");
+  reviseProjection(snapshotPath, "messages", 0, { text: "Revised" });
+  fail = true;
+  const partial = await poll();
+  assert.equal(partial.length, 1);
+  assert.match(partial[0]!.payload.content, /Changed ETA/);
+  assert.equal(errors.shift(), "write failed");
+  fail = false;
+  const retried = await poll();
+  assert.deepEqual(retried.map((row) => row.payload.external_record_id), ["message:m-1"]);
+  assert.equal(retried[0]!.payload.content, "Revised");
+  assert.deepEqual(await poll(), []);
+});
+
+test("monitor forgets records only after a successful scan beyond the inclusive overlap", async (t) => {
+  const { initial, poll } = await monitorFixture(t).start();
+  const cutoff = FIRST_SCAN_MS + 72 * 60 * 60 * 1000;
+  assert.equal(initial.length, 4);
+  assert.deepEqual(await poll(cutoff), initial.slice(-1));
+  assert.deepEqual(await poll(cutoff + 1), []);
+  // Revisit the same window before another healing deadline to observe eviction.
+  assert.deepEqual(await poll(cutoff), initial.slice(-1));
+});
+
+test("backfills stay exhaustive during suppression and each monitor starts cold", async (t) => {
+  const { start } = monitorFixture(t);
+  const { initial, ctx, poll, stop } = await start();
+  assert.equal(initial.length, 4);
+  assert.deepEqual(await poll(), []);
+  const backfill = alibabaAdapter.operations["records.backfill"];
+  assert.ok(backfill);
+  for (let pass = 0; pass < 2; pass++) {
+    const rows: AdapterInboundRecord[] = [];
+    await backfill(
+      ctx,
+      { connection_id: ctx.runtime.connection_id, since: new Date(0) },
+      (row) => rows.push(row),
+    );
+    assert.deepEqual(rows, initial);
+  }
+  assert.deepEqual(await poll(), []);
+  await stop();
+  assert.deepEqual((await start()).initial, initial);
+});
+
+test("aborting during emission stops the current scan", async (t) => {
+  const { initial, ctx } = await monitorFixture(t).start((_row, controller) => controller.abort());
+  assert.equal(initial.length, 1);
+  assert.equal(getEventListeners(ctx.signal, "abort").length, 0);
+});
 
 test("monitor keeps just the current poll's abort listener and releases it on stop", async (t) => {
   const monitor = alibabaAdapter.operations["adapter.monitor.start"];

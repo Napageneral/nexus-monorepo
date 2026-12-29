@@ -185,6 +185,7 @@ const CONVERSATION_CONTACT_SPACE = "moonsleep-alibaba:conversation";
 const IDENTITY_DIRECTORY_CONTRACT = "alibaba.identity-directory.v2";
 const DEFAULT_POLL_INTERVAL_MS = 15 * 60 * 1000;
 const DEFAULT_MONITOR_OVERLAP_MS = 72 * 60 * 60 * 1000;
+const MONITOR_REPLAY_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_ATTACHMENT_TEXT_LIMIT = 30_000;
 const SHA256 = /^[0-9a-f]{64}$/;
 const MAX_COMPLETE_BYTES = 1 * 1024 * 1024;
@@ -1419,11 +1420,31 @@ async function monitor(
   emit: (record: AdapterInboundRecord) => void,
 ): Promise<void> {
   const config = readRuntimeConfig(ctx);
+  const emitted = new Map<string, { digest: string; emittedAtMs: number }>();
   while (!ctx.signal.aborted) {
     try {
       const snapshot = loadSnapshot(latestSnapshot(config.snapshot_root));
       const sinceMs = Date.now() - config.monitor_overlap_ms;
-      for (const row of recordsForWindow(snapshot, config, connectionId(ctx), sinceMs)) emit(row);
+      const seen = new Set<string>();
+      for (const row of recordsForWindow(snapshot, config, connectionId(ctx), sinceMs)) {
+        if (ctx.signal.aborted) return;
+        const key = JSON.stringify([row.routing.connection_id, row.payload.external_record_id]);
+        seen.add(key);
+        // Both builders project fields in fixed order, with evidence timestamps only.
+        // Hash the full wire record so routing and enrichment changes also break suppression.
+        const digest = createHash("sha256").update(JSON.stringify(row)).digest("hex");
+        const previous = emitted.get(key);
+        if (previous?.digest === digest && Date.now() - previous.emittedAtMs < MONITOR_REPLAY_MS) {
+          continue;
+        }
+        emit(row);
+        emitted.set(key, { digest, emittedAtMs: Date.now() });
+      }
+      // A failed or interrupted scan cannot establish which records left the window.
+      if (ctx.signal.aborted) return;
+      for (const key of emitted.keys()) {
+        if (!seen.has(key)) emitted.delete(key);
+      }
     } catch (error) {
       ctx.log.error(
         "Alibaba snapshot monitor failed: %s",
