@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { test } from "vitest";
+import * as crypto from "node:crypto";
+import { test, vi } from "vitest";
 import {
   commitCoverageProposal,
   commitReviewedCohort,
@@ -13,8 +13,11 @@ import {
   listReviewedWorkspaces,
 } from "./index.ts";
 
+// Expose the real hash function on a configurable object for the scoped inbox spy.
+vi.mock("node:crypto", async (original) => ({ ...await original<typeof import("node:crypto")>() }));
+
 function source(json: string) {
-  return { provider_object_json: json, provider_object_sha256: createHash("sha256").update(json).digest("hex") };
+  return { provider_object_json: json, provider_object_sha256: crypto.createHash("sha256").update(json).digest("hex") };
 }
 
 function canonicalDigest(value: unknown): string {
@@ -27,7 +30,7 @@ function canonicalDigest(value: unknown): string {
         .map(([key, nested]) => [key, normalize(nested)]),
     );
   };
-  return createHash("sha256").update(JSON.stringify(normalize(value))).digest("hex");
+  return crypto.createHash("sha256").update(JSON.stringify(normalize(value))).digest("hex");
 }
 
 function gmailFixture(
@@ -85,7 +88,7 @@ function fixture(
       source_connection_id: "alibaba-primary",
       message_id: options.messageId ?? id,
       logical_record_id: options.logicalRecordId ?? `alibaba-primary:message:${id}`,
-      revision_hash: createHash("sha256").update(content).digest("hex"),
+      revision_hash: crypto.createHash("sha256").update(content).digest("hex"),
       snapshot_captured_at: options.snapshotCapturedAt ?? new Date(timestamp).toISOString(),
       direction: "incoming",
     },
@@ -488,7 +491,7 @@ function proposalParams(records: Array<ReturnType<typeof fixture>>, overrides: R
   };
 }
 
-function proposalContext(sourceRecords: Array<ReturnType<typeof fixture>>) {
+function proposalContext(sourceRecords: Array<ReturnType<typeof fixture | typeof gmailFixture>>) {
   const committedRecords: Array<Record<string, unknown>> = [...sourceRecords];
   let ingestCalls = 0;
   const ctx = {
@@ -688,6 +691,19 @@ test("preserves proposal coverage across exact-digest aliases but never exposes 
   assert.equal(record.coverage_state, "proposed");
   assert.equal((record.proposal_batches as unknown[]).length, 1);
   assert.equal(inbox.raw_provider_payload_returned, false);
+
+  // A batch covering both equivalent IDs counts once alongside the legacy-only batch.
+  await commitCoverageProposal({
+    ...memory.ctx,
+    params: proposalParams([legacy, current]),
+  } as never);
+  const conflict = await listSourceInbox({
+    ...memory.ctx,
+    params: { provider: "alibaba", coverage_state: "proposal_conflict" },
+  } as never) as Record<string, unknown>;
+  const rows = conflict.records as Array<{ source_record_id: string; proposal_batches: unknown[] }>;
+  assert.deepEqual(rows.map((row) => row.source_record_id), [current.id]);
+  assert.equal(rows[0].proposal_batches.length, 2);
 });
 
 test("fails closed when one logical message has competing heads or crosses native lineage", async () => {
@@ -707,7 +723,7 @@ test("fails closed when one logical message has competing heads or crosses nativ
       ...proposalContext([first, competing]).ctx,
       params: { provider: "alibaba", limit: 50, offset: 0 },
     } as never),
-    /source revision head is ambiguous/,
+    { message: `source revision head is ambiguous: ${logicalRecordId}` },
   );
 
   const foreignThread = {
@@ -723,7 +739,7 @@ test("fails closed when one logical message has competing heads or crosses nativ
       ...proposalContext([first, foreignThread]).ctx,
       params: { provider: "alibaba", limit: 50, offset: 0 },
     } as never),
-    /source revision lineage is inconsistent/,
+    { message: `source revision lineage is inconsistent: ${logicalRecordId}` },
   );
 });
 
@@ -732,7 +748,7 @@ test("surfaces overlapping proposal batches as a conflict instead of choosing on
     fixture("source-proposal-conflict-1", 1_785_000_000_000, "Please confirm the production date"),
     fixture("source-proposal-conflict-2", 1_785_000_001_000, "Factory photos attached"),
   ];
-  const memory = proposalContext(records);
+  const memory = proposalContext([...records, fixture("newer-unreviewed", 1_785_000_002_000, "New")]);
   await commitCoverageProposal({
     ...memory.ctx,
     params: proposalParams(records),
@@ -746,11 +762,14 @@ test("surfaces overlapping proposal batches as a conflict instead of choosing on
   } as never);
   const inbox = await listSourceInbox({
     ...memory.ctx,
-    params: { provider: "alibaba", coverage_state: "proposal_conflict", limit: 50, offset: 0 },
+    params: { provider: "alibaba", coverage_state: "proposal_conflict", limit: 1, offset: 1 },
   } as never) as Record<string, unknown>;
-  assert.equal((inbox.coverage_counts as Record<string, unknown>).proposal_conflict, 2);
+  assert.deepEqual(inbox.coverage_counts, { unreviewed: 1, proposed: 0, proposal_conflict: 2, reviewed: 0 });
+  assert.equal(inbox.total_source_records, 3);
   assert.equal(inbox.filtered_source_records, 2);
-  assert.equal((inbox.records as Array<Record<string, unknown>>).length, 2);
+  const page = inbox.records as Array<{ source_record_id: string; proposal_batches: unknown[] }>;
+  assert.deepEqual(page.map((record) => record.source_record_id), [records[0].id]);
+  assert.equal(page[0].proposal_batches.length, 2);
 });
 
 test("rejects proposal batches that omit source coverage or claim reviewed authority", async () => {
@@ -817,4 +836,61 @@ test("lists the exact production-shaped 7,992-record corpus through stable bound
   } as never) as Record<string, unknown>;
   assert.equal((lastPage.records as unknown[]).length, 42);
   assert.equal(lastPage.offset, 7_950);
+});
+
+test("validates all source evidence before filtering connections and only groups matching revisions", async () => {
+  const local = gmailFixture("local", 1_785_000_000_000, "Local");
+  const other = gmailFixture("other", local.timestamp, "Other", { account: "other@example.com" });
+  const params = { provider: "gmail", connection_id: local.receiver_contact_id.toUpperCase() };
+  const read = () => listSourceInbox({ ...proposalContext([local, other]).ctx, params } as never);
+  other.received_at = -1;
+  const inbox = await read() as Record<string, unknown>;
+  assert.equal(inbox.total_source_revisions, 1);
+  assert.equal(inbox.total_source_records, 1);
+  assert.deepEqual((inbox.records as Array<{ source_record_id: string }>).map((r) => r.source_record_id), [local.id]);
+
+  local.received_at = -1;
+  other.timestamp = -1;
+  await assert.rejects(read(), { message: "gmail record timestamp is invalid" });
+  other.timestamp = local.timestamp;
+  await assert.rejects(read(), { message: "source revision observation timestamp is unavailable" });
+
+  const invalid = fixture("invalid", local.timestamp, "Bad digest");
+  invalid.payload.provider_object_json = "{}";
+  await assert.rejects(listSourceInbox({
+    ...proposalContext([invalid]).ctx,
+    params: { provider: "alibaba", connection_id: "another-connection" },
+  } as never), { message: "Alibaba source evidence digest mismatch" });
+});
+
+test("hashes each of 7,992 Gmail revisions once per request and preserves exact inbox pages", async () => {
+  const records = Array.from({ length: 7_992 }, (_, index) =>
+    gmailFixture(
+      `source-production-shaped-${String(index).padStart(5, "0")}`,
+      1_785_000_000_000 + index,
+      `Committed supplier message ${index}`,
+    )
+  );
+  const { ctx } = proposalContext(records);
+  // SHA-256 of the complete JSON responses at bf01d7f, including all source digests and field order.
+  for (const [offset, length, digest] of [
+    [0, 50, "6469a870aa5e6a3950fe6f1b9c47e097eac57d990e1a144472a2ef5e65438c27"],
+    [7_950, 42, "ff36ea02d86ecb2cf6b4f628dc76d5bd5dbb30c15a1d32020c9bd62d43f71585"],
+  ] as const) {
+    const hashes = vi.spyOn(crypto, "createHash");
+    try {
+      const page = await listSourceInbox({
+        ...ctx, params: { provider: "gmail", offset, limit: 50 },
+      } as never) as Record<string, unknown>;
+      assert.equal(hashes.mock.calls.filter(([algorithm]) => algorithm === "sha256").length, records.length);
+      assert.equal(page.total_source_records, records.length);
+      assert.equal(page.total_source_revisions, records.length);
+      assert.equal(page.filtered_source_records, records.length);
+      assert.equal(page.offset, offset);
+      assert.equal((page.records as unknown[]).length, length);
+      assert.equal(crypto.createHash("sha256").update(JSON.stringify(page)).digest("hex"), digest);
+    } finally {
+      hashes.mockRestore();
+    }
+  }
 });

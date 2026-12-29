@@ -188,23 +188,21 @@ type CurrentCommunicationRecord = CommunicationRecord & {
   equivalent_source_record_ids: string[];
 };
 
-function sourceLogicalRecordId(record: Row, provider: "alibaba" | "gmail"): string {
-  const metadata = row(record.metadata);
-  const explicit = text(metadata.logical_record_id);
-  if (explicit) return requireText(explicit, "metadata.logical_record_id", 512);
-  const connectionId = provider === "gmail"
-    ? gmailConnectionAnchor(record)
-    : requireText(metadata.source_connection_id, "metadata.source_connection_id", 256);
-  const threadId = requireText(record.thread_id, "record.thread_id", 512);
-  const messageId = text(metadata.message_id) || requireText(record.id, "record.id", 512);
-  return `${provider}:${connectionId}:${threadId}:${messageId}`;
+type PreparedRevision = {
+  communication: CommunicationRecord;
+  logicalRecordId: string;
+  observedAt: string;
+  fallbackTimestamp: unknown;
+};
+
+function sourceLogicalRecordId({ communication, logicalRecordId }: PreparedRevision): string {
+  if (logicalRecordId) return requireText(logicalRecordId, "metadata.logical_record_id", 512);
+  const { provider, connection_id, provider_thread_id, provider_message_id } = communication;
+  return `${provider}:${connection_id}:${provider_thread_id}:${provider_message_id}`;
 }
 
-function sourceRevisionObservedAt(record: Row, provider: "alibaba" | "gmail"): string {
-  const metadata = row(record.metadata);
-  const candidate = provider === "alibaba"
-    ? text(metadata.snapshot_captured_at)
-    : text(metadata.source_observed_at);
+function sourceRevisionObservedAt(revision: PreparedRevision): string {
+  const candidate = revision.observedAt;
   if (candidate) {
     const parsed = Date.parse(candidate);
     if (!Number.isFinite(parsed) || new Date(parsed).toISOString() !== candidate) {
@@ -212,28 +210,23 @@ function sourceRevisionObservedAt(record: Row, provider: "alibaba" | "gmail"): s
     }
     return candidate;
   }
-  const fallback = record.received_at ?? record.timestamp;
+  const fallback = revision.fallbackTimestamp;
   if (!Number.isSafeInteger(fallback) || Number(fallback) < 0) {
     throw new Error("source revision observation timestamp is unavailable");
   }
   return new Date(Number(fallback)).toISOString();
 }
 
-function currentSourceHeads(
-  records: Row[],
-  provider: "alibaba" | "gmail",
-): CurrentCommunicationRecord[] {
+function currentSourceHeads(prepared: PreparedRevision[]): CurrentCommunicationRecord[] {
   const grouped = new Map<string, Array<{
-    record: Row;
     communication: CommunicationRecord;
     revision_observed_at: string;
   }>>();
-  for (const record of records) {
-    const logicalRecordId = sourceLogicalRecordId(record, provider);
+  for (const revision of prepared) {
+    const logicalRecordId = sourceLogicalRecordId(revision);
     const entry = {
-      record,
-      communication: toCommunicationRecord(record),
-      revision_observed_at: sourceRevisionObservedAt(record, provider),
+      communication: revision.communication,
+      revision_observed_at: sourceRevisionObservedAt(revision),
     };
     const existing = grouped.get(logicalRecordId) ?? [];
     existing.push(entry);
@@ -334,9 +327,8 @@ async function listPartnerSourceRecords(params: {
   const recordsClient = (params.nex as {
     records: { list: (input: Row) => Promise<unknown> };
   }).records;
-  const records: Row[] = [];
+  const revisions: PreparedRevision[] = [];
   let scanned = 0;
-  let matchedRevisions = 0;
   for (let offset = 0; offset < MAX_SCAN; offset += PAGE_SIZE) {
     const response = unwrap(await recordsClient.list({
       platform: params.provider,
@@ -357,14 +349,20 @@ async function listPartnerSourceRecords(params: {
       if (params.providerThreadId && communication.provider_thread_id !== params.providerThreadId) {
         throw new Error(`${params.provider} scan returned a foreign thread`);
       }
-      records.push(record);
-      matchedRevisions += 1;
+      // Defer grouping validation until all scanned evidence has been validated.
+      const metadata = row(record.metadata);
+      revisions.push({
+        communication,
+        logicalRecordId: text(metadata.logical_record_id),
+        observedAt: text(params.provider === "alibaba" ? metadata.snapshot_captured_at : metadata.source_observed_at),
+        fallbackTimestamp: record.received_at ?? record.timestamp,
+      });
     }
     if (page.length < PAGE_SIZE) break;
   }
   return {
-    records: currentSourceHeads(records, params.provider),
-    scannedRevisions: matchedRevisions,
+    records: currentSourceHeads(revisions),
+    scannedRevisions: revisions.length,
   };
 }
 
@@ -524,7 +522,10 @@ export const listSourceInbox: NexAppMethodHandler = async (ctx) => {
   const records = source.records;
   const reviewed = await currentReviewedRecordIds(ctx);
   const proposals = await proposalRecordIndex(ctx);
-  const hydrated = records.map((record) => {
+  const counts = { unreviewed: 0, proposed: 0, proposal_conflict: 0, reviewed: 0 };
+  const page = [];
+  let filteredCount = 0;
+  for (const record of records) {
     const batches = [...new Map(
       record.equivalent_source_record_ids
         .flatMap((recordId) => proposals.get(recordId) ?? [])
@@ -540,7 +541,11 @@ export const listSourceInbox: NexAppMethodHandler = async (ctx) => {
         : batches.length === 1
           ? "proposed"
           : "unreviewed";
-    return {
+    counts[coverageState] += 1;
+    if (requestedState && requestedState !== coverageState) continue;
+    filteredCount += 1;
+    if (filteredCount <= offset || page.length >= limit) continue;
+    page.push({
       source_record_id: record.source_record_id,
       logical_record_id: record.logical_record_id,
       source_revision_sha256: record.source_revision_sha256,
@@ -556,29 +561,20 @@ export const listSourceInbox: NexAppMethodHandler = async (ctx) => {
       attachment_count: record.attachment_count,
       coverage_state: coverageState,
       proposal_batches: batches,
-    };
-  });
-  const counts = {
-    unreviewed: hydrated.filter((record) => record.coverage_state === "unreviewed").length,
-    proposed: hydrated.filter((record) => record.coverage_state === "proposed").length,
-    proposal_conflict: hydrated.filter((record) => record.coverage_state === "proposal_conflict").length,
-    reviewed: hydrated.filter((record) => record.coverage_state === "reviewed").length,
-  };
-  const filtered = requestedState
-    ? hydrated.filter((record) => record.coverage_state === requestedState)
-    : hydrated;
+    });
+  }
   return {
     state: "partner_source_inbox",
     provider,
     connection_id: connectionId ?? null,
     provider_thread_id: providerThreadId ?? null,
-    total_source_records: hydrated.length,
+    total_source_records: records.length,
     total_source_revisions: source.scannedRevisions,
-    filtered_source_records: filtered.length,
+    filtered_source_records: filteredCount,
     offset,
     limit,
     coverage_counts: counts,
-    records: filtered.slice(offset, offset + limit),
+    records: page,
     raw_provider_payload_returned: false,
     model_output_operational_authority: false,
     provider_write_authority: false,
