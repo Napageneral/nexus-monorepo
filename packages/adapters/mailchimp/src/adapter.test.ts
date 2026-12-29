@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buffer } from "node:stream/consumers";
+import { strToU8, zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __test__ } from "./adapter.js";
 import { startProviderStub, type ProviderStub, type StubFixture, type StubMessage } from "./provider-stub.js";
@@ -393,6 +395,184 @@ describe("Mailchimp read-only evidence adapter", () => {
     expect(__test__.exportDateBounds(new Date("2026-08-12T06:30:00Z"), new Date("2026-08-17T21:53:00Z"))).toEqual({
       date_from: "2026-08-12 00:00:00",
       date_to: "2026-08-17 23:59:59",
+    });
+  });
+});
+
+describe("bounded activity exports", () => {
+  const since = new Date("2020-01-01T00:00:00Z");
+  const to = new Date("2020-01-02T00:00:00Z");
+  const at = new Date("2020-01-01T12:00:00Z");
+
+  async function withArchive(download: () => Response, fixture: StubFixture = { campaigns: [], messages: [] }) {
+    const stubbed = await stubbedClient(fixture);
+    stubbed.client.fetchFn = async (url, init) =>
+      String(url).endsWith("/activity.zip") ? download() : fetch(url, init);
+    return stubbed;
+  }
+
+  it.each([
+    [undefined, 3],
+    ["1", 3],
+    ["9", 0],
+  ] as const)("cancels the download at its byte bound with content-length %s", async (length, expectedPulls) => {
+    const cancel = vi.fn();
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      controller.enqueue(new Uint8Array(4));
+      if (pull.mock.calls.length === 5) controller.close();
+    });
+    const body = new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
+    const fetchFn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(body, { headers: length ? { "content-length": length } : {} }));
+    const chunks = __test__.activityCsvChunks({ ...client, fetchFn }, "https://example.com/export.zip", {
+      download: 8, expanded: 1024,
+    });
+    await expect(buffer(chunks)).rejects.toThrow("export exceeds the configured byte bound");
+    expect(pull).toHaveBeenCalledTimes(expectedPulls);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+  });
+
+  it("skips unrelated deflated files even when their contents cannot be inflated", async () => {
+    const archive = zipSync({
+      "inactivity.csv": new Uint8Array(8 * 1024 * 1024),
+      "reports/activity.csv": strToU8("Date,Subject\n2020-01-01 12:00:00,Selected\n"),
+      "extra.txt": [new Uint8Array(160_000), { level: 0 }],
+    });
+    // Reserved DEFLATE block type in the first entry. Any attempt to inflate it fails.
+    archive[30 + "inactivity.csv".length] = 0x07;
+    const stubbed = await withArchive(() => new Response(archive));
+    const records = await backfill(stubbed, since, to);
+    expect(records).toMatchObject([{ payload: { content: "Selected", timestamp: at.getTime() } }]);
+  });
+
+  it.each([false, true])("bounds expanded bytes even with a false ZIP size (%s)", async (lie) => {
+    const archive = zipSync({ "activity.csv": new Uint8Array(1024 * 1024) });
+    if (lie) new DataView(archive.buffer).setUint32(22, 1, true);
+    // With a false header the limit must still hold across many inflate calls.
+    let offset = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        controller.enqueue(archive.subarray(offset, offset + 64));
+        offset += 64;
+        if (offset >= archive.length) controller.close();
+      },
+    });
+    const chunks = __test__.activityCsvChunks({
+      ...client, fetchFn: async () => new Response(body),
+    }, "https://example.com/export.zip", { download: archive.length, expanded: 512 * 1024 });
+    await expect(buffer(chunks)).rejects.toThrow("activity.csv exceeds the expanded byte bound");
+    expect(offset).toBeLessThan(archive.length);
+  });
+
+  it("fails closed if the ZIP ends after the CSV but before the directory trailer", async () => {
+    const archive = zipSync({ "activity.csv": strToU8("Date,Subject\n2020-01-01 12:00:00,First\n") });
+    const stubbed = await withArchive(() => new Response(archive.subarray(0, -22)));
+    const emit = vi.fn();
+    await expect(__test__.exportTransactionalHistory(stubbed.client, since, to, emit))
+      .rejects.toThrow("Incomplete Mailchimp export ZIP");
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed CSV after a valid row without leaking it into output or receipts", async () => {
+    const csv = 'Date,Email Address,Subject\n2020-01-01 12:00:00,a@example.com,First\n2020-01-01,b@example.com,"open';
+    const stubbed = await withArchive(() => new Response(zipSync({ "activity.csv": strToU8(csv) })));
+    const emit = vi.fn();
+    await expect(__test__.ingestWindow(stubbed.client, { since, to }, emit, { kind: "backfill" }))
+      .rejects.toThrow(/quote/iu);
+    expect(emit).not.toHaveBeenCalled();
+    const receipt = receipts(stubbed.stateDir)[0];
+    expect(receipt).toMatchObject({ result: "failed", total_emitted_count: 0 });
+    expect(JSON.stringify(receipt)).not.toContain("@example.com");
+  });
+
+  it("does not publish records or reserve ids on inadequate coverage, and reuses the export on retry", async () => {
+    const archive = zipSync({ "activity.csv": strToU8("Date,Subject\n2020-01-01 12:00:00,First\n") });
+    const stubbed = await withArchive(() => new Response(archive));
+    const emit = vi.fn();
+    const emittedIds = new Set<string>();
+    await expect(__test__.exportTransactionalHistory(stubbed.client, since, to, emit, {
+      coverage: { minimumRows: 2, reason: "search_cap" }, emittedIds,
+    })).rejects.toThrow("export does not cover the window");
+    expect(emit).not.toHaveBeenCalled();
+    expect(emittedIds.size).toBe(0);
+    await __test__.exportTransactionalHistory(stubbed.client, since, to, emit, { emittedIds });
+    expect(emit).toHaveBeenCalledOnce();
+    expect(emittedIds.size).toBe(1);
+    expect(stubbed.stub.calls.filter((call) => call.endsWith("/exports/activity.json"))).toHaveLength(1);
+  });
+
+  it("counts over 150,000 rows and includes deduplicated timestamps in both extrema", async () => {
+    const csv = "Message ID,Date\n" + "same,2020-01-01 12:00:00\n".repeat(150_001)
+      + "same,2020-01-01 19:00:00\nsame,2020-01-01 03:00:00\n";
+    const archive = zipSync({ "activity.csv": strToU8(csv) });
+    const stubbed = await withArchive(() => new Response(archive));
+    const emit = vi.fn();
+    const stats = await __test__.exportTransactionalHistory(stubbed.client, since, to, emit);
+    expect(emit).toHaveBeenCalledOnce();
+    expect(stats).toMatchObject({
+      rowCount: 150_003, emittedCount: 1, deduplicatedCount: 150_002,
+      oldestRowAt: "2020-01-01T03:00:00.000Z", newestRowAt: "2020-01-01T19:00:00.000Z",
+    });
+  }, 30_000);
+
+  it("tracks search extrema before deduplication even if the provider ignores the cap", async () => {
+    const body = '[{"_id":"same","ts":3},' + '{"_id":"same","ts":2},'.repeat(150_001) + '{"_id":"same","ts":1}]';
+    const stats = await __test__.searchTransactional({
+      ...client, fetchFn: async () => new Response(body),
+    }, since, to);
+    expect(stats).toMatchObject({
+      candidateCount: 150_003, capObserved: true,
+      oldestMessageAt: "1970-01-01T00:00:01.000Z", newestMessageAt: "1970-01-01T00:00:03.000Z",
+    });
+    expect(stats.records.size).toBe(1);
+  }, 30_000);
+
+  it.each(["\n", "\r\n"])("preserves record bytes, duplicate ordinals and receipt digest with %j delimiters", async (eol) => {
+    const duplicate = '2020-01-01 12:00:00,a@example.com,"A, ""quoted"" 🌙\r\nsecond line",sent';
+    const csv = [
+      "\uFEFFDate,Email Address,Subject,Status",
+      "2020-01-01 15:00:00,b@example.com,Later,bounced",
+      duplicate, "", duplicate, duplicate,
+      "2020-01-01 09:00:00,c@example.com,Earlier,sent",
+    ].join(eol);
+    const archive = zipSync({ "nested/activity.csv": strToU8(csv) }, { level: 0 });
+    const stubbed = await withArchive(() => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of archive) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    })), {
+      campaigns: [campaign("tie", at, 1)],
+      messages: [message(1, at, { email: "a@example.com", subject: 'A, "quoted" 🌙\r\nsecond line' })],
+    });
+    const emitted = await backfill(stubbed, since, to);
+    const receipt = receipts(stubbed.stateDir)[0]!;
+    const bytes = emitted.map((record) => JSON.stringify(record) + "\n").join("");
+    // Golden JSONL and sorted-identity digest from the pre-streaming adapter.
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+      "9e266cba9a8f417b0b82963de4c83f3fd7ecb590444b4e7891dbc51abed4a14b",
+    );
+    expect(receipt.output_digest).toBe("e0ab80e3e9e21929bf7f319b1083bbc281f2db2bff0f94f01e1de1f5d51e41ad");
+    const row = {
+      Date: "2020-01-01 12:00:00", "Email Address": "a@example.com",
+      Subject: 'A, "quoted" 🌙\r\nsecond line', Status: "sent",
+    };
+    const hash = __test__.normalizedEmailHash(row["Email Address"]);
+    expect(ids(emitted).slice(1, 6)).toEqual([
+      "mailchimp:moon-mailchimp:transactional:msg-1",
+      ...[1, 2].map((ordinal) =>
+        `mailchimp:moon-mailchimp:transactional:${__test__.transactionalExportMessageRef(row, hash, ordinal)}`),
+      "mailchimp:moon-mailchimp:marketing-campaign:tie",
+      "mailchimp:moon-mailchimp:marketing:tie:tie-r0",
+    ]);
+    expect(bytes).not.toContain("@example.com");
+    expect(JSON.stringify(receipt)).not.toContain("@example.com");
+    expect(receipt).toMatchObject({
+      transactional_export_row_count: 5,
+      transactional_export_search_matched_count: 1,
+      transactional_oldest_message_at: "2020-01-01T09:00:00.000Z",
+      transactional_newest_message_at: "2020-01-01T15:00:00.000Z",
     });
   });
 });
