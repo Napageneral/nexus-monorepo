@@ -8,6 +8,7 @@ import {
   startIntegrationCustomFlow,
   submitIntegrationCustomFlow,
   testIntegrationAdapter,
+  type AdapterConnectionEntry,
   type IntegrationsState,
 } from "./integrations.ts";
 
@@ -31,6 +32,19 @@ function makeState(requestMock: ClientRequestMock): IntegrationsState {
     integrationsPayloadText: "{}",
     integrationsPendingFields: [],
     integrationsInstructions: null,
+  };
+}
+
+function connection(adapter: string, connectionId: string): AdapterConnectionEntry {
+  return {
+    adapter,
+    connectionId,
+    name: adapter,
+    status: "connected",
+    authMethod: null,
+    account: connectionId,
+    lastSync: null,
+    error: null,
   };
 }
 
@@ -82,6 +96,123 @@ describe("integrations controller", () => {
     expect(state.integrationsError).toBeNull();
     expect(state.integrationsLoaded).toBe(true);
     expect(state.integrationsLoading).toBe(false);
+  });
+
+  it.each([
+    [1, 1],
+    [5, 1],
+    [5, 5],
+    [200, 1],
+    [200, 10],
+  ])("hydrates in order with a shared limit (connections %i, adapters %i)", async (count, adapters) => {
+    const rows = Array.from({ length: count }, (_, i) =>
+      connection(`adapter-${i % adapters}`, `id-${String(i).padStart(3, "0")}`),
+    );
+    const sorted = [...rows].sort(
+      (a, b) => a.name.localeCompare(b.name) || a.connectionId.localeCompare(b.connectionId),
+    );
+    const inventory = new Map<string, { id: string; display_name: string }[]>();
+    for (const { adapter, connectionId } of rows) {
+      if (!inventory.has(adapter)) inventory.set(adapter, []);
+      inventory.get(adapter)!.push({ id: connectionId, display_name: ` ${adapter} ` });
+    }
+    const sync = (id: string) => id.endsWith("0")
+      ? { configured: true, running: true, state: "running" }
+      : disabled.live_sync;
+    let active = 0;
+    let peak = 0;
+    let started = 0;
+    const finished: number[] = [];
+    const request = vi.fn(async (method: string, params: { adapter: string; connectionId: string }) => {
+      if (method === "adapters.connections.list") return { connections: [...rows].reverse() };
+      const index = started++;
+      peak = Math.max(peak, ++active);
+      // Stagger completions deterministically without timers.
+      await Promise.resolve();
+      if (index % 2 === 0) await Promise.resolve();
+      finished.push(index);
+      active--;
+      if (method === "adapter.connections.list") return { connections: inventory.get(params.adapter) };
+      return { connectionId: params.connectionId, live_sync: sync(params.connectionId) };
+    });
+    const state = makeState(request);
+
+    await loadIntegrations(state);
+
+    expect(finished[0]).toBe(1);
+    expect(request.mock.calls).toEqual([
+      ["adapters.connections.list", { include_summaries: false }],
+      ...Array.from(inventory.keys(), (adapter) => ["adapter.connections.list", { adapter }]),
+      ...sorted.map(({ connectionId }) => ["adapters.connections.livesync.status", { connectionId }]),
+    ]);
+    const expected = sorted.map((row) => ({
+      ...row,
+      connections: [{ id: row.connectionId, displayName: row.adapter, credentialRef: null, status: null }],
+      live_sync: sync(row.connectionId),
+    }));
+    expect(JSON.stringify(state.integrationsAdapters)).toBe(JSON.stringify(expected));
+    expect(peak).toBe(Math.min(8, count + adapters));
+  });
+
+  it("keeps duplicate identities and selected setup across partial reads, clearing setup on removal", async () => {
+    const selected = connection("github", "b");
+    const other = connection("slack", "a");
+    const blank = connection("github", "");
+    let rows = [other, selected, blank];
+    const request = vi.fn(async (method: string, params: { adapter: string; connectionId: string }) => {
+      if (method === "adapters.connections.list") return { connections: rows };
+      if (method === "adapter.connections.list") {
+        if (params.adapter === "slack") throw new Error("Inventory unavailable");
+        return {
+          connections: [
+            { connectionId: " b ", id: "ignored", display_name: " First " },
+            { id: "a" },
+            { id: "  " },
+            { connectionId: " ", id: " b ", credential_ref: " ref ", status: " ready " },
+          ],
+        };
+      }
+      if (params.connectionId === "b") throw new Error("Status unavailable");
+      return { ...disabled, connectionId: params.connectionId };
+    });
+    const state = makeState(request);
+    const setup = {
+      integrationsSelectedAdapter: selectionKey(selected),
+      integrationsSessionId: "session",
+      integrationsPayloadText: '{"token":"private"}',
+      integrationsPendingFields: [{ name: "key", label: "Key", type: "secret" as const, required: true }],
+      integrationsInstructions: "Enter key",
+    };
+    Object.assign(state, setup);
+
+    await loadIntegrations(state);
+
+    expect(state.integrationsError).toBeNull();
+    expect(state).toMatchObject(setup);
+    expect(request).not.toHaveBeenCalledWith("adapters.connections.livesync.status", { connectionId: "" });
+    expect(state.integrationsAdapters).toStrictEqual([
+      { ...blank, connections: [], live_sync: undefined },
+      {
+        ...selected,
+        connections: [
+          { id: "b", displayName: "First", credentialRef: null, status: null },
+          { id: "b", displayName: null, credentialRef: "ref", status: "ready" },
+        ],
+        live_sync: undefined,
+      },
+      { ...other, connections: [], live_sync: disabled.live_sync },
+    ]);
+
+    rows = [other, blank];
+    await loadIntegrations(state);
+
+    expect(state).toMatchObject({
+      integrationsSelectedAdapter: selectionKey(blank),
+      integrationsSessionId: "",
+      integrationsPayloadText: "{}",
+      integrationsPendingFields: [],
+      integrationsInstructions: null,
+    });
   });
 
   it("runs custom setup start+submit and refreshes adapters", async () => {
