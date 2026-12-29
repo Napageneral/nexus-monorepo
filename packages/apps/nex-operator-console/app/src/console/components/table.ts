@@ -7,8 +7,15 @@ export function renderId(value?: string) {
   return html`<span class="console-cell-id" title=${value}>${label}</span>`;
 }
 
-export function renderCode(value: string) {
-  return codeWithBreaks(value || "—", html`<wbr>`);
+export function renderCode(value: unknown) {
+  const text = value == null || value === "" ? "—" : String(value);
+  return codeWithBreaks(text, html`<wbr>`);
+}
+
+export function renderAddress(value?: string | null) {
+  if (!value) return "—";
+  const text = String(value);
+  return codeWithBreaks(text, html`<wbr>`, "@/:._-+");
 }
 
 export function activateTableRow(event: KeyboardEvent) {

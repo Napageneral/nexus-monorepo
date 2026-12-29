@@ -30,9 +30,12 @@ const fixtures: TableSpec[] = [chat, {
 describe("semantic cells", () => {
   it.each([
     ["18.4 ms", "Num"], ["+1,152 / -87", "Num"], ["2 / 2", "Num"], ["Feb 2, 2026", "Num"],
-    ["12/28/2026", "Num"], ["07:49:18 AM", "Num"], ["-$640", "Num"], ["96%", "Num"],
+    ["12/28/2026", "Num"], ["12/28/2026, 4:15:00 PM", "Num"], ["07:49:18 AM", "Num"],
+    ["-$640", "Num"], ["($640)", "Num"], ["(1,234.56)", "Num"], ["$1.2B", "Num"],
+    ["5 min", "Num"], ["3 days", "Num"], ["2h 15m", "Num"], ["1.5 TB", "Num"], ["96%", "Num"],
     ["#MS-48219", "Id"], ["MS-INS-01", "Id"], ["114-3928471-8821045", "Id"], ["PR #412", "Id"],
     ["Waiting for stock", "Status"], ["12 / 24 / 48 ms", "NumList"], ["Ada Li", "Label"],
+    ["yes", "Label"], ["john", "Label"],
     ["rpc.jobs.queue", "Code"], ["adapter:slack/ops", "Code"], ["—", "Empty"],
     ["This is a full sentence in a note.", "Prose"],
   ])("%s → %s", (text, expected) => expect(classifyCellZeroRegex(text)).toBe(expected));

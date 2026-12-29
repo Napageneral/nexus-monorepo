@@ -22,7 +22,11 @@ const statuses = new Set([
   "amazon", "clean", "running", "cancelled", "stale", "connected", "expired",
   "queued", "leased", "delayed", "dead lettered", "success", "allow", "deny",
 ]);
-const units = new Set(["", "ms", "s", "m", "h", "d", "k", "pt", "px", "x", "gb", "mb", "kb", "kg"]);
+const units = new Set([
+  "", "ms", "s", "sec", "secs", "m", "min", "mins", "h", "hr", "hrs", "d", "day", "days",
+  "wk", "wks", "mo", "yr", "yrs", "hm", "hms", "dh", "dhm",
+  "k", "b", "t", "pt", "px", "x", "tb", "gb", "mb", "kb", "kg", "lb", "lbs", "oz",
+]);
 const months = new Set("jan feb mar apr may jun jul aug sep oct nov dec".split(" "));
 const separators = "/:._-";
 export const isAtomic = (type: CellType) => type === "Num" || type === "Id" || type === "Status";
@@ -34,11 +38,13 @@ export function classifyCellZeroRegex(value: Value): CellType {
   const s = text.toLowerCase();
   if (empty.has(s)) return "Empty";
   if (statuses.has(s)) return "Status";
+  // Unwrap accounting parenthesized negatives like (1,234.56) or ($640)
+  const core = s.length > 2 && s.startsWith("(") && s.endsWith(")") ? s.slice(1, -1).trim() : s;
   let digits = 0, runs = 0, words = 0, slashes = 0, dashes = 0;
   let letters = "", first = "", numeric = true, sentence = false;
   let inWord = false, inNumber = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
+  for (let i = 0; i < core.length; i++) {
+    const ch = core[i];
     const digit = ch >= "0" && ch <= "9";
     const space = !ch.trim();
     if (digit) {
@@ -48,27 +54,28 @@ export function classifyCellZeroRegex(value: Value): CellType {
       if (letters.length < 10) letters += ch;
     } else if (!space && !"$£€%,.+−-/:".includes(ch)) numeric = false;
     if (!space && !inWord) words++;
-    if (space && words === 1 && !first) first = s.slice(0, i);
+    if (space && words === 1 && !first) first = core.slice(0, i);
     if (ch === "/") slashes++;
     if (ch === "-" && i > 0) dashes++;
-    if (ch === ";" || (ch === "." && s[i + 1] === " ")) sentence = true;
+    if (ch === ";" || (ch === "." && core[i + 1] === " ")) sentence = true;
     inWord = !space;
     inNumber = digit;
   }
   if (numeric && digits) {
+    // US locale date + clock timestamp: "12/28/2026, 4:15:00 PM" or ISO/clock times
+    if (core.includes(":") && digits >= 3 && ["", "am", "pm", "t", "tz"].includes(letters)) return "Num";
     if (slashes >= 2 && runs >= 3 && letters.length <= 4) {
-      return slashes === 2 && words === 1 && !letters && s.length <= 10 ? "Num" : "NumList";
+      return slashes === 2 && words === 1 && !letters && core.length <= 10 ? "Num" : "NumList";
     }
     if (months.has(first) && words === 3 && digits >= 5) return "Num";
-    if (s.includes(":") && digits >= 3 && ["", "am", "pm", "t", "tz"].includes(letters)) return "Num";
-    if (dashes === 2 && digits === 8 && s[4] === "-" && s[7] === "-") return "Num";
-    const opaque = digits >= 10 && !Array.from(",.$£€%/").some(c => s.includes(c));
-    if (!opaque && dashes < 2 && units.has(letters) && !s.includes(":")) return "Num";
+    if (dashes === 2 && digits === 8 && core[4] === "-" && core[7] === "-") return "Num";
+    const opaque = digits >= 10 && !Array.from(",.$£€%/").some(c => core.includes(c));
+    if (!opaque && dashes < 2 && units.has(letters) && !core.includes(":")) return "Num";
   }
   if (words === 1) {
     if (slashes || s.includes(":") || (s.includes(".") && !s.includes("@"))) return "Code";
     if (s.includes("#") || s.includes("_") || (dashes && digits) || digits >= 10 ||
-        (!s.includes("@") && s.length <= 16 && (dashes || text === s))) return "Id";
+        (!s.includes("@") && s.length <= 16 && dashes > 0)) return "Id";
   }
   if (words === 2 && s.includes("#") && digits && s.length <= 14) return "Id";
   return sentence || words > 5 || s.length > 42 ? "Prose" : "Label";
@@ -93,16 +100,17 @@ export function glueHeader(text: string) {
 }
 
 // Interleave a renderer's <wbr> node with plain text. Never interpolate user data as HTML.
-export function codeWithBreaks<T>(text: string, wbr: T): (string | T)[] {
+export function codeWithBreaks<T>(text: string, wbr: T, breakChars = separators): (string | T)[] {
+  const safe = String(text ?? "");
   const parts: (string | T)[] = [];
   let start = 0;
-  for (let i = 0; i < text.length - 1; i++) {
-    if (separators.includes(text[i])) {
-      parts.push(text.slice(start, i + 1), wbr);
+  for (let i = 0; i < safe.length - 1; i++) {
+    if (breakChars.includes(safe[i])) {
+      parts.push(safe.slice(start, i + 1), wbr);
       start = i + 1;
     }
   }
-  parts.push(text.slice(start));
+  parts.push(safe.slice(start));
   return parts;
 }
 

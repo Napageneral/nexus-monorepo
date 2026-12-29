@@ -104,6 +104,12 @@
 
   --console-nav-text: #8A8A8A;
   --console-nav-text-active: #FFFFFF;
+
+  --console-badge-success-text: #4ADE80;
+  --console-badge-warning-text: #FBBF24;
+  --console-badge-danger-text: #FCA5A5;
+  --console-badge-info-text: #93C5FD;
+  --console-badge-neutral-text: #B8C0CC;
 }
 
 /* ── Light Mode ───────────────────────────────────────────────────── */
@@ -113,6 +119,11 @@
   --console-bg-card: #F7F7F7;
   --console-table-header: #475569;
   --console-row-selected: rgba(212, 168, 67, 0.12);
+  --console-badge-success-text: #166534;
+  --console-badge-warning-text: #92400E;
+  --console-badge-danger-text: #991B1B;
+  --console-badge-info-text: #1E40AF;
+  --console-badge-neutral-text: #374151;
   --console-bg-card-hover: #F0F0F0;
   --console-bg-input: #FFFFFF;
   --console-bg-overlay: rgba(0, 0, 0, 0.4);

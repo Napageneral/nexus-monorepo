@@ -1,5 +1,5 @@
 import { html, nothing } from "lit";
-import { activateTableRow, numeric, renderConsoleTable, renderId } from "../components/table.ts";
+import { activateTableRow, numeric, renderAddress, renderConsoleTable, renderId } from "../components/table.ts";
 import { renderSubTabs } from "../navigation.js";
 
 export type IdentitySubTab = "entities" | "contacts" | "channels" | "groups" | "policies" | "merges";
@@ -188,8 +188,8 @@ function renderContactRows(
     (contact) => html`
       <tr>
         <td>
-          <div class="console-cell-id console-strong">
-            ${renderId(contact.contact_id)}
+          <div class="console-cell-code console-strong">
+            ${renderAddress(contact.contact_id)}
           </div>
           ${contact.contact_name && contact.contact_name !== contact.contact_id
             ? html`<div class="console-muted" style="font-size: var(--console-text-xs);">${contact.contact_name}</div>`
@@ -519,11 +519,11 @@ function renderChannelRows(channels: IdentityPageProps["channels"]) {
       <tr>
         <td class="console-cell-status">${platformBadge(channel.platform)}</td>
         <td>
-          <div class="console-strong console-mono" style="font-size: var(--console-text-xs);">
-            ${renderId(channelAddressLabel(channel))}
+          <div class="console-cell-code console-strong console-mono" style="font-size: var(--console-text-xs);">
+            ${renderAddress(channelAddressLabel(channel))}
           </div>
           ${channel.thread_id && channel.thread_id !== channelAddressLabel(channel)
-            ? html`<div class="console-muted console-mono" style="font-size: var(--console-text-xs);">${renderId(channel.thread_id)}</div>`
+            ? html`<div class="console-cell-code console-muted console-mono" style="font-size: var(--console-text-xs);">${renderAddress(channel.thread_id)}</div>`
             : nothing}
         </td>
         <td>
