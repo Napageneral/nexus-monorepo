@@ -1,5 +1,5 @@
 import { html, nothing } from "lit";
-import type { TemplateResult } from "lit";
+import { activateTableRow, numeric, renderAddress, renderConsoleTable, renderId } from "../components/table.ts";
 import { renderSubTabs } from "../navigation.js";
 
 export type IdentitySubTab = "entities" | "contacts" | "channels" | "groups" | "policies" | "merges";
@@ -100,11 +100,6 @@ export type IdentityPageProps = {
 
 const searchIcon = html`<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
 
-function truncateId(id: string | undefined, len = 12): string {
-  if (!id) return "--";
-  return id.length > len ? `${id.slice(0, len)}...` : id;
-}
-
 function formatDate(value: number | string | undefined): string {
   if (value == null) return "--";
   try {
@@ -116,36 +111,6 @@ function formatDate(value: number | string | undefined): string {
   } catch {
     return String(value);
   }
-}
-
-function renderConsoleTable(opts: {
-  headers: string[];
-  rows: TemplateResult[];
-  empty: string;
-  loading: boolean;
-  error: string | null;
-}) {
-  if (opts.error) {
-    return html`<div class="console-callout console-callout--danger">${opts.error}</div>`;
-  }
-  if (opts.loading) {
-    return html`<div class="console-empty-state" style="padding: var(--console-space-8);"><p class="console-muted">Loading...</p></div>`;
-  }
-  if (opts.rows.length === 0) {
-    return html`
-      <div class="console-empty-state" style="padding: var(--console-space-8); text-align: center;">
-        <p class="console-muted">${opts.empty}</p>
-      </div>
-    `;
-  }
-  return html`
-    <div class="console-table-wrap">
-      <table class="console-table">
-        <thead><tr>${opts.headers.map((header) => html`<th>${header}</th>`)}</tr></thead>
-        <tbody>${opts.rows}</tbody>
-      </table>
-    </div>
-  `;
 }
 
 const SUB_TABS: Array<{ key: IdentitySubTab; label: string }> = [
@@ -199,7 +164,7 @@ function platformBadge(platform: string | undefined) {
     "website-input": { background: "#EDE9FE", color: "#6D28D9", border: "#C4B5FD" },
   };
   const style = styles[normalized] ?? {
-    background: "var(--console-surface-2)",
+    background: "var(--console-bg-raised)",
     color: "var(--console-text)",
     border: "var(--console-border)",
   };
@@ -223,14 +188,14 @@ function renderContactRows(
     (contact) => html`
       <tr>
         <td>
-          <div class="console-mono console-strong">
-            ${contact.contact_id || html`<span class="console-faint">--</span>`}
+          <div class="console-cell-code console-strong">
+            ${renderAddress(contact.contact_id)}
           </div>
           ${contact.contact_name && contact.contact_name !== contact.contact_id
             ? html`<div class="console-muted" style="font-size: var(--console-text-xs);">${contact.contact_name}</div>`
             : nothing}
         </td>
-        <td>${platformBadge(contact.platform)}</td>
+        <td class="console-cell-status">${platformBadge(contact.platform)}</td>
         ${opts?.showEntity === false
           ? nothing
           : html`
@@ -245,17 +210,15 @@ function renderContactRows(
                     ${opts?.onEntitySelect
                       ? html`
                           <button class="console-link-button" @click=${() => opts.onEntitySelect?.(entityId)}>
-                            ${entity?.name || truncateId(entityId, 18)}
+                            ${entity?.name || renderId(entityId)}
                           </button>
                         `
-                      : html`<div class="console-strong">${entity?.name || truncateId(entityId, 18)}</div>`}
-                    <div class="console-muted console-mono" style="font-size: var(--console-text-xs);">
-                      ${truncateId(entityId, 18)}
-                    </div>
+                      : html`<div class="console-strong">${entity?.name || renderId(entityId)}</div>`}
+                    ${entity?.name ? html`<div class="console-muted">${renderId(entityId)}</div>` : nothing}
                     ${contact.observed_entity_id &&
                     contact.canonical_entity_id &&
                     contact.observed_entity_id !== contact.canonical_entity_id
-                      ? html`<div class="console-muted console-mono" style="font-size: var(--console-text-xs);">observed ${truncateId(contact.observed_entity_id, 18)}</div>`
+                      ? html`<div class="console-muted console-mono" style="font-size: var(--console-text-xs);">observed ${renderId(contact.observed_entity_id)}</div>`
                       : nothing}
                   `;
                 })()}
@@ -444,7 +407,7 @@ function renderEntityDetailPanel(props: IdentityPageProps) {
             <div>
               <div class="console-label" style="margin-bottom: var(--console-space-2);">Matching channels</div>
               ${renderConsoleTable({
-                headers: ["Platform", "Channel", "Address", "Connection", "Channel ID"],
+                headers: ["Platform", "Address", "Label", "Context", "Connection · Channel ID"],
                 rows: renderChannelRows(relatedChannels),
                 empty: "No current channels match this entity's linked contact identifiers.",
                 loading: false,
@@ -478,23 +441,19 @@ function renderEntitiesTab(props: IdentityPageProps) {
     (entity) => html`
       <tr
         @click=${() => props.onEntitySelect(entity.id)}
-        style=${[
-          "cursor: pointer;",
-          props.selectedEntityId === entity.id
-            ? "background: rgba(59, 130, 246, 0.08);"
-            : "",
-        ].join(" ")}
+        tabindex="0" @keydown=${activateTableRow}
+        class="console-table-row--interactive ${props.selectedEntityId === entity.id ? "console-table-row--selected" : ""}"
       >
-        <td><span class="console-mono">${truncateId(entity.id)}</span></td>
+        <td class="console-cell-id">${renderId(entity.id)}</td>
         <td><span class="console-strong">${entity.name || html`<span class="console-faint">--</span>`}</span></td>
         <td>${entity.type || html`<span class="console-faint">--</span>`}</td>
         <td>${entity.origin || html`<span class="console-faint">--</span>`}</td>
-        <td>
+        <td class="console-cell-status">
           ${entity.is_user ? html`<span class="console-badge console-badge--info">user</span>` : nothing}
           ${entity.is_agent ? html`<span class="console-badge console-badge--success">agent</span>` : nothing}
           ${!entity.is_user && !entity.is_agent ? html`<span class="console-faint">--</span>` : nothing}
         </td>
-        <td><span class="console-muted">${formatDate(entity.created_at)}</span></td>
+        <td class="console-cell-num" data-align="right"><span class="console-muted">${formatDate(entity.created_at)}</span></td>
       </tr>
     `,
   );
@@ -502,15 +461,13 @@ function renderEntitiesTab(props: IdentityPageProps) {
   return html`
     ${renderSectionHeader("Entities", "Canonical identity graph — contacts, channels, and linking evidence", props)}
     ${renderSearchBar("Search entities by name or ID...")}
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      ${renderConsoleTable({
-        headers: ["Entity ID", "Name", "Type", "Origin", "Flags", "Created"],
-        rows,
-        empty: "No entities found. Connect adapters to start building the identity graph.",
-        loading: props.loading,
-        error: props.error,
-      })}
-    </div>
+    ${renderConsoleTable({
+      headers: ["Entity ID", "Name", "Type", "Origin", "Flags", numeric("Created")],
+      rows,
+      empty: "No entities found. Connect adapters to start building the identity graph.",
+      loading: props.loading,
+      error: props.error,
+    })}
   `;
 }
 
@@ -519,18 +476,16 @@ function renderContactsTab(props: IdentityPageProps) {
   return html`
     ${renderSectionHeader("Contacts", "Resolved contacts across adapters and origins", props)}
     ${renderSearchBar("Search contacts...")}
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      ${renderConsoleTable({
-        headers: ["Identifier", "Platform", "Entity", "Origin"],
-        rows: renderContactRows(props.contacts, {
-          entitiesById,
-          onEntitySelect: props.onEntitySelect,
-        }),
-        empty: "No contacts resolved yet.",
-        loading: props.loading,
-        error: props.error,
-      })}
-    </div>
+    ${renderConsoleTable({
+      headers: ["Identifier", "Platform", "Entity", "Origin"],
+      rows: renderContactRows(props.contacts, {
+        entitiesById,
+        onEntitySelect: props.onEntitySelect,
+      }),
+      empty: "No contacts resolved yet.",
+      loading: props.loading,
+      error: props.error,
+    })}
   `;
 }
 
@@ -562,13 +517,13 @@ function renderChannelRows(channels: IdentityPageProps["channels"]) {
   return channels.map(
     (channel) => html`
       <tr>
-        <td>${platformBadge(channel.platform)}</td>
+        <td class="console-cell-status">${platformBadge(channel.platform)}</td>
         <td>
-          <div class="console-strong console-mono" style="font-size: var(--console-text-xs);">
-            ${channelAddressLabel(channel)}
+          <div class="console-cell-code console-strong console-mono" style="font-size: var(--console-text-xs);">
+            ${renderAddress(channelAddressLabel(channel))}
           </div>
           ${channel.thread_id && channel.thread_id !== channelAddressLabel(channel)
-            ? html`<div class="console-muted console-mono" style="font-size: var(--console-text-xs);">${channel.thread_id}</div>`
+            ? html`<div class="console-cell-code console-muted console-mono" style="font-size: var(--console-text-xs);">${renderAddress(channel.thread_id)}</div>`
             : nothing}
         </td>
         <td>
@@ -584,8 +539,8 @@ function renderChannelRows(channels: IdentityPageProps["channels"]) {
           ${!channelSecondaryLabel(channel) ? html`<span class="console-faint">--</span>` : nothing}
         </td>
         <td>
-          <div class="console-mono">${truncateId(channel.connection_id, 18)}</div>
-          <div class="console-faint console-mono" style="font-size: var(--console-text-xs);">${truncateId(channel.id, 18)}</div>
+          <div class="console-mono">${renderId(channel.connection_id)}</div>
+          <div class="console-faint console-mono" style="font-size: var(--console-text-xs);">${renderId(channel.id)}</div>
         </td>
       </tr>
     `,
@@ -596,15 +551,13 @@ function renderChannelsTab(props: IdentityPageProps) {
   return html`
     ${renderSectionHeader("Channels", "Canonical channel directory and addressability", props)}
     ${renderSearchBar("Search channels...")}
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      ${renderConsoleTable({
-        headers: ["Platform", "Address", "Label", "Context", "Connection · Channel ID"],
-        rows: renderChannelRows(props.channels),
-        empty: "No channels found.",
-        loading: props.loading,
-        error: props.error,
-      })}
-    </div>
+    ${renderConsoleTable({
+      headers: ["Platform", "Address", "Label", "Context", "Connection · Channel ID"],
+      rows: renderChannelRows(props.channels),
+      empty: "No channels found.",
+      loading: props.loading,
+      error: props.error,
+    })}
   `;
 }
 
@@ -717,14 +670,14 @@ function renderGroupDetailPanel(props: IdentityPageProps) {
                     ${member.entity_id
                       ? html`
                           <button class="console-link-button" @click=${() => props.onEntitySelect(member.entity_id!)}>
-                            ${member.entity_name || member.entity_id}
+                            ${member.entity_name || renderId(member.entity_id)}
                           </button>
                         `
                       : html`<span class="console-strong">${member.entity_name || html`<span class="console-faint">--</span>`}</span>`}
                   </td>
                   <td>${member.entity_type || html`<span class="console-faint">--</span>`}</td>
                   <td>${member.role || html`<span class="console-faint">--</span>`}</td>
-                  <td><span class="console-mono">${truncateId(member.entity_id, 24)}</span></td>
+                  <td class="console-cell-id">${renderId(member.entity_id)}</td>
                 </tr>
               `,
             ),
@@ -758,17 +711,13 @@ function renderGroupsTab(props: IdentityPageProps) {
     (group) => html`
       <tr
         @click=${() => props.onGroupSelect(group.id)}
-        style=${[
-          "cursor: pointer;",
-          props.selectedGroupId === group.id
-            ? "background: rgba(59, 130, 246, 0.08);"
-            : "",
-        ].join(" ")}
+        tabindex="0" @keydown=${activateTableRow}
+        class="console-table-row--interactive ${props.selectedGroupId === group.id ? "console-table-row--selected" : ""}"
       >
         <td><span class="console-strong">${group.name || html`<span class="console-faint">Unnamed</span>`}</span></td>
-        <td>${group.member_count ?? 0}</td>
-        <td><span class="console-mono">${group.parent_group_id ? truncateId(group.parent_group_id) : html`<span class="console-faint">--</span>`}</span></td>
-        <td><span class="console-muted">${group.description || html`<span class="console-faint">--</span>`}</span></td>
+        <td class="console-cell-num" data-align="right">${group.member_count ?? 0}</td>
+        <td class="console-cell-id">${renderId(group.parent_group_id)}</td>
+        <td class="console-cell-prose"><span class="console-muted">${group.description || html`<span class="console-faint">--</span>`}</span></td>
       </tr>
     `,
   );
@@ -776,15 +725,13 @@ function renderGroupsTab(props: IdentityPageProps) {
   return html`
     ${renderSectionHeader("Groups", "Operator-managed group structure and membership", props)}
     ${renderSearchBar("Search groups...")}
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      ${renderConsoleTable({
-        headers: ["Name", "Members", "Parent", "Description"],
-        rows,
-        empty: "No groups configured.",
-        loading: props.loading,
-        error: props.error,
-      })}
-    </div>
+    ${renderConsoleTable({
+      headers: ["Name", numeric("Members"), "Parent", "Description"],
+      rows,
+      empty: "No groups configured.",
+      loading: props.loading,
+      error: props.error,
+    })}
   `;
 }
 
@@ -806,10 +753,10 @@ function renderPoliciesTab(props: IdentityPageProps) {
     (policy) => html`
       <tr>
         <td><span class="console-strong">${policy.name || html`<span class="console-faint">Unnamed</span>`}</span></td>
-        <td>${effectBadge(policy.effect)}</td>
-        <td>${policy.priority ?? html`<span class="console-faint">--</span>`}</td>
-        <td>${enabledDot(policy.enabled)}</td>
-        <td>
+        <td class="console-cell-status">${effectBadge(policy.effect)}</td>
+        <td class="console-cell-num" data-align="right">${policy.priority ?? html`<span class="console-faint">--</span>`}</td>
+        <td class="console-cell-status">${enabledDot(policy.enabled)}</td>
+        <td class="console-cell-status">
           ${policy.is_builtin
             ? html`<span class="console-badge console-badge--neutral">built-in</span>`
             : html`<span class="console-faint">custom</span>`}
@@ -821,15 +768,13 @@ function renderPoliciesTab(props: IdentityPageProps) {
   return html`
     ${renderSectionHeader("Policies", "Active grants, effects, and runtime policy ordering", props)}
     ${renderSearchBar("Search policies...")}
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      ${renderConsoleTable({
-        headers: ["Name", "Effect", "Priority", "Enabled", "Built-in"],
-        rows,
-        empty: "No policies found.",
-        loading: props.loading,
-        error: props.error,
-      })}
-    </div>
+    ${renderConsoleTable({
+      headers: ["Name", "Effect", numeric("Priority"), "Enabled", "Built-in"],
+      rows,
+      empty: "No policies found.",
+      loading: props.loading,
+      error: props.error,
+    })}
   `;
 }
 
@@ -852,9 +797,9 @@ function renderMergeCard(
     <div class="console-card" style="border: 1px solid var(--console-border, rgba(255,255,255,0.08)); margin-bottom: var(--console-space-3);">
       <div class="console-row-between" style="margin-bottom: var(--console-space-3);">
         <div class="console-row" style="gap: var(--console-space-3); flex-wrap: wrap;">
-          <span class="console-mono">${truncateId(candidate.source_entity_id, 16)}</span>
+          <span class="console-mono">${renderId(candidate.source_entity_id)}</span>
           <span style="color: var(--console-text-muted);">→</span>
-          <span class="console-mono">${truncateId(candidate.target_entity_id, 16)}</span>
+          <span class="console-mono">${renderId(candidate.target_entity_id)}</span>
         </div>
         ${confidenceBadge(candidate.confidence)}
       </div>
