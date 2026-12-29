@@ -184,39 +184,45 @@ function parsePayload(payloadText: string): Record<string, unknown> | undefined 
   return parsed as Record<string, unknown>;
 }
 
-function normalizeAdapterConnections(
-  payload: AdapterConnectionsResult | undefined,
-): AdapterConnectionIdentity[] {
+type AdapterInventory = Map<string, AdapterConnectionIdentity[]>;
+
+function indexAdapterConnections(payload: AdapterConnectionsResult | undefined): AdapterInventory {
+  const inventory: AdapterInventory = new Map();
   if (!Array.isArray(payload?.connections)) {
-    return [];
+    return inventory;
   }
-  return payload.connections
-    .map((entry) => {
-      const id =
-        typeof entry?.connectionId === "string" && entry.connectionId.trim()
-          ? entry.connectionId.trim()
-          : typeof entry?.id === "string"
-            ? entry.id.trim()
-            : "";
-      if (!id) {
-        return null;
+  for (const entry of payload.connections) {
+    const id =
+      (typeof entry?.connectionId === "string" && entry.connectionId.trim()) ||
+      (typeof entry?.id === "string" && entry.id.trim());
+    if (!id) continue;
+    // Only exact IDs match, so insertion order preserves the old stable sort's ties.
+    const matches = inventory.get(id) ?? [];
+    matches.push({
+      id,
+      displayName: typeof entry.display_name === "string" ? entry.display_name.trim() || null : null,
+      credentialRef: typeof entry.credential_ref === "string" ? entry.credential_ref.trim() || null : null,
+      status: typeof entry.status === "string" ? entry.status.trim() || null : null,
+    });
+    inventory.set(id, matches);
+  }
+  return inventory;
+}
+
+const HYDRATION_CONCURRENCY = 8;
+
+async function runHydrationReads(reads: Array<() => Promise<void>>): Promise<void> {
+  const pending = reads.values();
+  async function worker() {
+    for (const read of pending) {
+      try {
+        await read();
+      } catch {
+        // Leave this inventory empty or status unknown and continue the other reads.
       }
-      return {
-        id,
-        displayName:
-          typeof entry?.display_name === "string" && entry.display_name.trim()
-            ? entry.display_name.trim()
-            : null,
-        credentialRef:
-          typeof entry?.credential_ref === "string" && entry.credential_ref.trim()
-            ? entry.credential_ref.trim()
-            : null,
-        status:
-          typeof entry?.status === "string" && entry.status.trim() ? entry.status.trim() : null,
-      } satisfies AdapterConnectionIdentity;
-    })
-    .filter((entry): entry is AdapterConnectionIdentity => Boolean(entry))
-    .sort((a, b) => a.id.localeCompare(b.id));
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(HYDRATION_CONCURRENCY, reads.length) }, worker));
 }
 
 export function selectionKey(entry: AdapterConnectionEntry): string {
@@ -360,26 +366,31 @@ export async function loadIntegrations(state: IntegrationsState): Promise<void> 
     const entries = (Array.isArray(result.connections) ? result.connections : [])
       .filter((entry) => trimOrEmpty(entry.adapter))
       .sort((a, b) => a.name.localeCompare(b.name) || a.connectionId.localeCompare(b.connectionId));
-    const inventory = new Map<string, Promise<AdapterConnectionIdentity[]>>();
-    for (const { adapter } of entries) {
-      if (!inventory.has(adapter)) {
-        inventory.set(adapter, client.request<AdapterConnectionsResult>(
+    const inventories = new Map<string, AdapterInventory>();
+    const statuses: (LiveSync | undefined)[] = [];
+    const reads: Array<() => Promise<void>> = [];
+    for (const adapter of new Set(entries.map((entry) => entry.adapter))) {
+      reads.push(async () => {
+        const payload = await client.request<AdapterConnectionsResult>(
           "adapter.connections.list", { adapter },
-        ).then(normalizeAdapterConnections).catch(() => []));
-      }
+        );
+        inventories.set(adapter, indexAdapterConnections(payload));
+      });
     }
-    const next = await Promise.all(entries.map(async (entry) => {
-      const { adapter, connectionId } = entry;
-      const live_sync = connectionId
-        ? await client.request<AdapterConnectionsLivesyncResult>(
-            "adapters.connections.livesync.status", { connectionId },
-          ).then((status) => readLiveSync(status, connectionId)).catch(() => undefined)
-        : undefined;
-      return {
-        ...entry,
-        connections: (await inventory.get(adapter))?.filter((item) => item.id === connectionId),
-        live_sync,
-      };
+    entries.forEach(({ connectionId }, index) => {
+      if (!connectionId) return;
+      reads.push(async () => {
+        const status = await client.request<AdapterConnectionsLivesyncResult>(
+          "adapters.connections.livesync.status", { connectionId },
+        );
+        statuses[index] = readLiveSync(status, connectionId);
+      });
+    });
+    await runHydrationReads(reads);
+    const next = entries.map((entry, index) => ({
+      ...entry,
+      connections: inventories.get(entry.adapter)?.get(entry.connectionId) ?? [],
+      live_sync: statuses[index],
     }));
     state.integrationsAdapters = next;
     if (!selectedAdapterEntry(state)) {
