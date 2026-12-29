@@ -84,6 +84,8 @@
   --console-bg: #0A0A0A;
   --console-bg-raised: #0F0F0F;
   --console-bg-card: #161616;
+  --console-table-header: #9CA3AF;
+  --console-row-selected: rgba(212, 168, 67, 0.14);
   --console-bg-card-hover: #1C1C1C;
   --console-bg-input: #161616;
   --console-bg-overlay: rgba(0, 0, 0, 0.65);
@@ -109,6 +111,8 @@
   --console-bg: #FFFFFF;
   --console-bg-raised: #FAFAFA;
   --console-bg-card: #F7F7F7;
+  --console-table-header: #475569;
+  --console-row-selected: rgba(212, 168, 67, 0.12);
   --console-bg-card-hover: #F0F0F0;
   --console-bg-input: #FFFFFF;
   --console-bg-overlay: rgba(0, 0, 0, 0.4);

@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import { numeric, renderConsoleTable, renderId, renderCode } from "../components/table.ts";
 import { icons } from "../../ui/icons.ts";
 
 // ─── Types ────────────────────────────────────────────────────────────
@@ -56,16 +57,6 @@ export type JobsPageProps = {
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
-function renderTableHead(...labels: string[]) {
-  return html`
-    <thead>
-      <tr>
-        ${labels.map((label) => html`<th>${label}</th>`)}
-      </tr>
-    </thead>
-  `;
-}
-
 function fmtTimestamp(ms: number | undefined | null): string {
   if (ms == null) return "—";
   return new Date(ms).toLocaleString();
@@ -80,10 +71,6 @@ function fmtDuration(ms: number | undefined | null): string {
   if (m < 60) return `${m.toFixed(1)}m`;
   const h = m / 60;
   return `${h.toFixed(1)}h`;
-}
-
-function shortId(id: string): string {
-  return id.length > 12 ? id.slice(0, 12) + "…" : id;
 }
 
 // ─── Status badges ────────────────────────────────────────────────────
@@ -108,7 +95,7 @@ function renderRunStatusBadge(status: string) {
 }
 
 function renderTriggerLabel(trigger: string) {
-  return html`<span class="console-badge console-badge--neutral" style="font-size: var(--console-text-2xs);">${trigger}</span>`;
+  return html`<span class="console-badge console-badge--neutral">${trigger}</span>`;
 }
 
 // ─── Tab bar ──────────────────────────────────────────────────────────
@@ -173,63 +160,39 @@ function renderOverview(props: JobsPageProps) {
 
     <!-- Recent Runs -->
     <div class="console-section-label" style="margin-bottom: var(--console-space-3);">Recent Runs</div>
-    <div class="console-card" style="padding: 0; overflow: hidden; margin-bottom: var(--console-space-6);">
-      <table class="console-table">
-        ${renderTableHead("ID", "Job", "Status", "Trigger", "Started", "Duration")}
-        <tbody>
-          ${recentRuns.length === 0
-            ? html`
-                <tr>
-                  <td colspan="6" style="text-align: center; padding: var(--console-space-6);">
-                    <span class="console-muted" style="font-size: var(--console-text-xs);">No recent runs.</span>
-                  </td>
-                </tr>
-              `
-            : recentRuns.map(
-                (r) => html`
-                  <tr>
-                    <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${shortId(r.id)}</td>
-                    <td>${r.jobId}</td>
-                    <td>${renderRunStatusBadge(r.status)}</td>
-                    <td>${renderTriggerLabel(r.trigger)}</td>
-                    <td style="font-size: var(--console-text-xs);">${fmtTimestamp(r.startedAt)}</td>
-                    <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${fmtDuration(r.durationMs)}</td>
-                  </tr>
-                `,
-              )
-          }
-        </tbody>
-      </table>
-    </div>
+    ${renderConsoleTable({
+      headers: ["ID", "Job", "Status", "Trigger", numeric("Started"), numeric("Duration")],
+      empty: "No recent runs.",
+      rows: recentRuns.map(
+        (r) => html`
+          <tr>
+            <td class="console-cell-id">${renderId(r.id)}</td>
+            <td class="console-cell-code">${renderCode(r.jobId)}</td>
+            <td class="console-cell-status">${renderRunStatusBadge(r.status)}</td>
+            <td class="console-cell-status">${renderTriggerLabel(r.trigger)}</td>
+            <td class="console-cell-num" data-align="right">${fmtTimestamp(r.startedAt)}</td>
+            <td class="console-cell-num" data-align="right">${fmtDuration(r.durationMs)}</td>
+          </tr>
+        `,
+      ),
+    })}
 
     <!-- Active Schedules -->
     <div class="console-section-label" style="margin-bottom: var(--console-space-3);">Active Schedules</div>
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      <table class="console-table">
-        ${renderTableHead("Name", "Job", "Cron", "Next Run")}
-        <tbody>
-          ${upcomingSchedules.length === 0
-            ? html`
-                <tr>
-                  <td colspan="4" style="text-align: center; padding: var(--console-space-6);">
-                    <span class="console-muted" style="font-size: var(--console-text-xs);">No active schedules.</span>
-                  </td>
-                </tr>
-              `
-            : upcomingSchedules.map(
-                (s) => html`
-                  <tr>
-                    <td>${s.name}</td>
-                    <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${s.jobId}</td>
-                    <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${s.cron}</td>
-                    <td style="font-size: var(--console-text-xs);">${fmtTimestamp(s.nextRunAt)}</td>
-                  </tr>
-                `,
-              )
-          }
-        </tbody>
-      </table>
-    </div>
+    ${renderConsoleTable({
+      headers: ["Name", "Job", "Cron", numeric("Next Run")],
+      empty: "No active schedules.",
+      rows: upcomingSchedules.map(
+        (s) => html`
+          <tr>
+            <td>${s.name}</td>
+            <td class="console-cell-code">${renderCode(s.jobId)}</td>
+            <td class="console-cell-code">${renderCode(s.cron)}</td>
+            <td class="console-cell-num" data-align="right">${fmtTimestamp(s.nextRunAt)}</td>
+          </tr>
+        `,
+      ),
+    })}
   `;
 }
 
@@ -258,30 +221,24 @@ function renderDefinitions(props: JobsPageProps) {
               </div>
             </div>
           `
-        : html`
-            <div class="console-card" style="padding: 0; overflow: hidden;">
-              <table class="console-table">
-                ${renderTableHead("Name", "Description", "Created", "Actions")}
-                <tbody>
-                  ${props.definitions.map(
-                    (d) => html`
-                      <tr>
-                        <td>
-                          <div class="console-strong">${d.name}</div>
-                          <div class="console-muted" style="font-size: var(--console-text-2xs); font-family: var(--console-font-mono);">${shortId(d.id)}</div>
-                        </td>
-                        <td class="console-muted" style="font-size: var(--console-text-xs);">${d.description || "—"}</td>
-                        <td style="font-size: var(--console-text-xs);">${fmtTimestamp(d.createdAt)}</td>
-                        <td>
-                          <button class="console-btn console-btn--secondary console-btn--sm">View</button>
-                        </td>
-                      </tr>
-                    `,
-                  )}
-                </tbody>
-              </table>
-            </div>
-          `
+        : renderConsoleTable({
+            headers: ["Name", "Description", numeric("Created"), "Actions"],
+            rows: props.definitions.map(
+              (d) => html`
+                <tr>
+                  <td>
+                    <div class="console-strong">${d.name}</div>
+                    <div class="console-muted">${renderId(d.id)}</div>
+                  </td>
+                  <td class="console-cell-prose">${d.description || "—"}</td>
+                  <td class="console-cell-num" data-align="right">${fmtTimestamp(d.createdAt)}</td>
+                  <td>
+                    <button class="console-btn console-btn--secondary console-btn--sm">View</button>
+                  </td>
+                </tr>
+              `,
+            ),
+          })
     }
   `;
 }
@@ -319,28 +276,22 @@ function renderQueue(props: JobsPageProps) {
               </div>
             </div>
           `
-        : html`
-            <div class="console-card" style="padding: 0; overflow: hidden;">
-              <table class="console-table">
-                ${renderTableHead("ID", "Job", "State", "Priority", "Queued At", "Leased Until", "Attempts")}
-                <tbody>
-                  ${filtered.map(
-                    (q) => html`
-                      <tr>
-                        <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${shortId(q.id)}</td>
-                        <td>${q.jobId}</td>
-                        <td>${renderQueueStateBadge(q.state)}</td>
-                        <td style="font-family: var(--console-font-mono);">${q.priority}</td>
-                        <td style="font-size: var(--console-text-xs);">${fmtTimestamp(q.queuedAt)}</td>
-                        <td style="font-size: var(--console-text-xs);">${fmtTimestamp(q.leasedUntil)}</td>
-                        <td style="font-family: var(--console-font-mono);">${q.attempts}</td>
-                      </tr>
-                    `,
-                  )}
-                </tbody>
-              </table>
-            </div>
-          `
+        : renderConsoleTable({
+            headers: ["ID", "Job", "State", numeric("Priority"), numeric("Queued At"), numeric("Leased Until"), numeric("Attempts")],
+            rows: filtered.map(
+              (q) => html`
+                <tr>
+                  <td class="console-cell-id">${renderId(q.id)}</td>
+                  <td class="console-cell-code">${renderCode(q.jobId)}</td>
+                  <td class="console-cell-status">${renderQueueStateBadge(q.state)}</td>
+                  <td class="console-cell-num" data-align="right">${q.priority}</td>
+                  <td class="console-cell-num" data-align="right">${fmtTimestamp(q.queuedAt)}</td>
+                  <td class="console-cell-num" data-align="right">${fmtTimestamp(q.leasedUntil)}</td>
+                  <td class="console-cell-num" data-align="right">${q.attempts}</td>
+                </tr>
+              `,
+            ),
+          })
     }
   `;
 }
@@ -371,30 +322,22 @@ function renderRuns(props: JobsPageProps) {
               </div>
             </div>
           `
-        : html`
-            <div class="console-card" style="padding: 0; overflow: hidden;">
-              <table class="console-table">
-                ${renderTableHead("Run ID", "Job", "Trigger", "Status", "Started", "Duration", "Output")}
-                <tbody>
-                  ${sortedRuns.map(
-                    (r) => html`
-                      <tr>
-                        <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${shortId(r.id)}</td>
-                        <td>${r.jobId}</td>
-                        <td>${renderTriggerLabel(r.trigger)}</td>
-                        <td>${renderRunStatusBadge(r.status)}</td>
-                        <td style="font-size: var(--console-text-xs);">${fmtTimestamp(r.startedAt)}</td>
-                        <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${fmtDuration(r.durationMs)}</td>
-                        <td class="console-muted" style="font-size: var(--console-text-2xs); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                          ${r.output || "—"}
-                        </td>
-                      </tr>
-                    `,
-                  )}
-                </tbody>
-              </table>
-            </div>
-          `
+        : renderConsoleTable({
+            headers: ["Run ID", "Job", "Trigger", "Status", numeric("Started"), numeric("Duration"), "Output"],
+            rows: sortedRuns.map(
+              (r) => html`
+                <tr>
+                  <td class="console-cell-id">${renderId(r.id)}</td>
+                  <td class="console-cell-code">${renderCode(r.jobId)}</td>
+                  <td class="console-cell-status">${renderTriggerLabel(r.trigger)}</td>
+                  <td class="console-cell-status">${renderRunStatusBadge(r.status)}</td>
+                  <td class="console-cell-num" data-align="right">${fmtTimestamp(r.startedAt)}</td>
+                  <td class="console-cell-num" data-align="right">${fmtDuration(r.durationMs)}</td>
+                  <td class="console-cell-prose">${r.output || "—"}</td>
+                </tr>
+              `,
+            ),
+          })
     }
   `;
 }
@@ -422,38 +365,32 @@ function renderSchedules(props: JobsPageProps) {
               </div>
             </div>
           `
-        : html`
-            <div class="console-card" style="padding: 0; overflow: hidden;">
-              <table class="console-table">
-                ${renderTableHead("Name", "Job", "Cron", "Next Run", "Last Run", "Enabled", "Actions")}
-                <tbody>
-                  ${props.schedules.map(
-                    (s) => html`
-                      <tr>
-                        <td class="console-strong">${s.name}</td>
-                        <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${s.jobId}</td>
-                        <td style="font-family: var(--console-font-mono); font-size: var(--console-text-xs);">${s.cron}</td>
-                        <td style="font-size: var(--console-text-xs);">${fmtTimestamp(s.nextRunAt)}</td>
-                        <td style="font-size: var(--console-text-xs);">${fmtTimestamp(s.lastRunAt)}</td>
-                        <td>
-                          <button
-                            class="console-btn console-btn--sm ${s.enabled ? "console-btn--primary" : "console-btn--secondary"}"
-                            @click=${() => props.onScheduleToggle(s.id, !s.enabled)}
-                          >${s.enabled ? "On" : "Off"}</button>
-                        </td>
-                        <td>
-                          <div class="console-row" style="gap: var(--console-space-1);">
-                            <button class="console-btn console-btn--secondary console-btn--sm" @click=${() => props.onScheduleRun(s.id)}>Run Now</button>
-                            <button class="console-btn console-btn--secondary console-btn--sm" @click=${() => props.onScheduleRemove(s.id)}>Delete</button>
-                          </div>
-                        </td>
-                      </tr>
-                    `,
-                  )}
-                </tbody>
-              </table>
-            </div>
-          `
+        : renderConsoleTable({
+            headers: ["Name", "Job", "Cron", numeric("Next Run"), numeric("Last Run"), "Enabled", "Actions"],
+            rows: props.schedules.map(
+              (s) => html`
+                <tr>
+                  <td class="console-strong">${s.name}</td>
+                  <td class="console-cell-code">${renderCode(s.jobId)}</td>
+                  <td class="console-cell-code">${renderCode(s.cron)}</td>
+                  <td class="console-cell-num" data-align="right">${fmtTimestamp(s.nextRunAt)}</td>
+                  <td class="console-cell-num" data-align="right">${fmtTimestamp(s.lastRunAt)}</td>
+                  <td>
+                    <button
+                      class="console-btn console-btn--sm ${s.enabled ? "console-btn--primary" : "console-btn--secondary"}"
+                      @click=${() => props.onScheduleToggle(s.id, !s.enabled)}
+                    >${s.enabled ? "On" : "Off"}</button>
+                  </td>
+                  <td>
+                    <div class="console-row" style="gap: var(--console-space-1);">
+                      <button class="console-btn console-btn--secondary console-btn--sm" @click=${() => props.onScheduleRun(s.id)}>Run Now</button>
+                      <button class="console-btn console-btn--secondary console-btn--sm" @click=${() => props.onScheduleRemove(s.id)}>Delete</button>
+                    </div>
+                  </td>
+                </tr>
+              `,
+            ),
+          })
     }
   `;
 }

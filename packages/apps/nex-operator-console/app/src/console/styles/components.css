@@ -115,7 +115,8 @@
 /* ─── Cards ───────────────────────────────────────────────────────── */
 /* Reference: subtle border, ~10px radius, darker bg than page */
 
-.console-card {
+.console-card,
+.console-table-card {
   background: var(--console-bg-card);
   border: 1px solid var(--console-border);
   border-radius: var(--console-radius-lg);
@@ -228,38 +229,141 @@
 }
 
 /* ─── Data Table ──────────────────────────────────────────────────── */
-/* Reference image 34: compact rows, alternating subtle bg, small text */
+
+.console-table-card {
+  padding: 0;
+  position: relative;
+  min-width: 0;
+  container-type: inline-size;
+  timeline-scope: --table-scroll;
+}
+
+.console-table-card + .console-section-label { margin-top: var(--console-space-6); }
+.console-table-notice, .console-table-card > [role="alert"] {
+  padding: var(--console-space-6);
+  text-align: center;
+}
+
+.console-table-wrap {
+  overflow-x: auto;
+  position: relative;
+  max-width: 100%;
+  border-radius: inherit;
+  scroll-timeline: --table-scroll inline;
+}
+
+/* The timeline is inactive on a fitting table. The fade and shadow track the
+   two ends independently, including after content changes or pane resizes. */
+.console-table-card:has(.console-table-wrap)::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 5;
+  width: 24px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--console-bg-card));
+  opacity: 0;
+  animation: console-table-fade linear both;
+  animation-timeline: --table-scroll;
+}
+
+@keyframes console-table-fade {
+  0%, 99% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes console-table-shadow {
+  0% { box-shadow: none; }
+  1%, 100% { box-shadow: 6px 0 8px -6px rgb(0 0 0 / 45%); }
+}
 
 .console-table {
+  --cell-pad: 12px;
+  --cell-seam: 16px;
   width: 100%;
-  border-collapse: collapse;
-  font-size: var(--console-text-xs);
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.console-table :is(th, td) {
+  padding: 9px var(--cell-pad);
+  border-bottom: 1px solid var(--console-border);
+  background-color: var(--console-bg-card);
 }
 
 .console-table th {
-  text-align: left;
-  padding: 8px 12px;
-  font-weight: var(--console-weight-medium);
-  color: var(--console-text-faint);
-  font-size: var(--console-text-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  border-bottom: 1px solid var(--console-border);
+  text-align: start;
+  font-weight: var(--console-weight-semibold);
+  color: var(--console-table-header);
+  font-size: 11.5px;
+  white-space: normal;
+  text-wrap: balance;
+  vertical-align: bottom;
+  line-height: 1.28;
 }
 
-.console-table td {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--console-border);
-  color: var(--console-text);
-  vertical-align: middle;
+.console-table [data-align="right"] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
-.console-table tbody tr:nth-child(even) td {
-  background: var(--console-bg-raised);
+.console-table [data-align="right"]:has(+ :is(th, td):not([data-align="right"])) {
+  padding-right: var(--cell-seam);
 }
 
-.console-table tbody tr:hover td {
-  background: var(--console-bg-card-hover);
+.console-table [data-align="right"] + :is(th, td):not([data-align="right"]) {
+  padding-left: var(--cell-seam);
+}
+
+.console-table td.console-cell-num,
+.console-cell-id,
+.console-cell-status {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-cell-id, .console-cell-code { font-family: var(--console-font-mono); }
+.console-table .console-cell-code { min-width: 13ch; }
+.console-table .console-cell-prose { min-width: 22ch; overflow-wrap: break-word; }
+.console-table :is(.console-badge, .console-btn--sm, .console-mono) { font-size: 11.5px; }
+.console-table :is(.console-muted, .console-faint) { color: var(--console-table-header); }
+
+.console-table .console-table-detail { padding: 0; }
+.console-table-detail .console-code-block {
+  margin: 0;
+  max-height: 320px;
+  max-width: calc(100cqi - 32px);
+  font-size: 12px;
+}
+
+.console-table tbody tr:nth-child(even) td { background-color: var(--console-bg-raised); }
+.console-table tbody tr:hover td { background-color: var(--console-bg-card-hover); }
+.console-table tbody tr:last-child td { border-bottom: 0; }
+.console-table-row--interactive { cursor: pointer; }
+.console-table-row--interactive:focus-visible td {
+  outline: 1px solid var(--console-gold);
+  outline-offset: -1px;
+}
+.console-table tbody tr.console-table-row--selected td {
+  background-color: var(--console-bg-card);
+  background-image: linear-gradient(var(--console-row-selected), var(--console-row-selected));
+}
+
+.console-table--sticky-col0 :is(th, td):first-child:not([colspan]) {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  animation: console-table-shadow linear both;
+  animation-timeline: --table-scroll;
+}
+.console-table--sticky-col0 th:first-child:not([colspan]) { z-index: 4; }
+
+@container (max-width: 600px) {
+  .console-table { --cell-pad: 8px; --cell-seam: 11px; }
+  .console-table :is(th, td) { padding-block: 6px; }
 }
 
 /* ─── Filter Bar ──────────────────────────────────────────────────── */
@@ -483,12 +587,6 @@
 .console-icon-btn:focus-visible {
   outline: 2px solid var(--console-border-strong);
   outline-offset: 1px;
-}
-
-/* ─── Table row hover ─────────────────────────────────────────────── */
-
-.console-table tbody tr {
-  transition: background 100ms ease;
 }
 
 /* ─── Modal backdrop fade ─────────────────────────────────────────── */

@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import { activateTableRow, numeric, renderConsoleTable, renderId, renderCode } from "../components/table.ts";
 import type { TemplateResult } from "lit";
 import { renderPlatformIcon } from "../components/platform-icons.ts";
 import { renderSubTabs } from "../navigation.js";
@@ -55,11 +56,6 @@ export type RecordsPageProps = {
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
-function truncate(str: string, len: number): string {
-  if (!str) return "--";
-  return str.length > len ? str.slice(0, len) + "\u2026" : str;
-}
-
 function formatTimestamp(ts: number): string {
   if (!ts) return "--";
   const now = Date.now();
@@ -93,28 +89,6 @@ function renderNotice(message: string) {
   return html`
     <div style="padding: var(--console-space-8); text-align: center;">
       <span class="console-muted">${message}</span>
-    </div>
-  `;
-}
-
-function renderConsoleTable(opts: {
-  headers: string[];
-  rows: TemplateResult[];
-  empty: string;
-  loading: boolean;
-}) {
-  if (opts.loading) {
-    return renderNotice("Loading\u2026");
-  }
-  if (opts.rows.length === 0) {
-    return renderNotice(opts.empty);
-  }
-  return html`
-    <div class="console-table-wrap">
-      <table class="console-table">
-        <thead><tr>${opts.headers.map((h) => html`<th>${h}</th>`)}</tr></thead>
-        <tbody>${opts.rows}</tbody>
-      </table>
     </div>
   `;
 }
@@ -174,10 +148,10 @@ function renderExpandedPayload(payload: unknown) {
   }
   return html`
     <tr>
-      <td colspan="6" style="padding: 0;">
+      <td colspan="6" class="console-table-detail">
         <div style="padding: var(--console-space-4); background: var(--console-bg-nav-pill, rgba(255,255,255,0.03));">
           <div class="console-section-label" style="margin-bottom: var(--console-space-2);">Record Payload</div>
-          <pre class="console-code-block" style="margin: 0; max-height: 320px; overflow: auto; font-size: var(--console-text-xs, 12px);">${formatted}</pre>
+          <pre class="console-code-block">${formatted}</pre>
         </div>
       </td>
     </tr>
@@ -217,20 +191,23 @@ function renderBrowseTab(props: RecordsPageProps) {
     const isExpanded = props.expandedRecordId === rec.id;
     rows.push(html`
       <tr
-        style="cursor: pointer;"
-        @click=${() => props.onRecordExpand(isExpanded ? null : rec.id)}
+        tabindex=${rec.payload == null ? nothing : "0"}
+        aria-expanded=${rec.payload == null ? nothing : String(isExpanded)}
+        @keydown=${rec.payload == null ? nothing : activateTableRow}
+        class=${rec.payload == null ? "" : "console-table-row--interactive" + (isExpanded ? " console-table-row--selected" : "")}
+        @click=${rec.payload == null ? nothing : () => props.onRecordExpand(isExpanded ? null : rec.id)}
       >
-        <td><span class="console-muted" style="font-size: var(--console-text-xs);">${formatTimestamp(rec.timestamp)}</span></td>
+        <td class="console-cell-num" data-align="right">${formatTimestamp(rec.timestamp)}</td>
         <td>
           <div style="display:flex; align-items:center; gap:6px;">
             ${renderPlatformIcon(rec.platform, 18)}
             <span>${rec.platform}</span>
           </div>
         </td>
-        <td><span class="console-muted" title="${rec.channel}">${truncate(rec.channel, 24)}</span></td>
-        <td><span class="console-mono" style="font-size: var(--console-text-xs);" title="${rec.recordId}">${truncate(rec.recordId, 16)}</span></td>
-        <td>${rec.type}</td>
-        <td><span class="console-faint" style="font-size: var(--console-text-xs);">${truncate(rec.preview, 60)}</span></td>
+        <td class="console-cell-code">${renderCode(rec.channel)}</td>
+        <td class="console-cell-id">${renderId(rec.recordId)}</td>
+        <td class="console-cell-code">${renderCode(rec.type)}</td>
+        <td class="console-cell-prose">${rec.preview || "—"}</td>
       </tr>
     `);
     if (isExpanded && rec.payload != null) {
@@ -243,14 +220,12 @@ function renderBrowseTab(props: RecordsPageProps) {
 
     ${renderFilterBar(props)}
 
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      ${renderConsoleTable({
-        headers: ["Time", "Platform", "Channel", "Record ID", "Type", "Preview"],
-        rows,
-        empty: "No records ingested yet. Records appear here when your connectors observe external data.",
-        loading: props.recordsLoading,
-      })}
-    </div>
+    ${renderConsoleTable({
+      headers: [numeric("Time"), "Platform", "Channel", "Record ID", "Type", "Preview"],
+      rows,
+      empty: "No records ingested yet. Records appear here when your connectors observe external data.",
+      loading: props.recordsLoading,
+    })}
 
     ${!props.recordsLoading && props.records.length > 0 ? renderPagination(props) : nothing}
   `;
@@ -261,18 +236,18 @@ function renderBrowseTab(props: RecordsPageProps) {
 function renderChannelsTab(props: RecordsPageProps) {
   const rows = props.channels.map(
     (ch) => html`
-      <tr style="cursor: pointer;" @click=${() => props.onChannelSelect(ch.id)}>
-        <td><span class="console-mono">${truncate(ch.id, 16)}</span></td>
+      <tr tabindex="0" @keydown=${activateTableRow} class="console-table-row--interactive" @click=${() => props.onChannelSelect(ch.id)}>
+        <td class="console-cell-id">${renderId(ch.id)}</td>
         <td>
           <div style="display:flex; align-items:center; gap:6px;">
             ${renderPlatformIcon(ch.platform, 18)}
             <span>${ch.platform}</span>
           </div>
         </td>
-        <td><span class="console-muted" title="${ch.connectionId}">${truncate(ch.connectionId, 18)}</span></td>
-        <td title="${ch.container}">${truncate(ch.container, 24)}</td>
-        <td title="${ch.thread}">${truncate(ch.thread, 24)}</td>
-        <td><span class="console-muted" style="font-size: var(--console-text-xs);">${formatTimestamp(ch.createdAt)}</span></td>
+        <td class="console-cell-id">${renderId(ch.connectionId)}</td>
+        <td class="console-cell-code">${renderCode(ch.container)}</td>
+        <td class="console-cell-code">${renderCode(ch.thread)}</td>
+        <td class="console-cell-num" data-align="right">${formatTimestamp(ch.createdAt)}</td>
       </tr>
     `,
   );
@@ -280,14 +255,12 @@ function renderChannelsTab(props: RecordsPageProps) {
   return html`
     ${renderHeader("Channels", "Distinct channels observed from record ingestion.", renderRefresh(props))}
 
-    <div class="console-card" style="padding: 0; overflow: hidden;">
-      ${renderConsoleTable({
-        headers: ["Channel ID", "Platform", "Connection", "Container", "Thread", "Created"],
-        rows,
-        empty: "No channels observed yet.",
-        loading: props.channelsLoading,
-      })}
-    </div>
+    ${renderConsoleTable({
+      headers: ["Channel ID", "Platform", "Connection", "Container", "Thread", numeric("Created")],
+      rows,
+      empty: "No channels observed yet.",
+      loading: props.channelsLoading,
+    })}
   `;
 }
 
@@ -353,7 +326,7 @@ function renderSearchTab(props: RecordsPageProps) {
                       ${r.preview}
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
-                      <span class="console-mono console-faint" style="font-size: var(--console-text-2xs);">${truncate(r.recordId, 20)}</span>
+                      <span class="console-muted">${renderId(r.recordId)}</span>
                     </div>
                   </div>
                 `)}
