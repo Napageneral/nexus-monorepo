@@ -72,7 +72,8 @@ type ScheduleOwner = {
   refresh?: Promise<void>;
   trailing: boolean;
   selection: number;
-  errorRequest: number;
+  readGeneration: number;
+  mutationFailed: boolean;
 };
 
 const owners = new WeakMap<ScheduleState, ScheduleOwner>();
@@ -99,7 +100,13 @@ function scheduleOwner(state: ScheduleState): ScheduleOwner | undefined {
   const active = owners.get(state);
   if (active && current(state, active)) return active;
   if (!state.client || !state.connected) return;
-  const owner = { client: state.client, trailing: false, selection: 0, errorRequest: 0 };
+  const owner = {
+    client: state.client,
+    trailing: false,
+    selection: 0,
+    readGeneration: 0,
+    mutationFailed: false,
+  };
   owners.set(state, owner);
   return owner;
 }
@@ -126,8 +133,9 @@ export function loadScheduleJobs(state: ScheduleState): Promise<void> {
   }
 
   state.scheduleLoading = true;
-  state.scheduleError = null;
-  const request = ++owner.errorRequest;
+  // Background refreshes can update rows, but cannot dismiss a failed action.
+  if (!owner.mutationFailed) state.scheduleError = null;
+  const generation = ++owner.readGeneration;
   owner.trailing = false;
   const refresh: Promise<void> = readSchedules(owner.client)
     .then(({ definitions, rows, status }) => {
@@ -138,7 +146,7 @@ export function loadScheduleJobs(state: ScheduleState): Promise<void> {
     })
     .catch((err) => {
       if (current(state, owner) && owner.refresh === refresh && !owner.trailing &&
-          owner.errorRequest === request) {
+          !owner.mutationFailed && owner.readGeneration === generation) {
         state.scheduleError = String(err);
       }
     })
@@ -152,6 +160,13 @@ export function loadScheduleJobs(state: ScheduleState): Promise<void> {
     });
   owner.refresh = refresh;
   return refresh;
+}
+
+// A new write or explicit run selection dismisses the previous action's error.
+function beginAction(state: ScheduleState, owner: ScheduleOwner) {
+  owner.readGeneration++;
+  owner.mutationFailed = false;
+  state.scheduleError = null;
 }
 
 export function addScheduleJob(state: ScheduleState) {
@@ -181,10 +196,10 @@ async function changeScheduleJob(
   const owner = scheduleOwner(state);
   if (!owner || state.scheduleBusy) return;
   const { client } = owner;
+  const { scheduleRunsJobId, scheduleRuns } = state;
   const selection = action.method === "schedules.trigger" ? selectRuns(state, owner, action.id) : null;
-  const request = ++owner.errorRequest;
   state.scheduleBusy = true;
-  state.scheduleError = null;
+  beginAction(state, owner);
   try {
     if (action.method === "schedules.create") {
       const form = state.scheduleForm;
@@ -228,7 +243,13 @@ async function changeScheduleJob(
     }
     await refresh;
   } catch (err) {
-    if (current(state, owner) && owner.errorRequest === request) state.scheduleError = String(err);
+    if (!current(state, owner)) return;
+    if (owner.selection === selection) {
+      state.scheduleRunsJobId = scheduleRunsJobId;
+      state.scheduleRuns = scheduleRuns;
+    }
+    owner.mutationFailed = true;
+    state.scheduleError = String(err);
   } finally {
     if (current(state, owner)) state.scheduleBusy = false;
   }
@@ -237,8 +258,7 @@ async function changeScheduleJob(
 export async function loadScheduleRuns(state: ScheduleState, jobId: string) {
   const owner = scheduleOwner(state);
   if (!owner) return;
-  owner.errorRequest++;
-  state.scheduleError = null;
+  beginAction(state, owner);
   selectRuns(state, owner, jobId);
   await readRuns(state, owner, jobId);
 }
@@ -250,7 +270,7 @@ function selectRuns(state: ScheduleState, owner: ScheduleOwner, jobId: string) {
 }
 
 async function readRuns(state: ScheduleState, owner: ScheduleOwner, jobId: string) {
-  const { selection, errorRequest } = owner;
+  const { selection, readGeneration } = owner;
   try {
     const response = await owner.client.request<{ runs?: ScheduleRunLogEntry[] }>(
       "jobs.runs.list",
@@ -260,7 +280,8 @@ async function readRuns(state: ScheduleState, owner: ScheduleOwner, jobId: strin
       state.scheduleRuns = Array.isArray(response.runs) ? response.runs : [];
     }
   } catch (err) {
-    if (current(state, owner) && owner.selection === selection && owner.errorRequest === errorRequest) {
+    if (current(state, owner) && owner.selection === selection &&
+        !owner.mutationFailed && owner.readGeneration === readGeneration) {
       state.scheduleError = String(err);
     }
   }
