@@ -34,7 +34,7 @@ function context(
     admissionOutputs?: readonly unknown[];
     observedVersion?: string;
     revoked?: boolean;
-    page?: { job: string; status: string; size: number };
+    page?: { job: string; status: string } & ({ size: number } | { response: unknown });
     rawTimestamp?: number;
     classifiedTimestamp?: number | null;
     investigatorTimestamp?: number | null;
@@ -83,8 +83,12 @@ function context(
     if (page && request.job_definition_id === page.job && request.status === page.status) {
       expect(method).toBe(page.status === "failed" ? "jobs.idempotency.list" : "jobs.runs.list");
       expect(request).toStrictEqual({
-        job_definition_id: page.job, status: page.status, limit: 1_000, offset: 0,
+        job_definition_id: page.job,
+        status: page.status,
+        limit: page.status === "completed" ? 100 : 1_000,
+        offset: 0,
       });
+      if ("response" in page) return page.response;
       const offset = Number(request.offset);
       const rows = Array(page.size).fill({}).slice(offset, offset + Number(request.limit));
       return page.status === "failed" ? { idempotency: rows } : { runs: rows };
@@ -278,16 +282,56 @@ describe("MoonSleep Claims workflow health", () => {
     );
   });
 
-  it("alerts on durable classifier or investigator failures", async () => {
+  it("commits healthy zero counts for explicit empty failure lists", async () => {
+    const ctx = context();
+    await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).resolves.toMatchObject({ healthy: true });
+    expect(ctx.derivedRecords.commit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(ctx.derivedRecords.commit).mock.calls[0][0].assertion).toMatchObject({
+      healthy: true,
+      relevance_classification: { failed_count: 0 },
+      investigator_dispatch: { failed_count: 0 },
+    });
+  });
+
+  it("commits unhealthy evidence before alerting on durable failures", async () => {
     const ctx = context({ classifierFailures: 1, investigatorFailures: 2 });
     await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow(
       "classifier_failures_present,investigator_failures_present",
     );
+    expect(ctx.derivedRecords.commit).toHaveBeenCalledTimes(1);
     expect(vi.mocked(ctx.derivedRecords.commit).mock.calls[0][0].assertion).toMatchObject({
+      healthy: false,
+      issues: ["classifier_failures_present", "investigator_failures_present"],
       relevance_classification: { failed_count: 1 },
       investigator_dispatch: { failed_count: 2 },
     });
   });
+});
+
+describe("invalid Claims workflow pages", () => {
+  for (const status of ["completed", "queued", "running", "failed"]) {
+    const field = status === "failed" ? "idempotency" : "runs";
+    const limit = status === "completed" ? 100 : 1_000;
+    const first = run("valid-run", "gmail:message:classified");
+    it.each([
+      ["absent response", undefined],
+      ["null response", null],
+      ["primitive response", "invalid"],
+      ["array response", []],
+      ["missing list", {}],
+      ["inherited list", Object.create({ [field]: [] })],
+      ["null list", { [field]: null }],
+      ["non-array list", { [field]: { length: 0 } }],
+      ["null row", { [field]: [first, null] }],
+      ["primitive row", { [field]: [first, 1] }],
+      ["array row", { [field]: [first, []] }],
+      ["oversized list", { [field]: Array(limit + 1).fill(first) }],
+    ] as const)(`rejects ${status} %s without committing`, async (_, response) => {
+      const ctx = context({ page: { job: "classifier", status, response } });
+      await expect(executeMoonSleepClaimsWorkflowHealth(ctx)).rejects.toThrow(status);
+      expect(ctx.derivedRecords.commit).not.toHaveBeenCalled();
+    });
+  }
 });
 
 describe("bounded Claims observations", () => {

@@ -42,18 +42,40 @@ function recordWatermark(record: RuntimeRecord | null) {
   };
 }
 
+const countLimit = 1_000;
+
+async function listJobRows(
+  ctx: JobScriptContext,
+  jobDefinitionId: string,
+  status: "completed" | "queued" | "running" | "failed",
+): Promise<Record<string, unknown>[]> {
+  const method = status === "failed" ? "jobs.idempotency.list" : "jobs.runs.list";
+  const field = status === "failed" ? "idempotency" : "runs";
+  const limit = status === "completed" ? 100 : countLimit;
+  const response = asObject(
+    await ctx.invoke(method, { job_definition_id: jobDefinitionId, status, limit, offset: 0 }),
+  );
+  const rows = response[field];
+  if (!Object.hasOwn(response, field) || !Array.isArray(rows) || rows.length > limit) {
+    throw nonRetryable(
+      `${method} (${status}) requires ${field} to be an array of at most ${limit} rows`,
+    );
+  }
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) {
+      throw nonRetryable(`${method} (${status}) requires object rows in ${field}`);
+    }
+  }
+  return rows;
+}
+
 async function latestCompletedSource(params: {
   ctx: JobScriptContext;
   jobDefinitionId: string;
   outputField?: string;
 }): Promise<{ run: JobRun; record: RuntimeRecord } | null> {
-  const listed = await params.ctx.invoke<{ runs?: JobRun[] }>("jobs.runs.list", {
-    job_definition_id: params.jobDefinitionId,
-    status: "completed",
-    limit: 100,
-    offset: 0,
-  });
-  for (const run of Array.isArray(listed.runs) ? listed.runs : []) {
+  const runs = await listJobRows(params.ctx, params.jobDefinitionId, "completed");
+  for (const run of runs) {
     const output = parseJsonObject(run.output_json);
     const sourceRecordId = asString(output[params.outputField ?? "source_record_id"]);
     if (!sourceRecordId) {
@@ -69,26 +91,13 @@ async function latestCompletedSource(params: {
   return null;
 }
 
-const countLimit = 1_000;
-
 async function jobRunCounts(ctx: JobScriptContext, jobDefinitionId: string) {
-  const page = (status: string) => ({
-    job_definition_id: jobDefinitionId,
-    status,
-    limit: countLimit,
-    offset: 0,
-  });
-  async function countRuns(status: string) {
-    const listed = await ctx.invoke<{ runs?: JobRun[] }>("jobs.runs.list", page(status));
-    return Array.isArray(listed.runs) ? listed.runs.length : 0;
-  }
-  const [queued, running] = await Promise.all([countRuns("queued"), countRuns("running")]);
-  const failed = await ctx.invoke<{ idempotency?: unknown[] }>("jobs.idempotency.list", page("failed"));
-  return {
-    queued,
-    running,
-    failed: Array.isArray(failed.idempotency) ? failed.idempotency.length : 0,
-  };
+  const [queued, running] = await Promise.all([
+    listJobRows(ctx, jobDefinitionId, "queued"),
+    listJobRows(ctx, jobDefinitionId, "running"),
+  ]);
+  const failed = await listJobRows(ctx, jobDefinitionId, "failed");
+  return { queued: queued.length, running: running.length, failed: failed.length };
 }
 
 export async function executeMoonSleepClaimsWorkflowHealth(
