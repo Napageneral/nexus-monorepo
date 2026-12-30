@@ -122,7 +122,7 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
     paused?: boolean;
     busy?: string;
     pages?: Record<string, unknown>;
-    acknowledgement?: Row;
+    acknowledgement?: Row | Error;
     previousCursor?: number;
     previousRoundup?: number;
     now?: string;
@@ -134,7 +134,10 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
         const page = String(
           params.job_definition_id === "job-turn" ? params.status : params.job_definition_id,
         );
-        if (opts.pages && Object.hasOwn(opts.pages, page)) return opts.pages[page];
+        if (opts.pages && Object.hasOwn(opts.pages, page)) {
+          const response = opts.pages[page];
+          return typeof response === "function" ? response(params) : response;
+        }
         if (params.job_definition_id === "job-events") {
           return {
             runs:
@@ -198,6 +201,7 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
         }
       }
       if (method === "jobs.invoke") {
+        if (opts.acknowledgement instanceof Error) throw opts.acknowledgement;
         return opts.acknowledgement ?? { run: { id: "jobrun-turn-events" } };
       }
       throw new Error(`unexpected ${method}`);
@@ -249,7 +253,7 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
     });
   });
 
-  const cursor = Date.parse("2026-09-23T20:10:00Z");
+  const cursor = Date.parse("2026-09-23T16:10:00Z");
   const morning = Date.parse("2026-09-23T12:00:00Z");
   const afternoon = Date.parse("2026-09-23T20:00:00Z");
 
@@ -273,7 +277,15 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
     const turns = calls.filter((call) => call.method === "jobs.invoke");
     expect(turns).toHaveLength(1);
     const { input, idempotency_key } = turns[0].params;
-    return { result, events: (input as { events: string[] }).events, key: idempotency_key };
+    const watchReads = calls
+      .filter(({ params }) => params.job_definition_id === "job-watch")
+      .map(({ params }) => [params.limit, params.offset ?? 0]);
+    return {
+      result,
+      events: (input as { events: string[] }).events,
+      key: idempotency_key,
+      watchReads,
+    };
   }
 
   it("drains 201 newest-first messages as 200 + 1 using only the covered cursor in each key", async () => {
@@ -354,16 +366,98 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
     await refusePage(sourcePages([{ created_at: "invalid" }]), /created_at/);
   });
 
-  it("refuses a full intake or watch page until it reaches the prior cursor", async () => {
+  const watchInterval = 5 * 60_000;
+  function watchHistory(newer: number): Row[] {
+    return Array.from({ length: newer + 1 }, (_, index) => {
+      const step = newer - index;
+      return {
+        created_at: cursor + step * watchInterval,
+        output_json: {
+          input_events:
+            step <= 1 ? [{ wake: true, order_reference: `#${step}`, summary: "shipped" }] : [],
+        },
+      };
+    });
+  }
+
+  function watchPages(history: Row[]) {
+    return {
+      "job-intake": { runs: [] },
+      "job-watch": ({ limit }: { limit: number }) => ({ runs: history.slice(0, limit) }),
+    };
+  }
+
+  it("recovers the oldest wake once after a four-hour pause and covers the quiet tail", async () => {
+    const { result, events, key, watchReads } = await pass(watchPages(watchHistory(48)));
+    const latest = cursor + 48 * watchInterval;
+    expect(watchReads).toEqual([[24, 0], [400, 0]]);
+    expect(events).toEqual(["#1: shipped."]);
+    expect(result).toMatchObject({ events: 1, cursor_ms: latest, turn_run_id: "jobrun-turn-events" });
+    expect(key).toBe(`moonsleep:customer-agent-events:${cursor}:${latest}`);
+  });
+
+  it("collects only from the replacement page when recovering", async () => {
+    const history = watchHistory(48);
+    const probe = history.slice(0, 24);
+    probe[0] = { ...probe[0], output_json: { input_events: [{ wake: true, summary: "probe" }] } };
+    const { events } = await pass({
+      "job-intake": { runs: [] },
+      "job-watch": ({ limit }: { limit: number }) => ({ runs: limit === 24 ? probe : history }),
+    });
+    expect(events).toEqual(["#1: shipped."]);
+  });
+
+  it("keeps the single watch read when the first page reaches the cursor", async () => {
+    const { result, events, watchReads } = await pass(watchPages(watchHistory(23)));
+    expect(watchReads).toEqual([[24, 0]]);
+    expect(events).toEqual(["#1: shipped."]);
+    expect(result.cursor_ms).toBe(cursor + 23 * watchInterval);
+  });
+
+  it("refuses a full intake page without coverage", async () => {
     await refusePage(sourcePages(messages(400)), /coverage at 400/);
-    const watch = Array.from({ length: 24 }, (_, i) => ({
-      created_at: cursor + 24 - i,
-      output_json: { input_events: [] },
-    }));
-    await refusePage(sourcePages(messages(1), watch), /coverage at 24/);
-    watch[23].created_at = cursor;
-    const covered = await pass(sourcePages(messages(1), watch));
-    expect(covered.result).toMatchObject({ events: 1, cursor_ms: cursor + 24 });
+  });
+
+  it.each([24, 48, 400])("refuses a %i-row recovery reply without a cursor boundary", async (count) => {
+    const history = watchHistory(count).slice(0, count);
+    const { ctx, calls } = eventsRuntime({
+      pages: watchPages(history),
+      previousCursor: cursor,
+      previousRoundup: morning,
+    });
+    await expect(execute(ctx)).rejects.toThrow(/coverage at 400/);
+    expect(calls.filter(({ params }) => params.job_definition_id === "job-watch")).toHaveLength(2);
+    expect(calls.some(({ method }) => method === "jobs.invoke")).toBe(false);
+  });
+
+  it("rejects invalid timestamps, disorder and incomplete events beyond the first watch page", async () => {
+    const history = watchHistory(48);
+    await refusePage(watchPages([...history, { created_at: "bad" }]), /created_at/);
+    await refusePage(watchPages([...history, history[47]]), /newest-first/);
+    for (const output_json of [
+      { input_events: [], input_events_truncated: true },
+      { input_events: [null] },
+      { input_events: [{ wake: "false" }] },
+    ]) {
+      history[47] = { ...history[47], output_json };
+      await refusePage(watchPages(history), /input_events/);
+    }
+  });
+
+  it.each([
+    {},
+    { ok: false, run: { id: "rejected" } },
+    { run: { id: "replayed", status: "failed" } },
+    { run: { id: "cancelled", status: "cancelled" } },
+    new Error("turn unavailable"),
+  ])("rejects an unsuccessful recovery acknowledgement %j", async (acknowledgement) => {
+    const { ctx, calls } = eventsRuntime({
+      pages: watchPages(watchHistory(48)),
+      previousCursor: cursor,
+      acknowledgement,
+    });
+    await expect(execute(ctx)).rejects.toThrow(/turn invocation|turn unavailable/);
+    expect(calls.filter(({ method }) => method === "jobs.invoke")).toHaveLength(1);
   });
 
   it.each([{}, { run: {} }, { run: { id: "  " } }, { run: { id: 123 } }])(
