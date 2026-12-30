@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -267,6 +268,66 @@ func TestDiscountUpdatedAtIgnoresScheduledStartsAtAsFreshnessSignal(t *testing.T
 	)
 	if got != "2026-04-03T16:11:00Z" {
 		t.Fatalf("unexpected updatedAt: %q", got)
+	}
+}
+
+func TestProductsRejectMalformedSecondPage(t *testing.T) {
+	const first = `{"edges":[{"node":{"id":"gid://shopify/Product/1","updatedAt":"2026-07-22T11:00:00Z"}}],"pageInfo":{"hasNextPage":true,"endCursor":"p1"}}`
+	for _, tc := range []struct {
+		name, second, wantErr string
+	}{
+		{"null connection", `null`, "products must be an object"},
+		{"non-object connection", `[]`, "products must be an object"},
+		{"missing edges", `{"pageInfo":{"hasNextPage":false}}`, "products.edges"},
+		{"null edges", `{"edges":null,"pageInfo":{"hasNextPage":false}}`, "products.edges"},
+		{"non-array edges", `{"edges":{},"pageInfo":{"hasNextPage":false}}`, "products.edges"},
+		{"missing pageInfo", `{"edges":[]}`, "products.pageInfo"},
+		{"null pageInfo", `{"edges":[],"pageInfo":null}`, "products.pageInfo"},
+		{"non-object pageInfo", `{"edges":[],"pageInfo":[]}`, "products.pageInfo"},
+		{"missing hasNextPage", `{"edges":[],"pageInfo":{}}`, "products.pageInfo.hasNextPage"},
+		{"null hasNextPage", `{"edges":[],"pageInfo":{"hasNextPage":null}}`, "products.pageInfo.hasNextPage"},
+		{"non-boolean hasNextPage", `{"edges":[],"pageInfo":{"hasNextPage":"false"}}`, "products.pageInfo.hasNextPage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				page := first
+				if calls == 2 {
+					page = tc.second
+				} else if calls > 2 {
+					t.Fatal("requested another page after malformed connection")
+				}
+				body := `{"data":{"products":` + page + `}}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			rows, _, latest, err := fetchProductsSince(context.Background(), state, time.Time{}, shopifySyncModeBackfill)
+			if calls != 2 || err == nil || !strings.Contains(err.Error(), tc.wantErr) || rows != nil || !latest.IsZero() {
+				t.Fatalf("expected %q without partial results, got calls=%d rows=%v latest=%v err=%v", tc.wantErr, calls, rows, latest, err)
+			}
+		})
+	}
+}
+
+func TestEmptyTerminalGraphQLConnection(t *testing.T) {
+	var response shopifyGraphQLResponse
+	if err := json.Unmarshal([]byte(`{"data":{"products":{"edges":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`), &response); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"provider", "data only"} {
+		t.Run(path, func(t *testing.T) {
+			input := response
+			if path == "data only" {
+				input.rawData = nil
+			}
+			page, err := decodeGraphQLField[shopifyProductConnection](&input, "products")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.Edges == nil || len(page.Edges) != 0 || page.PageInfo.HasNextPage || page.PageInfo.EndCursor != "" {
+				t.Fatalf("expected an empty terminal page, got %+v", page)
+			}
+		})
 	}
 }
 

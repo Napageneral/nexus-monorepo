@@ -1409,20 +1409,34 @@ func normalizedMarketingRow(shopDomain string, activity shopifyGraphQLMarketingA
 }
 
 func decodeGraphQLField[T any](response *shopifyGraphQLResponse, field string) (*T, error) {
-	if raw, ok := response.rawData[field]; ok {
-		var parsed T
-		if err := json.Unmarshal(raw, &parsed); err != nil {
-			return nil, fmt.Errorf("decode Shopify graphql %s field: %w", field, err)
-		}
-		return &parsed, nil
-	}
-	raw, ok := response.Data[field]
+	value, ok := response.Data[field]
 	if !ok {
 		return nil, fmt.Errorf("Shopify graphql response missing field %q", field)
 	}
-	body, err := json.Marshal(raw)
-	if err != nil {
-		return nil, fmt.Errorf("marshal Shopify graphql %s field: %w", field, err)
+	// Validate before typed decoding can turn missing or null completion into false.
+	connection, ok := value.(map[string]any)
+	if !ok || connection == nil {
+		return nil, fmt.Errorf("Shopify graphql %s must be an object", field)
+	}
+	if edges, ok := connection["edges"].([]any); !ok || edges == nil {
+		return nil, fmt.Errorf("Shopify graphql %s.edges must be an array", field)
+	}
+	pageInfo, ok := connection["pageInfo"].(map[string]any)
+	if !ok || pageInfo == nil {
+		return nil, fmt.Errorf("Shopify graphql %s.pageInfo must be an object", field)
+	}
+	if _, ok := pageInfo["hasNextPage"].(bool); !ok {
+		return nil, fmt.Errorf("Shopify graphql %s.pageInfo.hasNextPage must be a boolean", field)
+	}
+
+	// Preserve provider bytes. Marshal only for fixtures that supply Data alone.
+	body, ok := response.rawData[field]
+	if !ok {
+		var err error
+		body, err = json.Marshal(connection)
+		if err != nil {
+			return nil, fmt.Errorf("marshal Shopify graphql %s field: %w", field, err)
+		}
 	}
 	var parsed T
 	if err := json.Unmarshal(body, &parsed); err != nil {
