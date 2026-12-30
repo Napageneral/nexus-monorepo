@@ -1397,8 +1397,8 @@ describe("Stripe credit deposits", () => {
     function event(id: string, object: Record<string, unknown>) {
       return { id, type: "checkout.session.completed", data: { object } };
     }
-    async function post(id: string, object: Record<string, unknown> = checkout, secret = config.billing.webhookSecret!) {
-      const body = JSON.stringify(event(id, object));
+    async function post(id: string, object: Record<string, unknown> = checkout, secret = config.billing.webhookSecret!, envelopeExtra: Record<string, unknown> = {}) {
+      const body = JSON.stringify({ ...event(id, object), ...envelopeExtra });
       const timestamp = Math.floor(Date.now() / 1000);
       const signature = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
       return fetch(`${origin}/api/billing/webhook`, {
@@ -1484,6 +1484,34 @@ describe("Stripe credit deposits", () => {
     expect(store.getCreditTransactions(accountId)).toMatchObject([{ referenceId: "cs_deposit", amountCents: 2500 }]);
     expect(db.prepare("SELECT account_id, status FROM frontdoor_billing_events WHERE event_id = 'evt_old'").get())
       .toEqual({ account_id: accountId, status: "credit_deposited" });
+  });
+
+  it("treats Stripe resends with changed delivery metadata (pending_webhooks) as matching replays", async () => {
+    const { store, db, accountId, checkout, post } = await fixture();
+    const first = await post("evt_resend_meta", checkout, undefined, { pending_webhooks: 2 });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ ok: true, status: "credit_deposited" });
+
+    const replay = await post("evt_resend_meta", checkout, undefined, { pending_webhooks: 1 });
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ ok: true, status: "credit_deposited" });
+    expect(store.getCreditTransactions(accountId)).toMatchObject([{ referenceId: "pi_deposit", amountCents: 2500 }]);
+
+    // Also allow resending a legacy ignored_server_missing row when pending_webhooks changes.
+    const legacyObj = { ...checkout, id: "cs_legacy_retry", payment_intent: "pi_legacy_retry" };
+    store.recordBillingEvent({
+      eventId: "evt_legacy_retry",
+      provider: "stripe",
+      eventType: "checkout.session.completed",
+      status: "ignored_server_missing",
+      payloadJson: JSON.stringify({ id: "evt_legacy_retry", type: "checkout.session.completed", pending_webhooks: 1, data: { object: legacyObj } }),
+    });
+    const recovered = await post("evt_legacy_retry", legacyObj, undefined, { pending_webhooks: 0 });
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ ok: true, status: "credit_deposited" });
+    expect(store.getCreditTransactions(accountId)).toHaveLength(2);
+    expect(db.prepare("SELECT status, account_id FROM frontdoor_billing_events WHERE event_id = 'evt_legacy_retry'").get())
+      .toEqual({ status: "credit_deposited", account_id: accountId });
   });
 
   it("rejects invalid signatures, unpaid or malformed deposits, and unknown accounts before posting", async () => {

@@ -4388,8 +4388,17 @@ export class FrontdoorStore {
       const event = this.db.prepare(`
         SELECT payload_json FROM frontdoor_billing_events WHERE provider = 'stripe' AND event_id = ?
       `).get(eventId);
-      if (event && !isDeepStrictEqual(JSON.parse(String(event.payload_json)), payload)) {
-        return { error: "deposit_conflict" } as const;
+      if (event) {
+        const stored = JSON.parse(String(event.payload_json)) as Record<string, unknown> | null;
+        const incoming = payload as Record<string, unknown> | null;
+        if (
+          !stored ||
+          !incoming ||
+          stored.type !== incoming.type ||
+          !isDeepStrictEqual(stored.data, incoming.data)
+        ) {
+          return { error: "deposit_conflict" } as const;
+        }
       }
 
       // A checkout cannot switch from an intent to a session reference (or vice versa) on replay.
