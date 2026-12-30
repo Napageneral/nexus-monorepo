@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { test, vi } from "vitest";
+import * as projection from "../src/projection.ts";
 import {
   commitCoverageProposal,
   commitReviewedCohort,
@@ -95,6 +96,15 @@ function fixture(
   };
 }
 
+function evidenceReads(records: Array<ReturnType<typeof fixture | typeof gmailFixture>>) {
+  return {
+    get: vi.fn(() => assert.fail("unexpected per-ID evidence read")),
+    get_many: vi.fn(async ({ ids }: { ids: string[] }): Promise<unknown> => ({
+      records: records.filter((record) => ids.includes(record.id)),
+    })),
+  };
+}
+
 test("inspects a complete native conversation without returning source content", async () => {
   const records = [fixture("source-1", 1_785_000_000_000, "MOQ question"), fixture("source-2", 1_785_000_001_000, "ETA reply")];
   const result = await inspectAlibabaConversation({
@@ -172,7 +182,7 @@ test("hashes the immutable Gmail source observation while ignoring only ingest-d
         open_loop_assertions: [{ open_loop_id: "loop-borden", canonical_entity_id: "entity-borden", primary_source_record_id: record.id, evidence_source_record_ids: [record.id], closure_source_record_ids: [], title: "Confirm schedule", summary: "Need the schedule", labels: ["schedule"], lifecycle: "waiting_on_partner", review_state: "confirmed", assertion_origin: "operator_review" }],
         source_coverage_assertions: [{ source_record_id: record.id, disposition: "open_loop_evidence", open_loop_ids: ["loop-borden"], assertion_origin: "operator_review" }],
       },
-      nex: { records: { get: async () => ({ payload: { record } }) } },
+      nex: { records: evidenceReads([record]) },
     } as never) as Record<string, unknown>;
     return (((result.native_threads as Array<Record<string, unknown>>)[0]?.messages as Array<Record<string, unknown>>)[0]?.source_revision_sha256);
   }
@@ -196,7 +206,6 @@ test("fails closed when a Gmail record cannot prove its observed mailbox", async
 test("projects multiple independent reviewed loops over the same native conversation", async () => {
   const source1 = fixture("source-1", 1_785_000_000_000, "MOQ question");
   const source2 = fixture("source-2", 1_785_000_001_000, "ETA reply");
-  const rows = new Map([[source1.id, source1], [source2.id, source2]]);
   const result = await projectReviewedCohort({
     params: {
       record_ids: [source1.id, source2.id],
@@ -211,36 +220,41 @@ test("projects multiple independent reviewed loops over the same native conversa
         { source_record_id: source2.id, disposition: "open_loop_evidence", open_loop_ids: ["loop-eta"], assertion_origin: "operator_review" },
       ],
     },
-    nex: { records: { get: async ({ id }: { id: string }) => ({ payload: { record: rows.get(id) } }) } },
+    nex: { records: evidenceReads([source2, source1]) },
   } as never) as Record<string, unknown>;
   assert.equal((result.open_loops as unknown[]).length, 2);
   assert.equal((result.native_threads as unknown[]).length, 1);
   assert.equal((result.attention_queue as Array<{ open_loop_id: string }>)[0]?.open_loop_id, "loop-eta");
 });
 
-function reviewParams(sourceRecord: ReturnType<typeof fixture>, overrides: Record<string, unknown> = {}) {
+function reviewParams(
+  input: ReturnType<typeof fixture> | Array<ReturnType<typeof fixture>>,
+  overrides: Record<string, unknown> = {},
+) {
+  const records = Array.isArray(input) ? input : [input];
+  const ids = records.map((record) => record.id);
   return {
     workspace_key: "surewal-commercial",
     canonical_entity_id: "entity-surewal",
-    record_ids: [sourceRecord.id],
-    identity_resolutions: [{
-      source_record_id: sourceRecord.id,
+    record_ids: ids,
+    identity_resolutions: ids.map((id) => ({
+      source_record_id: id,
       status: "confirmed",
       decision_origin: "operator_review",
       canonical_entity_id: "entity-surewal",
       contact_id: "contact-surewal",
-    }],
-    workspace_assertions: [{
-      source_record_id: sourceRecord.id,
+    })),
+    workspace_assertions: ids.map((id) => ({
+      source_record_id: id,
       category: "vendor",
       status: "confirmed",
       assertion_origin: "operator_review",
-    }],
+    })),
     open_loop_assertions: [{
       open_loop_id: "loop-moq",
       canonical_entity_id: "entity-surewal",
-      primary_source_record_id: sourceRecord.id,
-      evidence_source_record_ids: [sourceRecord.id],
+      primary_source_record_id: ids[0],
+      evidence_source_record_ids: ids,
       closure_source_record_ids: [],
       title: "Confirm MOQ",
       summary: "Need the final MOQ",
@@ -249,12 +263,12 @@ function reviewParams(sourceRecord: ReturnType<typeof fixture>, overrides: Recor
       review_state: "confirmed",
       assertion_origin: "operator_review",
     }],
-    source_coverage_assertions: [{
-      source_record_id: sourceRecord.id,
+    source_coverage_assertions: ids.map((id) => ({
+      source_record_id: id,
       disposition: "open_loop_evidence",
       open_loop_ids: ["loop-moq"],
       assertion_origin: "operator_review",
-    }],
+    })),
     review_idempotency_key: "review-surewal-moq-0001",
     previous_revision_sha256: null,
     ...overrides,
@@ -276,13 +290,7 @@ function reviewContext(sourceInput: ReturnType<typeof fixture> | Array<ReturnTyp
     app: { config: {}, id: "moonsleep-partner-desk", version: "0.1.0" },
     nex: {
       records: {
-        get: async ({ id }: { id: string }) => {
-          const sourceRecord = sourceRecords.find((entry) => entry.id === id);
-          if (sourceRecord) return { record: sourceRecord };
-          const review = reviewRecords.find((entry) => entry.id === id);
-          if (!review) throw new Error("record not found");
-          return { record: review };
-        },
+        ...evidenceReads(sourceRecords),
         list: async ({ platform, thread_id, offset = 0, limit = Infinity }: {
           platform: string; thread_id?: string; offset?: number; limit?: number;
         }) => ({
@@ -449,7 +457,7 @@ test("requires the exact current review head and exposes divergent revisions ins
 });
 
 function proposalParams(records: Array<ReturnType<typeof fixture>>, overrides: Record<string, unknown> = {}) {
-  const [first, second] = records;
+  const [first, ...others] = records;
   return {
     workspace_key: "surewal-alibaba",
     proposed_canonical_entity_id: "entity-surewal",
@@ -476,12 +484,12 @@ function proposalParams(records: Array<ReturnType<typeof fixture>>, overrides: R
         open_loop_ids: ["loop-surewal-production-date"],
         assertion_origin: "model",
       },
-      {
-        source_record_id: second.id,
+      ...others.map((record) => ({
+        source_record_id: record.id,
         disposition: "informational",
         open_loop_ids: [],
         assertion_origin: "model",
-      },
+      })),
     ],
     classifier_id: "codex-gpt-5.6-low",
     classifier_prompt_sha256: "a".repeat(64),
@@ -505,11 +513,7 @@ function proposalContext(sourceRecords: Array<ReturnType<typeof fixture | typeof
     app: { config: {}, id: "moonsleep-partner-desk", version: "0.2.0" },
     nex: {
       records: {
-        get: async ({ id }: { id: string }) => {
-          const record = committedRecords.find((entry) => entry.id === id);
-          if (!record) throw new Error("record not found");
-          return { record };
-        },
+        ...evidenceReads(sourceRecords),
         list: async ({
           platform,
           thread_id,
@@ -548,6 +552,107 @@ function proposalContext(sourceRecords: Array<ReturnType<typeof fixture | typeof
   };
   return { ctx, committedRecords, ingestCalls: () => ingestCalls };
 }
+
+for (const size of [1, 50]) {
+  for (const wrapped of [false, true]) {
+    test(`reads one ${wrapped ? "wrapped" : "direct"} batch of ${size} for each cohort operation`, async ({ onTestFinished }) => {
+      const records = Array.from({ length: size }, (_, i) =>
+        fixture(`source-${size - i}`, 1_785_000_000_000 + i, `Message ${i}`),
+      );
+      const memory = reviewContext(records);
+      const { ctx } = memory;
+      const { get, get_many } = ctx.nex.records;
+      const payload = { records: [...records].reverse() };
+      get_many.mockResolvedValue(wrapped ? { ok: true, payload } : payload);
+      const history = vi.spyOn(ctx.nex.records, "list");
+      // Observe input before the projection sorts messages by time.
+      const project = vi.spyOn(projection, "projectPartnerWorkspace");
+      onTestFinished(() => project.mockRestore());
+      const review = reviewParams(records);
+      const proposal = proposalParams(records);
+
+      async function run(method: typeof projectReviewedCohort, params: Record<string, unknown>) {
+        get_many.mockClear();
+        project.mockClear();
+        const result = await method({ ...ctx, params } as never) as Record<string, unknown>;
+        assert.deepEqual(get_many.mock.calls, [[{ ids: review.record_ids }]]);
+        assert.equal(get.mock.calls.length, 0);
+        assert.deepEqual(
+          project.mock.calls[0][0].records.map((r) => [r.source_record_id, r.source_revision_sha256]),
+          records.map((r) => [r.id, r.metadata.revision_hash]),
+        );
+        return result;
+      }
+
+      const projected = await run(projectReviewedCohort, review);
+      assert.equal(projected.state, "reviewed_projection");
+      const proposed = await run(commitCoverageProposal, proposal);
+      assert.equal(proposed.state, "proposal_committed");
+      const committed = await run(commitReviewedCohort, review);
+      assert.equal(committed.state, "review_committed");
+      const current = await run(getCurrentReview, { workspace_key: review.workspace_key });
+      assert.equal(current.history_count, 1);
+      assert.deepEqual(current.review, committed.review);
+      assert.deepEqual(current.projection, committed.projection);
+      assert.deepEqual(projected.native_threads, (current.projection as projection.PartnerWorkspaceProjection).native_threads);
+
+      const proposalReplay = await run(commitCoverageProposal, proposal);
+      assert.equal(proposalReplay.state, "proposal_replayed");
+      assert.deepEqual(proposalReplay.proposal, proposed.proposal);
+      const reviewReplay = await run(commitReviewedCohort, review);
+      assert.equal(reviewReplay.state, "review_replayed");
+      assert.deepEqual(reviewReplay.review, committed.review);
+      assert.equal(memory.ingestCalls(), 2);
+      const thread = `partner-workspace:${review.workspace_key}`;
+      assert.deepEqual(history.mock.calls.map(([query]) => query.thread_id),
+        [undefined, undefined, thread, thread, thread, undefined, thread]);
+    });
+  }
+}
+
+test("rejects incomplete, mismatched or unverified evidence before either write", async () => {
+  const first = fixture("source-a", 1_785_000_000_000, "First");
+  const last = fixture("source-b", 1_785_000_001_000, "Last");
+  const records = [first, last];
+  const invalid = { ...last, payload: { ...last.payload, provider_object_json: "{}" } };
+  const mismatch = /records\.get_many/;
+  for (const [response, error] of [
+    [{}, mismatch],
+    [{ records: {} }, mismatch],
+    [{ records: [first] }, mismatch],
+    [{ records: [...records, last] }, mismatch],
+    [{ records: [first, first] }, mismatch],
+    [{ records: [first, { ...last, id: "foreign" }] }, mismatch],
+    [{ records: [first, { ...last, id: ` ${last.id} ` }] }, mismatch],
+    [{ records: [first, null] }, mismatch],
+    [{ records: [first, {}] }, mismatch],
+    [{ records: [first, { ...last, id: 42 }] }, mismatch],
+    [{ ok: false, error: { message: "access denied" }, payload: { records } }, /access denied/],
+    [{ records: [first, invalid] }, /Alibaba source evidence digest mismatch/],
+  ] as const) {
+    const { ctx, ingestCalls } = reviewContext(records);
+    const { get, get_many } = ctx.nex.records;
+    get_many.mockResolvedValue(response);
+    await assert.rejects(commitCoverageProposal({ ...ctx, params: proposalParams(records) } as never), error);
+    await assert.rejects(commitReviewedCohort({ ...ctx, params: reviewParams(records) } as never), error);
+    assert.equal(get_many.mock.calls.length, 2);
+    assert.equal(get.mock.calls.length, 0);
+    assert.equal(ingestCalls(), 0);
+  }
+});
+
+test("rejects 51 IDs before reading any evidence", async () => {
+  const records = Array.from({ length: 51 }, (_, i) => fixture(`source-${i}`, 1_785_000_000_000 + i, "Message"));
+  const { ctx, ingestCalls } = reviewContext(records);
+  const review = reviewParams(records);
+  const error = /record_ids must contain between 1 and 50/;
+  await assert.rejects(projectReviewedCohort({ ...ctx, params: review } as never), error);
+  await assert.rejects(commitReviewedCohort({ ...ctx, params: review } as never), error);
+  await assert.rejects(commitCoverageProposal({ ...ctx, params: proposalParams(records) } as never), error);
+  assert.equal(ctx.nex.records.get_many.mock.calls.length, 0);
+  assert.equal(ctx.nex.records.get.mock.calls.length, 0);
+  assert.equal(ingestCalls(), 0);
+});
 
 test("commits and replays an immutable proposal batch without promoting model output", async () => {
   const records = [
