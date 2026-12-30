@@ -1,6 +1,7 @@
 import { asRecord } from "./nex-runtime-lists.js";
 import { createHash } from "node:crypto";
 import type { JobScriptContext } from "../../../../../nex/src/api/server-work.js";
+import type { EffectIdentity } from "../../../../../nex/src/storage/effect-journal-contract.js";
 
 type RuntimeRow = Record<string, unknown>;
 
@@ -128,17 +129,17 @@ function sha256(value: unknown): string {
     .digest("hex");
 }
 
-function terminalReceipt(value: unknown, expectedEffectId: string): RuntimeRow {
+function terminalReceipt(value: unknown, expected: EffectIdentity): RuntimeRow {
   const result = asRecord(value);
   const receipt = asRecord(result.receipt);
   const effect = asRecord(receipt.resultingEffect);
   if (
     result.provider_write_authorized !== false ||
     receipt.action !== "reserve" ||
-    receipt.effectId !== expectedEffectId ||
+    receipt.effectId !== expected.effectId ||
     !/^effectreceipt_[0-9a-f]{32}$/.test(exactString(receipt.receiptId, 46)) ||
     !/^[0-9a-f]{64}$/.test(exactString(receipt.readbackSha256, 64)) ||
-    effect.effectId !== expectedEffectId ||
+    Object.entries(expected).some(([field, value]) => effect[field] !== value) ||
     effect.status !== "reserved"
   ) {
     throw new Error("shopify_paid_order_effect_reservation_invalid");
@@ -172,6 +173,15 @@ export default async function shopifyPaidOrderEffectsJob(
       projector_run_ids: input.projector_run_ids,
       record_ids: input.record_ids,
     });
+    const effect = Object.freeze({
+      effectId,
+      runId,
+      effectKey,
+      requestDigestSha256,
+      providerId: provider,
+      providerIdempotencyKey: `shopify-paid-order:${input.shopify_order_id}:${provider}`,
+      providerIdempotencySupport: "required",
+    });
     const receipt = terminalReceipt(
       unwrapPayload(
         await context.runtime.callMethod("jobs.effects.perform", {
@@ -180,20 +190,12 @@ export default async function shopifyPaidOrderEffectsJob(
             transitionId: `shopify-paid-order:${rootDigest}:${provider}:reserve`,
             transitionIdempotencyKey: `shopify-paid-order:${rootDigest}:${provider}:reserve`,
             requestedAt,
-            effect: {
-              effectId,
-              runId,
-              effectKey,
-              requestDigestSha256,
-              providerId: provider,
-              providerIdempotencyKey: `shopify-paid-order:${input.shopify_order_id}:${provider}`,
-              providerIdempotencySupport: "required",
-            },
+            effect,
             maxDispatches: 1,
           },
         }),
       ),
-      effectId,
+      effect,
     );
     effects.push({
       provider,
