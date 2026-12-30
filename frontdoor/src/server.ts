@@ -1857,6 +1857,9 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
+const MIN_DEPOSIT_CENTS = 500;
+const MAX_DEPOSIT_CENTS = 100_000;
+
 function readOptionalNumber(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
@@ -3662,7 +3665,49 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     store.syncEntitlementsFromPlan(accountId, appId, planId);
   }
 
+  function processStripeDeposit(
+    event: BillingWebhookEvent,
+    object: Record<string, unknown>,
+    metadata: Record<string, unknown>,
+    res: ServerResponse,
+  ): void {
+    const accountId = readOptionalString(metadata.account_id);
+    const amountCents = object.amount_total;
+    const sessionId = readOptionalString(object.id);
+    const intent = object.payment_intent;
+    const referenceId = intent == null ? sessionId : readOptionalString(asRecord(intent)?.id ?? intent);
+    if (
+      !accountId || !referenceId ||
+      object.mode !== "payment" || object.payment_status !== "paid" ||
+      typeof object.currency !== "string" || object.currency.toLowerCase() !== "usd" ||
+      typeof amountCents !== "number" || !Number.isInteger(amountCents) ||
+      amountCents < MIN_DEPOSIT_CENTS || amountCents > MAX_DEPOSIT_CENTS ||
+      metadata.amount_cents !== String(amountCents)
+    ) {
+      return sendJsonError(res, 400, "invalid_credit_deposit");
+    }
+
+    const result = store.applyStripeDeposit({
+      eventId: event.eventId, payload: event.payload, accountId, amountCents, referenceId, sessionId,
+    });
+    if (result.error) {
+      return sendJsonError(res, result.error === "deposit_conflict" ? 409 : 400, result.error);
+    }
+    sendJson(res, 200, {
+      ok: true,
+      event_id: event.eventId,
+      event_type: event.eventType,
+      status: "credit_deposited",
+      account_id: accountId,
+      server_id: null,
+      transaction_id: result.transactionId,
+      balance_after_cents: result.balanceAfterCents,
+      duplicate: result.duplicate,
+    });
+  }
+
   function processBillingWebhookEvent(event: BillingWebhookEvent): {
+    accountId?: string;
     serverId?: string;
     status: string;
   } {
@@ -3690,7 +3735,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
               store.updateServer(s.serverId, { status: "running" });
             }
           }
-          return { serverId: depositAccountId, status: "credit_deposited" };
+          return { accountId: depositAccountId, status: "credit_deposited" };
         }
       }
       const serverId = serverIdFromEvent ?? readOptionalString(payload.server_id);
@@ -3767,30 +3812,6 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     }
 
     if (event.eventType === "checkout.session.completed") {
-      // Handle credit deposit checkout
-      if (readOptionalString(metadata?.type) === "credit_deposit") {
-        const depositAccountId = readOptionalString(metadata?.account_id);
-        const depositAmount = readOptionalNumber(metadata?.amount_cents);
-        if (depositAccountId && depositAmount && depositAmount > 0) {
-          store.addCredits({
-            accountId: depositAccountId,
-            amountCents: depositAmount,
-            type: "deposit",
-            description: `Stripe deposit: $${(depositAmount / 100).toFixed(2)}`,
-            referenceId: readOptionalString(object?.payment_intent) || readOptionalString(object?.id),
-          });
-          // If account has suspended servers, unsuspend them
-          const acctServers = store.getServersForAccount(depositAccountId);
-          for (const s of acctServers) {
-            if (s.status === "suspended") {
-              store.updateServer(s.serverId, { status: "running" });
-              console.log(`[billing] Unsuspended server ${s.serverId} after credit deposit`);
-            }
-          }
-          return { serverId: depositAccountId, status: "credit_deposited" };
-        }
-      }
-
       const checkoutPlanId = readOptionalString(metadata?.plan_id) || "starter";
       store.createServerSubscription({
         serverId,
@@ -7790,6 +7811,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           sendJsonError(res, 400, String(error));
           return;
         }
+        // Account deposits own their receipt and must run before server lookup or event acknowledgment.
+        if (event.provider === "stripe" && event.eventType === "checkout.session.completed") {
+          const object = asRecord(asRecord(event.payload.data)?.object);
+          const metadata = asRecord(object?.metadata);
+          if (object && metadata?.type === "credit_deposit") {
+            return processStripeDeposit(event, object, metadata, res);
+          }
+        }
         const billingEventAccountId =
           event.serverId?.trim()
             ? store.getServer(event.serverId.trim())?.accountId
@@ -7823,6 +7852,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             event_type: event.eventType,
             status: processed.status,
             server_id: processed.serverId ?? null,
+            account_id: processed.accountId,
           });
           logFrontdoorEvent("billing_webhook_processed", {
             request_id: requestId,
@@ -7831,6 +7861,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             event_type: event.eventType,
             status: processed.status,
             server_id: processed.serverId ?? null,
+            account_id: processed.accountId,
           });
         } catch (error) {
           store.markBillingEventProcessed({
@@ -9215,11 +9246,11 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const bodyRecord = asRecord(body);
         const amountCents = typeof bodyRecord?.amount_cents === "number" ? bodyRecord.amount_cents : 0;
 
-        if (amountCents < 500) {
+        if (amountCents < MIN_DEPOSIT_CENTS) {
           sendJson(res, 400, { ok: false, error: "minimum_deposit", message: "Minimum deposit is $5.00 (500 cents)" });
           return;
         }
-        if (amountCents > 100000) {
+        if (amountCents > MAX_DEPOSIT_CENTS) {
           sendJson(res, 400, { ok: false, error: "maximum_deposit", message: "Maximum deposit is $1,000.00" });
           return;
         }
