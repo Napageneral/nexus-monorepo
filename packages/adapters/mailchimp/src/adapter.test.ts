@@ -414,6 +414,7 @@ describe("bounded activity exports", () => {
   it.each([
     ["lost response", /connection reset/u],
     ["truncated JSON", SyntaxError],
+    ["body read failure", /stream reset/u],
     ["gateway error", /HTTP 502/u],
   ] as const)("does not repeat an accepted export creation after a %s", async (failure, expected) => {
     const { client, stub, stateDir } = await stubbedClient({ campaigns: [], messages: [] });
@@ -421,7 +422,12 @@ describe("bounded activity exports", () => {
       const response = await fetch(url, init);
       if (!String(url).endsWith("/exports/activity.json")) return response;
       // The stub has already created the job. Only its reply is lost or damaged.
-      await response.text();
+      await response.body?.cancel();
+      if (failure === "body read failure") {
+        return new Response(new ReadableStream({
+          pull(controller) { controller.error(new TypeError("stream reset")); },
+        }));
+      }
       if (failure === "lost response") throw new TypeError("connection reset");
       if (failure === "truncated JSON") return new Response('{"id":');
       return Response.json({}, { status: 502, headers: { "retry-after": "0" } });
@@ -1123,25 +1129,139 @@ describe("runtime-owned monitor checkpoint (P-9.2)", () => {
   });
 });
 
+describe("bounded provider JSON", () => {
+  const limit = 16 * 1024 * 1024;
+  const overflowMessage = "Mailchimp JSON response exceeds 16 MiB";
+
+  function boundaryResponse(json: unknown, status: number, length: string | undefined, overflow: boolean) {
+    const prefix = strToU8(JSON.stringify(json));
+    const chunks = [prefix, new Uint8Array(limit - prefix.byteLength).fill(0x20)];
+    if (overflow) chunks.push(Uint8Array.of(0x20));
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.close();
+    });
+    // Cancellation failures must never replace the local size error or trigger retries.
+    const cancel = vi.fn(async () => { throw new Error("private cancellation details"); });
+    const body = new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
+    const headers = new Headers({ "retry-after": "0" });
+    if (length) headers.set("content-length", length);
+    return { response: new Response(body, { status, headers }), pull, cancel };
+  }
+
+  describe.each([
+    [200, undefined], [200, "1"], [500, undefined], [500, "1"],
+  ] as const)("HTTP %i with Content-Length %s", (status, length) => {
+    it("accepts exactly 16 MiB and applies the normal status rules", async () => {
+      const page = { campaigns: [{ id: "🌙" }] };
+      const { response, cancel } = boundaryResponse(page, status, length, false);
+      const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(response)
+        .mockResolvedValueOnce(Response.json({ campaigns: [{ id: "retry" }] }));
+      await expect(__test__.listAllCampaigns({ ...client, fetchFn }, daysAgo(1)))
+        .resolves.toEqual(status === 200 ? page.campaigns : [{ id: "retry" }]);
+      expect(fetchFn).toHaveBeenCalledTimes(status === 200 ? 1 : 2);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(response.body!.locked).toBe(false);
+    });
+
+    it("cancels at the first excess byte without a retry or provider details", async () => {
+      const page = { campaigns: [{ id: "🌙" }], detail: `private body ${client.marketingApiKey}` };
+      const { response, pull, cancel } = boundaryResponse(page, status, length, true);
+      const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(response)
+        .mockResolvedValue(Response.json({ campaigns: [] }));
+      await expect(__test__.listAllCampaigns({ ...client, fetchFn }, daysAgo(1)))
+        .rejects.toMatchObject({ message: overflowMessage });
+      expect(fetchFn).toHaveBeenCalledOnce();
+      expect(pull).toHaveBeenCalledTimes(3);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(response.body!.locked).toBe(false);
+    });
+  });
+
+  it("decodes split JSON and multibyte UTF-8 despite an inflated length hint", async () => {
+    const page = { campaigns: [{ id: "café 🌙" }] };
+    const fetchFn = async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of strToU8(JSON.stringify(page))) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    }), { headers: { "content-length": String(limit + 1) } });
+    await expect(__test__.listAllCampaigns({ ...client, fetchFn }, daysAgo(1))).resolves.toEqual(page.campaigns);
+  });
+
+  it("accepts both a null 204 body and an empty stream", async () => {
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(""));
+    await expect(__test__.health({ ...client, fetchFn })).resolves.toMatchObject({
+      connected: true, details: { marketing: {}, transactional: {} },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("never publishes a partial Transactional search or advances the monitor on overflow", async () => {
+    const { client, stateDir } = await stubbedClient({ campaigns: [], messages: [] });
+    const last = daysAgo(1);
+    const row = message(1, daysAgo(0.5), { subject: `private ${client.transactionalApiKey}` });
+    const { response, cancel } = boundaryResponse([row], 200, "1", true);
+    const monitored = {
+      ...client, fetchFn: vi.fn<typeof fetch>().mockResolvedValueOnce(response),
+      checkpoints: { "monitor/transactional": { completed_through: last.toISOString() } },
+      emitCheckpoint: vi.fn(),
+    };
+    const emit = vi.fn();
+    await expect(__test__.monitor({ client: monitored, signal: new AbortController().signal }, emit))
+      .rejects.toMatchObject({ message: overflowMessage });
+    expect(monitored.fetchFn).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(emit).not.toHaveBeenCalled();
+    expect(monitored.emitCheckpoint).not.toHaveBeenCalled();
+    expect(__test__.readMonitorCursor(monitored)).toEqual(last);
+    expect(receipts(stateDir)).toMatchObject([{ result: "failed", total_emitted_count: 0 }]);
+  });
+});
+
 describe("provider deadlines and marketing progress", () => {
+  it("keeps one deadline across network, rate limit and server retries", async () => {
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("connection reset"))
+      .mockResolvedValueOnce(Response.json({}, { status: 429, headers: { "retry-after": "0" } }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503, headers: { "retry-after": "0" } }))
+      .mockResolvedValueOnce(Response.json({ campaigns: [] }));
+    await expect(__test__.listAllCampaigns({ ...client, fetchFn }, daysAgo(1))).resolves.toEqual([]);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    const signal = fetchFn.mock.calls[0]![1]!.signal!;
+    for (const [, init] of fetchFn.mock.calls) expect(init?.signal).toBe(signal);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  });
+
   it.each(["headers", "body", "backoff"])("shares the configured deadline through %s", async (phase) => {
     const controller = new AbortController();
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    const cancel = vi.fn();
     try {
       const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
         expect(init?.signal).toBe(controller.signal);
-        const stall = () => new Promise<never>((_, reject) => {
-          init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
-          controller.abort();
-        });
-        if (phase === "headers") return stall();
-        if (phase === "body") return Object.assign(new Response(), { text: stall });
+        if (phase === "headers") {
+          return new Promise<never>((_, reject) => {
+            init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+            controller.abort();
+          });
+        }
+        if (phase === "body") {
+          return new Response(new ReadableStream({
+            pull() { controller.abort(); },
+            cancel,
+          }, { highWaterMark: 0 }));
+        }
         setImmediate(() => controller.abort());
         return Response.json({}, { status: 429, headers: { "retry-after": "60" } });
       });
       const configured = { ...client, fetchFn, runtimeConfig: { request_timeout_ms: 37 } };
       await expect(__test__.listAllCampaigns(configured, daysAgo(1))).rejects.toMatchObject({ name: "AbortError" });
       expect(timeout).toHaveBeenCalledExactlyOnceWith(37);
+      if (phase === "body") expect(cancel).toHaveBeenCalledOnce();
       expect(fetchFn).toHaveBeenCalledOnce();
     } finally {
       timeout.mockRestore();

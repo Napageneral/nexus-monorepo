@@ -77,6 +77,7 @@ const TRANSACTIONAL_SEARCH_LIMIT = 1000;
 const DEFAULT_TRANSACTIONAL_SEARCH_HORIZON_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RETRIES = 5;
+const MAX_PROVIDER_JSON_BYTES = 16 * 1024 * 1024;
 // records.backfill.stage writes this many records per JSONL chunk file (backfill_stage_chunk_records).
 const DEFAULT_STAGE_CHUNK_RECORDS = 1000;
 const MAX_STAGE_CHUNK_RECORDS = 5000;
@@ -210,12 +211,47 @@ function providerErrorName(parsed: unknown): string | undefined {
   return record.status === "error" ? textValue(record.name) : undefined;
 }
 
+class TerminalReadError extends Error {}
+
 function providerReadError(status: number, parsed: unknown): Error {
   const record = asRecord(parsed);
   const message = textValue(record.detail) ?? textValue(record.message);
   const name = providerErrorName(parsed);
   const detail = name && message ? `${name}: ${message}` : (name ?? message ?? `HTTP ${status}`);
-  return new Error(`Mailchimp read failed: ${detail}`);
+  return new TerminalReadError(`Mailchimp read failed: ${detail}`);
+}
+
+// Content-Length can describe compressed bytes. Count the decoded stream on every status.
+async function readProviderJson(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.body) {
+    signal.throwIfAborted();
+    return null;
+  }
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  if (signal.aborted) cancel();
+  else signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let body = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_PROVIDER_JSON_BYTES) {
+        cancel();
+        throw new TerminalReadError("Mailchimp JSON response exceeds 16 MiB");
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    body += decoder.decode();
+    return body ? JSON.parse(body) as unknown : null;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 type RequestOptions = { remainingMs?: number; maxRetries?: number };
@@ -236,15 +272,13 @@ async function providerFetchJson(
     let retryAfter: string | null = null;
     try {
       const response = await client.fetchFn(url, { ...init, signal });
-      const body = await response.text();
-      const parsed = body ? JSON.parse(body) as unknown : null;
+      const parsed = await readProviderJson(response, signal);
       if (response.ok) return parsed;
       const transient = response.status === 429 || (response.status >= 500 && !providerErrorName(parsed));
       if (!transient || attempt >= maxRetries) throw providerReadError(response.status, parsed);
       retryAfter = response.headers.get("retry-after");
     } catch (error) {
-      if (signal.aborted || attempt >= maxRetries ||
-          (error instanceof Error && error.message.startsWith("Mailchimp read failed"))) {
+      if (signal.aborted || attempt >= maxRetries || error instanceof TerminalReadError) {
         throw error;
       }
     }
