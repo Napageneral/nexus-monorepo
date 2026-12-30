@@ -30,6 +30,7 @@ function stateValues(orderRefs: string[]) {
 
 function fakeRuntime(options: {
   orderAnswers: Record<string, unknown>[];
+  failOrder?: string;
   loops?: Array<{ id: string; orders: string[] }>;
   /** The first revise of this attachment id answers with a revision conflict. */
   conflictOnceFor?: string;
@@ -138,6 +139,9 @@ function fakeRuntime(options: {
       }
       case "moonsleep.customer_operations.inspect": {
         inspected.push(String(params.order_id));
+        if (params.order_id === options.failOrder) {
+          throw new Error("timed out");
+        }
         const answer = options.orderAnswers[Math.min(orderCalls, options.orderAnswers.length - 1)];
         orderCalls += 1;
         return answer;
@@ -184,6 +188,10 @@ function fakeRuntime(options: {
     }
   });
   return { invoke, calls, attachments, inspected };
+}
+
+function watchOrders(runtime: ReturnType<typeof fakeRuntime>) {
+  return JSON.parse(String(runtime.attachments.get(`${LOOP}:watch`)?.values.orders_json));
 }
 
 function context(
@@ -372,6 +380,97 @@ describe("MoonSleep customer open-loop watch", () => {
       }
     }
     expect(runtime.inspected).toEqual([...orders, ...orders]);
+  });
+
+  it("rotates a persistently failing order without waking the case or starving siblings", async () => {
+    const orders = ["A", "B", "C"];
+    const runtime = fakeRuntime({
+      loops: [{ id: LOOP, orders }],
+      orderAnswers: [orderAnswer(true, false, "released")],
+      failOrder: "A",
+      stateExtra: openCase,
+    });
+    const config = { max_inspects: 1, situation_job_id: "jobdef_situation" };
+    for (let run = 1; run <= 6; run++) {
+      const result = await execute(context(runtime.invoke, run * 1_000, config));
+      expect(result).toMatchObject({ inspects: 1, changes: 0, redrafts: [] });
+      if (run === 1 || run === 4) {
+        expect(result.errors).toEqual([`${LOOP} A: inspect timed out`]);
+        expect(result.input_events).toEqual([]);
+        expect(watchOrders(runtime).A).toEqual({ attempted_at: run * 1_000 });
+      } else {
+        expect(result.errors).toEqual([]);
+      }
+    }
+    expect(runtime.inspected).toEqual([...orders, ...orders]);
+    expect(runtime.attachments.get(`${LOOP}:state`)?.values.hold_refs_json).toBe("[]");
+    expect(runtime.calls.some(({ method }) => method === "jobs.invoke")).toBe(false);
+  });
+
+  it.each([false, true])("compares recovery with the last good snapshot (label added: %s)", async (labelled) => {
+    const good = orderAnswer(false, false, "released");
+    const runtime = fakeRuntime({
+      loops: [{ id: LOOP, orders: ["A", "B"] }],
+      orderAnswers: [good, good, { status: "unavailable" }, good, orderAnswer(labelled, false, "released")],
+    });
+    const run = (now: number) => execute(context(runtime.invoke, now, { max_inspects: 1 }));
+    await run(1_000);
+    const original = watchOrders(runtime).A;
+    await run(2_000);
+    expect(await run(3_000)).toMatchObject({
+      errors: [`${LOOP} A: inspect unavailable`],
+      changes: 0,
+      input_events: [],
+    });
+    expect(watchOrders(runtime).A).toEqual({ ...original, attempted_at: 3_000 });
+    await run(4_000);
+    const recovery = await run(5_000);
+    expect(runtime.inspected).toEqual(["A", "B", "A", "B", "A"]);
+    expect(recovery).toMatchObject({
+      errors: [],
+      changes: labelled ? 1 : 0,
+      input_events: labelled ? [{ change: "label_printed", order_reference: "A" }] : [],
+    });
+    const recovered = watchOrders(runtime).A;
+    expect(recovered.seen_at).toBe(5_000);
+    expect(recovered).not.toHaveProperty("attempted_at");
+    expect(recovered.digest === original.digest).toBe(!labelled);
+  });
+
+  it("retries a failed inspection's checkpoint once and treats recovery as a first sighting", async () => {
+    const good = orderAnswer(true, false, "released");
+    const runtime = fakeRuntime({
+      loops: [{ id: LOOP, orders: ["A", "B"] }],
+      orderAnswers: [good, { status: "unavailable" }, good, good],
+      conflictOnceFor: `${LOOP}:watch`,
+    });
+    const run = (now: number) => execute(context(runtime.invoke, now, { max_inspects: 1 }));
+    await run(1_000);
+    const failure = await run(2_000);
+    expect(failure).toMatchObject({
+      errors: [`${LOOP} B: inspect unavailable`],
+      changes: 0,
+      input_events: [],
+    });
+    const watchCalls = runtime.calls.filter(({ params }) => params.id === `${LOOP}:watch`);
+    expect(watchCalls.slice(-3).map(({ method }) => method)).toEqual([
+      "facets.attachments.revise",
+      "facets.attachments.get",
+      "facets.attachments.revise",
+    ]);
+    expect(watchOrders(runtime).B).toEqual({ attempted_at: 2_000 });
+    await run(3_000);
+    expect(await run(4_000)).toMatchObject({
+      errors: [],
+      changes: 0,
+      input_events: [{ change: "order_first_seen", order_reference: "B", wake: false }],
+    });
+    expect(runtime.inspected).toEqual(["A", "B", "A", "B"]);
+    expect(watchOrders(runtime).B).toEqual({
+      digest: expect.any(String),
+      slice: expect.any(Object),
+      seen_at: 4_000,
+    });
   });
 
   it("skips unchanged watch writes when every order fits the inspection budget", async () => {
