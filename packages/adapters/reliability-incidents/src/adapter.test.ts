@@ -7,6 +7,7 @@ import test from "node:test";
 import type { AdapterContext, AdapterInboundRecord } from "@nexus-project/adapter-sdk-ts";
 
 import {
+  type IncidentTransition,
   buildRecordIngestEnvelope,
   captureBatch,
   captureNormalizedEvent,
@@ -204,22 +205,52 @@ test("emits a corrected event under the same external record id (the store keeps
   assert.notEqual(emitted[0]?.payload.content, emitted[1]?.payload.content);
 });
 
-test("validates an entire batch before emitting any record", async () => {
+test("rejects a bad second event before emission and replays corrected v1 events with explicit impact", async () => {
   const ctx = context();
   const config = readRuntimeConfig(ctx);
   const emitted: AdapterInboundRecord[] = [];
-  await assert.rejects(
-    captureBatch(
-      ctx,
-      config,
-      [fixture(), fixture({ event_id: "evt-invalid", severity: "panic" })],
-      async (record) => {
-        emitted.push(record);
-      },
-    ),
-    /severity is not supported/u,
-  );
-  assert.equal(emitted.length, 0);
+  const emit = async (record: AdapterInboundRecord) => {
+    emitted.push(record);
+  };
+  const first = fixture({ customer_impact: { status: "unknown" } });
+  delete first.observed_at;
+  const second = fixture({ event_id: "evt-updated", transition: "updated", customer_impact: { status: "confirmed" } });
+
+  async function rejectSecond(field: string, value: unknown, message: string) {
+    const invalid = { ...second };
+    if (value === undefined) delete invalid[field];
+    else invalid[field] = value;
+    await assert.rejects(captureBatch(ctx, config, [first, invalid], emit), { message });
+    assert.equal(emitted.length, 0);
+  }
+
+  await rejectSecond("severity", "panic", "severity is not supported");
+  for (const version of [undefined, null, true, "1", [1], 2, 0, NaN]) {
+    await rejectSecond("schema_version", version, "unsupported schema_version");
+  }
+  for (const impact of [undefined, null, "confirmed", [], Object.create({ status: "confirmed" })]) {
+    await rejectSecond("customer_impact", impact, "customer_impact must be a plain object");
+  }
+  for (const impact of [{}, { status: null }, { status: "private-value" }, { status: " CONFIRMED " }]) {
+    await rejectSecond("customer_impact", impact, "customer_impact.status is not supported");
+  }
+
+  const result = await captureBatch(ctx, config, [first, second], emit, { replay: true });
+  assert.equal(result.emitted, 2);
+  assert.equal(result.deduped, 0);
+  assert.equal(result.revised, 0);
+  assert.equal(result.replayed, 0);
+  assert.equal(emitted.length, 2);
+  for (const [index, input] of [first, second].entries()) {
+    const record = emitted[index]!;
+    const event = record.payload.metadata?.incident_event as IncidentTransition;
+    assert.equal(record.payload.external_record_id, `${config.source_id}:${input.event_id}`);
+    assert.equal(event.schema_version, 1);
+    assert.equal(event.observed_at, input.observed_at ?? input.occurred_at);
+    assert.deepEqual(event.customer_impact, input.customer_impact);
+    assert.equal(record.routing.metadata?.customer_impact_status, event.customer_impact.status);
+    assert.ok(record.payload.content.split("\n").includes(`Customer impact: ${event.customer_impact.status}`));
+  }
 });
 
 test("rejects credential-like metadata keys while allowing incident prose", () => {
