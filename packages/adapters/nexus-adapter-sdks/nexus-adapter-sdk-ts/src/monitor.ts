@@ -108,27 +108,33 @@ export function pollBackfill<TClient, TCursor, TPage, TItem>(
     }
 
     const seen = new Set<TCursor>();
+    function rememberCursor(cursor: TCursor) {
+      // Opaque mutable cursors have no generic value equality. The page limit still applies.
+      if (typeof cursor === "object" || typeof cursor === "function") return;
+      if (seen.has(cursor)) throw new Error("backfill cursor repeated");
+      seen.add(cursor);
+    }
+    if (state.cursor != null) rememberCursor(state.cursor);
+
     for (let pages = 0; !ctx.signal.aborted; pages++) {
       if (pages >= MAX_BACKFILL_PAGES) {
         throw new Error(`backfill page limit reached (${MAX_BACKFILL_PAGES}) with more pages pending`);
       }
-      // Cursorless sources may advance internally. Opaque mutable objects have no
-      // generic value equality, so the page ceiling also bounds those sources.
-      if (config.pageCursor || config.nextCursor) {
-        const cursor = state.cursor;
-        if (pages > 0 && cursor == null) {
-          throw new Error("missing backfill cursor");
-        }
-        if (cursor != null && typeof cursor !== "object" && typeof cursor !== "function") {
-          if (seen.has(cursor)) throw new Error("backfill cursor repeated");
-          seen.add(cursor);
-        }
-      }
       const page = await config.poll({ ...state, since: args.since, signal: ctx.signal });
-      const { itemCount } = await emitPage(config, state, page, emit);
+      // Keep this page private until its continuation is valid.
+      const records: AdapterInboundRecord[] = [];
+      const { itemCount } = await emitPage(config, state, page, (record) => records.push(record));
       const hasMore = config.hasMore
         ? await config.hasMore({ ...state, page, itemCount })
         : itemCount > 0;
+      if (hasMore && (config.pageCursor || config.nextCursor)) {
+        const cursor = state.cursor;
+        if (cursor == null || (typeof cursor === "string" && !cursor.trim())) {
+          throw new Error("missing backfill cursor");
+        }
+        rememberCursor(cursor);
+      }
+      for (const record of records) emit(record);
       if (!hasMore) {
         return;
       }
