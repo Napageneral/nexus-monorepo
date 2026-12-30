@@ -383,7 +383,135 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function testGatewayResponses(route: "oauth" | "metadata" | "exchange" | "call") {
+  const oauth = route === "oauth";
+  const scenarios = [
+    "exact", "oversized", "chunked", "understated", "stalled headers", "stalled body",
+    oauth ? "form" : "malformed",
+  ];
+  it.each(scenarios)(`bounds ${route} upstream responses: %s`, async (scenario) => {
+    const limit = 1024 * 1024;
+    const sentinel = "SECRET84";
+    const payload = { access_token: "token+🌙" };
+    const stalled = scenario.startsWith("stalled");
+    const valid = scenario === "exact" || scenario === "form";
+    const cancelled = vi.fn();
+    const requests: string[] = [];
+    const upstream = await listen(createHttpServer((req, res) => {
+      req.resume();
+      requests.push(req.url!.split("?")[0]);
+      res.on("close", () => {
+        if (!res.writableEnded) cancelled();
+      });
+      // An uncancelled request must fail the assertions instead of hanging teardown.
+      res.setTimeout(2_000, () => res.end());
+      if (scenario === "stalled headers") return;
+      res.statusCode = oauth ? 200 : 422;
+      if (scenario === "malformed") return res.end(sentinel);
+      if (scenario === "oversized") {
+        res.setHeader("content-length", limit + 1);
+        res.write(sentinel);
+        return;
+      }
+      if (scenario === "stalled body") {
+        res.write(JSON.stringify({ token: sentinel }));
+        return;
+      }
+      const bytes = Buffer.alloc(limit, " ");
+      if (valid) {
+        bytes.write(scenario === "form" ? new URLSearchParams(payload).toString() : JSON.stringify(payload));
+        res.setHeader("content-length", limit);
+        res.end(bytes);
+        return;
+      }
+      // Leave EOF open after crossing the limit by one byte.
+      bytes.write(JSON.stringify({ token: sentinel }));
+      res.write(bytes);
+      res.write(" ");
+    }));
+
+    const config = baseConfig(upstream.origin);
+    config.tenants.get("tenant-dev")!.runtimeAuthToken = "runtime-token";
+    const frontdoor = await listen(createFrontdoorServer({ config }).server);
+    withStore(config, (store) => {
+      store.upsertServerAppInstall({ serverId: "tenant-dev", appId: "glowbot", status: "installed" });
+    });
+    vi.stubEnv("TEST_GATEWAY_SECRET", "test-secret");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    if (oauth) {
+      seedPlatformManagedOauthProfile(config, { clientSecretRef: "env:TEST_GATEWAY_SECRET" });
+    } else {
+      seedProductControlPlaneRoute(config, {
+        appId: "glowbot", baseUrl: upstream.origin, authTokenRef: "env:TEST_GATEWAY_SECRET",
+      });
+    }
+
+    // Exercise real fetch cancellation on loopback, including the provider token URL.
+    const realFetch = globalThis.fetch;
+    const timeout = AbortSignal.timeout;
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout(stalled ? 300 : ms));
+    const upstreamFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const response = await realFetch(upstream.origin + url.pathname + url.search, init);
+      if (scenario !== "understated") return response;
+      // Override the length after HTTP framing so the reader still sees the extra bytes.
+      return new Response(response.body, { status: response.status, headers: { "content-length": "1" } });
+    });
+    vi.stubGlobal("fetch", upstreamFetch);
+    const log = vi.spyOn(process.stdout, "write");
+    const path = {
+      call: "/product-control-plane/call",
+      metadata: "/managed-connections/profile",
+      exchange: "/managed-connections/profile/exchange",
+      oauth: "/managed-connections/profile/exchange",
+    }[route];
+    const query = route === "metadata" ? "?service=google&adapter_id=google&auth_method_id=google_oauth_managed" : "";
+    const body = route === "call" ? { operation: "glowbotHub.productFlags.list", payload: {} } : {
+      service: "google", adapter: "google", authMethodId: "google_oauth_managed",
+      code: "single-use", redirectUri: "https://tenant.example/callback",
+    };
+    try {
+      const response = await realFetch(frontdoor.origin + "/api/internal" + path + query, {
+        method: route === "metadata" ? "GET" : "POST",
+        headers: {
+          authorization: "Bearer runtime-token",
+          "content-type": "application/json",
+          "x-nexus-auth-via": "frontdoor",
+          "x-nexus-entity-id": "entity-owner",
+          "x-nexus-app-id": "glowbot",
+        },
+        body: route === "metadata" ? undefined : JSON.stringify(body),
+      });
+      const text = await response.text();
+      expect(text).not.toContain(sentinel);
+      expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
+      expect(upstreamFetch).toHaveBeenCalledOnce();
+      expect(requests).toEqual([oauth ? "/o/oauth2/token" : "/api/internal/frontdoor" + path]);
+      expect(deadline).toHaveBeenCalledExactlyOnceWith(5_000);
+      if (valid) {
+        expect(response.status).toBe(oauth ? 200 : 422);
+        expect(JSON.parse(text)).toEqual(payload);
+      } else {
+        expect(response.status).toBe(502);
+        expect(JSON.parse(text)).toEqual({
+          ok: false, error: oauth ? "managed_oauth_exchange_failed" : "product_control_plane_relay_failed",
+        });
+      }
+      if (stalled) expect(upstreamFetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      if (!valid && scenario !== "malformed") {
+        await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
+      }
+    } finally {
+      upstream.server.closeAllConnections();
+    }
+  });
+}
+
 describe("managed connection profile endpoints", () => {
+  testGatewayResponses("oauth");
+  testGatewayResponses("metadata");
+  testGatewayResponses("exchange");
+
   it("returns managed oauth metadata for an installed app when the runtime is authenticated", async () => {
     const config = baseConfig("http://127.0.0.1:18789");
     config.tenants.set("tenant-dev", {
@@ -789,6 +917,8 @@ describe("managed connection profile endpoints", () => {
 });
 
 describe("product control plane gateway", () => {
+  testGatewayResponses("call");
+
   it("relays clinic app product operations to the configured product control plane", async () => {
     const config = baseConfig("http://127.0.0.1:18789");
     config.tenants.set("tenant-dev", {
