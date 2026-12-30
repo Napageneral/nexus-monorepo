@@ -443,12 +443,23 @@ export const inspectGmailConversation: NexAppMethodHandler = async (ctx) => {
 };
 
 async function readCommunicationRecords(ctx: NexAppMethodContext, ids: readonly string[]) {
-  const records: CommunicationRecord[] = [];
-  for (const id of ids) {
-    const response = unwrap(await ctx.nex.records.get({ id }));
-    records.push(toCommunicationRecord(row(response.record)));
+  const { records } = unwrap(await ctx.nex.records.get_many({ ids: [...ids] }));
+  if (!Array.isArray(records) || records.length !== ids.length) {
+    throw new Error("records.get_many did not return the requested record count");
   }
-  return records;
+
+  const remaining = new Map(ids.map((id, index) => [id, index]));
+  const ordered: Row[] = [];
+  for (const entry of records) {
+    const record = row(entry);
+    const id = record.id;
+    if (typeof id !== "string") throw new Error("records.get_many returned an invalid record ID");
+    const index = remaining.get(id);
+    if (index === undefined) throw new Error("records.get_many returned an unexpected or duplicate record ID");
+    remaining.delete(id);
+    ordered[index] = record;
+  }
+  return ordered.map(toCommunicationRecord);
 }
 
 export const projectReviewedCohort: NexAppMethodHandler = async (ctx) => {
