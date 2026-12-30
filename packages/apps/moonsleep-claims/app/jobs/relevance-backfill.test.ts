@@ -73,6 +73,16 @@ function invokedRecords(invoke: ReturnType<typeof invokeRouter>) {
 }
 
 describe("MoonSleep Claims relevance backfill", () => {
+  it("validates rows beyond the first lookup window and cutoff before reading evidence", async () => {
+    const records = Array.from({ length: 9 }, (_, i) => record(`gmail:message:${i}`, 100 - i));
+    const invoke = invokeRouter([...records, { ...record("gmail:message:bad", 90), id: null }]);
+    const ctx = context({ invoke, input: { run_token: "invalid-tail", minimum_timestamp_ms: 93 } });
+
+    await expect(executeMoonSleepClaimsRelevanceBackfill(ctx)).rejects.toThrow(/records\.list/);
+    expect(ctx.derivedRecords.lookup).not.toHaveBeenCalled();
+    expect(invokedRecords(invoke)).toEqual([]);
+  });
+
   it("reads a classified page in bounded windows and resumes after its last record", async () => {
     const records = Array.from({ length: 1_000 }, (_, i) => record(`gmail:message:${i}`, 1_000 - i));
     const invoke = invokeRouter(records);
@@ -397,6 +407,7 @@ describe("MoonSleep Claims relevance backfill", () => {
       records_examined: 2,
       enqueued: 1,
       older_than_cutoff_skipped: 1,
+      next_scan_cursor: { timestamp: 900, receivedAt: 905, id: "gmail:message:old" },
       corpus_pass_complete: true,
       continuation_run_id: null,
     });

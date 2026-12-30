@@ -93,7 +93,7 @@ describe.each([
     trigger: "moonsleep_claims_relevance_backfill",
     version: MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION,
   },
-])("$name backfill bounds", (job) => {
+])("$name backfill admission", (job) => {
   const { name, execute, target, outstanding, maximum, cursorError, trigger, version } = job;
   const base = { run_token: "pass", ...target };
   const bounds: [field: string, min: number, max: number, fallback: number][] = [
@@ -133,6 +133,112 @@ describe.each([
     await refuse(cursor, cursorError);
   });
 
+  it.each([
+    { status: "queued", reply: {} },
+    { status: "running", reply: { runs: null } },
+    { status: "queued", reply: { runs: { length: 0 } } },
+    { status: "running", reply: { runs: 0 } },
+  ])("rejects invalid $status response $reply before scanning or admitting", async ({ status, reply }) => {
+    const invoke = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === "jobs.runs.list") return params.status === status ? reply : { runs: [] };
+      return {};
+    });
+    await expect(execute(context({ invoke, input: base }))).rejects.toThrow(/jobs\.runs\.list/);
+    expect(invoke.mock.calls.map(([method]) => method)).toEqual(["jobs.runs.list", "jobs.runs.list"]);
+  });
+
+  const first = name === "investigator"
+    ? relevanceRecord("gmail:message:b", 100)
+    : {
+        id: "gmail:message:b",
+        platform: "gmail",
+        timestamp: 100,
+        received_at: 101,
+        metadata: { from: "claims@ups.com" },
+      };
+  const second = { ...first, id: "gmail:message:a" };
+  const boundary = { ...first, id: "gmail:message:c" };
+  const scan = {
+    ...base,
+    scan_before_timestamp: boundary.timestamp,
+    scan_before_received_at: boundary.received_at,
+    scan_before_id: boundary.id,
+    page_size: 2,
+    max_outstanding: 1,
+  };
+
+  it.each([
+    ["missing records", {}],
+    ["null records", { records: null }],
+    ["array-like records", { records: { length: 0 } }],
+    ["oversized page", { records: [first, second, { ...second, timestamp: 99 }] }],
+    ["null row", { records: [first, null] }],
+    ["missing keys", { records: [first, {}] }],
+    ["string timestamp", { records: [first, { ...second, timestamp: "99" }] }],
+    ["fractional timestamp", { records: [first, { ...second, timestamp: 99.5 }] }],
+    ["unsafe timestamp", { records: [first, { ...second, timestamp: Number.MIN_SAFE_INTEGER - 1 }] }],
+    ["nonfinite received_at", { records: [first, { ...second, received_at: NaN }] }],
+    ["string received_at", { records: [first, { ...second, received_at: "100" }] }],
+    ["fractional received_at", { records: [first, { ...second, received_at: 100.5 }] }],
+    ["non-string id", { records: [first, { ...second, id: 1 }] }],
+    ["blank id", { records: [first, { ...second, id: "  " }] }],
+    ["duplicate tuple", { records: [first, { ...first }] }],
+    ["replayed boundary", { records: [boundary, first] }],
+    ["replayed final boundary", { records: [first, boundary] }],
+    ["newer timestamp", { records: [{ ...first, timestamp: 101 }] }],
+    ["newer received_at", { records: [{ ...first, received_at: 102 }] }],
+    ["reversed tie", { records: [second, first] }],
+  ] as const)("rejects %s before any child or continuation", async (_, reply) => {
+    const invoke = vi.fn(async (method: string) =>
+      method === "jobs.runs.list" ? { runs: [] } : reply,
+    );
+    const ctx = context({ invoke, input: scan });
+    await expect(execute(ctx)).rejects.toThrow(/records\.list/);
+    expect(ctx.derivedRecords.lookup).not.toHaveBeenCalled();
+    expect(invoke.mock.calls.map(([method]) => method)).toEqual([
+      "jobs.runs.list", "jobs.runs.list", "records.list",
+    ]);
+  });
+
+  it("finishes on an explicit empty page", async () => {
+    const invoke = router([]);
+    await expect(execute(context({ invoke, input: scan }))).resolves.toMatchObject({
+      corpus_pass_complete: true,
+      records_examined: 0,
+      enqueued: 0,
+      continuation_run_id: null,
+    });
+    expect(invoke.mock.calls.some(([method]) => method === "jobs.invoke")).toBe(false);
+  });
+
+  it.each([
+    { budget: 1, capacity: 2, continues: false },
+    { budget: 3, capacity: 1, continues: true },
+  ])("stops at the last examined tie with budget $budget", async ({ budget, capacity, continues }) => {
+    const invoke = router([first, second]);
+    const ctx = context({
+      invoke,
+      input: { ...scan, max_outstanding: capacity, remaining_enqueue_budget: budget },
+      derivedRecords: { lookup: vi.fn().mockResolvedValue(null), commit: vi.fn() },
+    });
+    await expect(execute(ctx)).resolves.toMatchObject({
+      records_examined: 1,
+      enqueued: 1,
+      next_scan_cursor: { timestamp: 100, receivedAt: 101, id: first.id },
+      remaining_enqueue_budget: budget - 1,
+      corpus_pass_complete: false,
+    });
+    const calls = invoke.mock.calls.filter(([method]) => method === "jobs.invoke");
+    expect(calls).toHaveLength(continues ? 2 : 1);
+    expect(invokedEventRecordId(calls[0][1])).toBe(first.id);
+    if (continues) {
+      expect(calls[1][1]).toMatchObject({
+        job_id: ctx.job.id,
+        input: { scan_before_timestamp: 100, scan_before_received_at: 101, scan_before_id: first.id },
+      });
+    }
+  });
+
   it("truncates a negative fractional step toward zero before checking its lower bound", async () => {
     const invoke = router([]);
     const result = await execute(context({ invoke, input: { ...base, step: -0.9 } }));
@@ -162,6 +268,7 @@ describe.each([
       ctx.job.id = `claims-${name}-backfill`;
       vi.spyOn(Date, "now").mockReturnValue(0);
       const result = await execute(ctx);
+      expect(invoke.mock.calls.some(([method]) => method === "records.list")).toBe(false);
       expect(result.step).toBe(expected.step);
       expect(result.enqueued).toBe(0);
       const step = expected.step + 1;

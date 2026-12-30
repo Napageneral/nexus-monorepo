@@ -2,10 +2,13 @@ import type { JobScriptContext } from "./context.js";
 import {
   activeBackfillRuns,
   isIdempotencyPayloadMismatch,
+  listBackfillRows,
   readBackfillCursor,
   readBackfillPage,
+  type BackfillRow,
+  type ScanCursor,
 } from "./admission.js";
-import { asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
+import { asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   moonSleepClaimsLogicalEmail,
   type MoonSleepClaimsLogicalEmail,
@@ -33,21 +36,7 @@ import {
   isMoonSleepGmailMessageSourceRecordId,
 } from "./gmail-message.js";
 
-type GmailRecord = {
-  id?: unknown;
-  platform?: unknown;
-  timestamp?: unknown;
-  received_at?: unknown;
-  metadata?: unknown;
-};
-
 type JobRun = { id?: unknown; status?: unknown };
-
-type ScanCursor = {
-  timestamp: number;
-  receivedAt: number;
-  id: string;
-};
 
 type BackfillInput = {
   runToken: string;
@@ -201,8 +190,8 @@ async function admittedEvidenceMatches(params: {
     "jobs.runs.list",
     { job_definition_id: params.classifierJobId, idempotency_key: params.idempotencyKey, limit: 2 },
   );
-  const runs = Array.isArray(listed.runs) ? listed.runs : [];
-  if (runs.length !== 1) {
+  const runs = listed.runs;
+  if (!Array.isArray(runs) || runs.length !== 1) {
     return null;
   }
   let admitted: Record<string, unknown>;
@@ -284,19 +273,19 @@ const LOOKUP_WINDOW_SIZE = 8;
 
 function lookupWindow(
   ctx: JobScriptContext,
-  records: GmailRecord[],
+  rows: BackfillRow[],
   input: BackfillInput,
   seenLogicalEmails: Map<string, string>,
 ) {
   // Reserve identities in scan order before starting each read, including copies in this window.
   const reads = [];
   try {
-    for (const record of records) {
-      if (asInteger(record.timestamp, Number.NaN) < input.minimumTimestampMs) {
+    for (const { record, cursor } of rows) {
+      if (cursor.timestamp < input.minimumTimestampMs) {
         reads.push({ skip: "cutoff" } as const);
         break;
       }
-      const sourceRecordId = asString(record.id);
+      const sourceRecordId = cursor.id;
       if (
         asString(record.platform) !== "gmail" ||
         !isMoonSleepGmailMessageSourceRecordId(sourceRecordId)
@@ -366,31 +355,18 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
   let alreadyClassified = 0;
   let alreadyAdmitted = 0;
   let enqueued = 0;
-  let records: GmailRecord[] = [];
-  let nextScanCursor = input.scanCursor;
+  let rows: BackfillRow[] = [];
   let latestAdmittedSourceRecordId: string | null = null;
   const seenLogicalEmails = new Map<string, string>();
 
   if (capacity > 0) {
-    const listed = await ctx.invoke<{ records?: GmailRecord[] }>("records.list", {
-      platform: "gmail",
-      limit: input.pageSize,
-      offset: 0,
-      ...(input.scanCursor
-        ? {
-            before_timestamp: input.scanCursor.timestamp,
-            before_received_at: input.scanCursor.receivedAt,
-            before_id: input.scanCursor.id,
-          }
-        : {}),
-    });
-    records = Array.isArray(listed.records) ? listed.records.slice(0, input.pageSize) : [];
-    while (examined < records.length && capacity > 0 && enqueued < input.remainingEnqueueBudget) {
+    rows = await listBackfillRows(ctx, "gmail", input.pageSize, input.scanCursor);
+    while (examined < rows.length && capacity > 0 && enqueued < input.remainingEnqueueBudget) {
       // Even if every read misses, every record in this window fits both admission limits.
       const size = Math.min(LOOKUP_WINDOW_SIZE, capacity, input.remainingEnqueueBudget - enqueued);
       const results = await lookupWindow(
         ctx,
-        records.slice(examined, examined + size),
+        rows.slice(examined, examined + size),
         input,
         seenLogicalEmails,
       );
@@ -398,18 +374,8 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
         if (result.status === "rejected") {
           throw result.reason;
         }
-        const record = records[examined];
+        const sourceRecordId = rows[examined].cursor.id;
         examined += 1;
-        const recordTimestamp = asInteger(record.timestamp, Number.NaN);
-        const recordReceivedAt = asInteger(record.received_at, Number.NaN);
-        const sourceRecordId = asString(record.id);
-        if (Number.isFinite(recordTimestamp) && Number.isFinite(recordReceivedAt) && sourceRecordId) {
-          nextScanCursor = {
-            timestamp: recordTimestamp,
-            receivedAt: recordReceivedAt,
-            id: sourceRecordId,
-          };
-        }
         if ("skip" in result.value) {
           skipped[result.value.skip] += 1;
           continue;
@@ -476,12 +442,11 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
     }
   }
 
+  const nextScanCursor = examined === 0 ? input.scanCursor : rows[examined - 1].cursor;
   const remainingEnqueueBudget = input.remainingEnqueueBudget - enqueued;
-  const exhaustedReturnedPage = records.length > 0 && examined >= records.length;
   const corpusPassComplete =
     skipped.cutoff > 0 ||
-    (capacity > 0 &&
-      (records.length === 0 || (exhaustedReturnedPage && records.length < input.pageSize)));
+    (capacity > 0 && examined === rows.length && rows.length < input.pageSize);
   const shouldContinue = remainingEnqueueBudget > 0 && !corpusPassComplete;
   const continuation = shouldContinue
     ? await scheduleContinuation({
