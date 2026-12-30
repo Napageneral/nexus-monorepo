@@ -14,6 +14,16 @@ import {
 
 type ClientRequestMock = ReturnType<typeof vi.fn>;
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 function makeState(requestMock: ClientRequestMock): IntegrationsState {
   return {
     client: {
@@ -96,6 +106,247 @@ describe("integrations controller", () => {
     expect(state.integrationsError).toBeNull();
     expect(state.integrationsLoaded).toBe(true);
     expect(state.integrationsLoading).toBe(false);
+  });
+
+  it("waits for one trailing pass across a burst, even when the first list fails", async () => {
+    const first = deferred();
+    const trailing = deferred<unknown>();
+    const started = deferred();
+    const request = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return trailing.promise;
+      })
+      .mockResolvedValue({ connections: [] });
+    const state = makeState(request);
+    const initial = loadIntegrations(state);
+    const settled = vi.fn();
+    const burst = Array.from({ length: 10 }, () => loadIntegrations(state).then(settled));
+    expect(request).toHaveBeenCalledTimes(1);
+
+    first.reject(new Error("temporary failure"));
+    await started.promise;
+    expect(settled).not.toHaveBeenCalled();
+    expect(state.integrationsLoading).toBe(true);
+    expect(state.integrationsError).toBeNull();
+
+    const rows = [connection("github", "a"), connection("github", "b")];
+    trailing.resolve({ connections: rows });
+    await Promise.all([initial, ...burst]);
+    expect(settled).toHaveBeenCalledTimes(10);
+    expect(state.integrationsAdapters).toMatchObject(rows);
+    expect(state.integrationsLoading).toBe(false);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "adapters.connections.list",
+      "adapters.connections.list",
+      "adapter.connections.list",
+      "adapters.connections.livesync.status",
+      "adapters.connections.livesync.status",
+    ]);
+  });
+
+  it("stops superseded workers and leaves the replacement's selection and setup intact", async () => {
+    const blocked = deferred<unknown>();
+    const full = deferred();
+    const rows = Array.from({ length: 20 }, (_, i) => connection("old", String(i)));
+    let reads = 0;
+    const oldRequest = vi.fn((method: string) => {
+      if (method === "adapters.connections.list") return Promise.resolve({ connections: rows });
+      if (++reads === 8) full.resolve();
+      return blocked.promise;
+    });
+    const state = makeState(oldRequest);
+    const old = loadIntegrations(state);
+    const queued = loadIntegrations(state);
+    await full.promise;
+    expect(reads).toBe(8);
+
+    const selected = connection("github", "b");
+    const request = vi.fn()
+      .mockResolvedValueOnce({ connections: [connection("github", "a"), selected] })
+      .mockResolvedValue({ connections: [] });
+    state.client = makeState(request).client;
+    state.integrationsSelectedAdapter = selectionKey(selected);
+    state.integrationsSessionId = "new-session";
+    const fresh = loadIntegrations(state);
+    expect(request).toHaveBeenCalledTimes(1);
+    await fresh;
+    const adapters = state.integrationsAdapters;
+    expect(adapters).toHaveLength(2);
+    blocked.resolve({ connections: [] });
+    await Promise.all([old, queued]);
+
+    expect(oldRequest).toHaveBeenCalledTimes(9);
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(state.integrationsAdapters).toBe(adapters);
+    expect(state.integrationsSelectedAdapter).toBe(selectionKey(selected));
+    expect(state.integrationsSessionId).toBe("new-session");
+    expect(state.integrationsError).toBeNull();
+    expect(state.integrationsLoading).toBe(false);
+  });
+
+  it("ignores an old rejection and cleanup while the new client is still loading", async () => {
+    const before = deferred();
+    const after = deferred();
+    const state = makeState(vi.fn(() => before.promise));
+    const old = loadIntegrations(state);
+    const request = vi.fn(() => after.promise);
+    state.client = makeState(request).client;
+    const fresh = loadIntegrations(state);
+    expect(request).toHaveBeenCalledTimes(1);
+    before.reject(new Error("old error"));
+    await old;
+    expect(state.integrationsError).toBeNull();
+    expect(state.integrationsLoaded).toBe(false);
+    expect(state.integrationsLoading).toBe(true);
+
+    after.reject(new Error("current error"));
+    await fresh;
+    expect(state.integrationsError).toContain("current error");
+    expect(state.integrationsLoading).toBe(false);
+    expect(state.integrationsLoaded).toBe(true);
+  });
+
+  it("discards a pending list on disconnect even if the same client reconnects", async () => {
+    const before = deferred<unknown>();
+    const request = vi.fn().mockReturnValueOnce(before.promise).mockResolvedValue({ connections: [] });
+    const state = makeState(request);
+    const old = loadIntegrations(state);
+    state.connected = false;
+    await loadIntegrations(state);
+    expect(state.integrationsError).toBe("Runtime not connected.");
+    expect(state.integrationsLoading).toBe(false);
+    state.connected = true;
+    await loadIntegrations(state);
+    before.resolve({ connections: [connection("old", "a")] });
+    await old;
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(state.integrationsAdapters).toEqual([]);
+    expect(state.integrationsError).toBeNull();
+  });
+
+  it("keeps the toggle result when an earlier status read finishes late", async () => {
+    const started = deferred();
+    const status = deferred<unknown>();
+    const selected = connection("github", disabled.connectionId);
+    const enabled = { configured: true, running: true, state: "running" };
+    const request = vi.fn(async (method: string) => {
+      if (method === "adapters.connections.list") return { connections: [selected] };
+      if (method === "adapter.connections.list") return { connections: [] };
+      if (method === "adapters.connections.livesync.status") {
+        started.resolve();
+        return status.promise;
+      }
+      return { connectionId: selected.connectionId, live_sync: enabled };
+    });
+    const state = makeState(request);
+    state.integrationsAdapters = [selected];
+    state.integrationsSelectedAdapter = selectionKey(selected);
+    const old = loadIntegrations(state);
+    await started.promise;
+    await setIntegrationLivesync(state, "github", true);
+    expect(state.integrationsAdapters[0].live_sync).toEqual(enabled);
+    expect(state.integrationsLoading).toBe(false);
+    status.resolve(disabled);
+    await old;
+    expect(state.integrationsAdapters[0].live_sync).toEqual(enabled);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "adapters.connections.list",
+      "adapter.connections.list",
+      "adapters.connections.livesync.status",
+      "adapters.connections.livesync.enable",
+    ]);
+  });
+
+  it("keeps a queued refresh across a toggle and waits for its post-write inventory", async () => {
+    const before = deferred<unknown>();
+    const after = deferred<unknown>();
+    const started = deferred();
+    const selected = connection("github", disabled.connectionId);
+    const request = vi.fn()
+      .mockReturnValueOnce(before.promise)
+      .mockResolvedValueOnce(disabled)
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return after.promise;
+      })
+      .mockResolvedValueOnce({ connections: [{ id: selected.connectionId }] })
+      .mockResolvedValueOnce(disabled);
+    const state = makeState(request);
+    state.integrationsAdapters = [selected];
+    state.integrationsSelectedAdapter = selectionKey(selected);
+    const old = loadIntegrations(state);
+    const queued = loadIntegrations(state).then(() => state.integrationsAdapters[0].connections);
+    const toggle = setIntegrationLivesync(state, "github", false);
+    await started.promise;
+    before.resolve({ connections: [] });
+    // Let the superseded list and its cleanup settle before releasing the fresh list.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state.integrationsLoading).toBe(true);
+    after.resolve({ connections: [selected] });
+    expect(await queued).toMatchObject([{ id: selected.connectionId }]);
+    await Promise.all([old, toggle]);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "adapters.connections.list",
+      "adapters.connections.livesync.disable",
+      "adapters.connections.list",
+      "adapter.connections.list",
+      "adapters.connections.livesync.status",
+    ]);
+  });
+
+  it("does not let a replaced client's write retire a new read or clear another action", async () => {
+    const before = deferred<unknown>();
+    const after = deferred<unknown>();
+    const list = deferred<unknown>();
+    const selected = connection("github", disabled.connectionId);
+    const state = makeState(vi.fn(() => before.promise));
+    state.integrationsAdapters = [selected];
+    state.integrationsSelectedAdapter = selectionKey(selected);
+    const old = setIntegrationLivesync(state, "github", true);
+    const request = vi.fn().mockReturnValueOnce(list.promise).mockReturnValueOnce(after.promise);
+    state.client = makeState(request).client;
+    const fresh = loadIntegrations(state);
+    const toggle = setIntegrationLivesync(state, "github", false);
+    before.resolve({ connectionId: selected.connectionId, live_sync: {
+      configured: true, running: true, state: "running",
+    } });
+    await old;
+    expect(state.integrationsAdapters[0].live_sync).toBeUndefined();
+    expect(state.integrationsBusyAction).toBe("livesync_off");
+    expect(state.integrationsLoading).toBe(true);
+    list.reject(new Error("new read failed"));
+    await fresh;
+    expect(state.integrationsError).toContain("new read failed");
+    after.resolve(disabled);
+    await toggle;
+    expect(state.integrationsBusyAction).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes immediately after one disconnect without waiting for a stale list", async () => {
+    const before = deferred<unknown>();
+    const selected = connection("github", "a");
+    const request = vi.fn()
+      .mockReturnValueOnce(before.promise)
+      .mockResolvedValueOnce({ status: "disconnected" })
+      .mockResolvedValueOnce({ connections: [] });
+    const state = makeState(request);
+    state.integrationsAdapters = [selected];
+    state.integrationsSelectedAdapter = selectionKey(selected);
+    const old = loadIntegrations(state);
+    await disconnectIntegrationAdapter(state, "github");
+    expect(state.integrationsAdapters).toEqual([]);
+    before.resolve({ connections: [selected] });
+    await old;
+    expect(state.integrationsSelectedAdapter).toBe("");
+    expect(state.integrationsAdapters).toEqual([]);
+    expect(request.mock.calls).toEqual([
+      ["adapters.connections.list", { include_summaries: false }],
+      ["adapters.connections.disconnect", { connectionId: "a" }],
+      ["adapters.connections.list", { include_summaries: false }],
+    ]);
   });
 
   it.each([
