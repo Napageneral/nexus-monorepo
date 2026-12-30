@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -65,6 +68,77 @@ func TestServeSessionServe_InvokeRequest(t *testing.T) {
 	}
 	if frame["ok"] != true {
 		t.Fatalf("expected ok=true, got %v", frame["ok"])
+	}
+}
+
+const twoInvokeRequests = `{"type":"invoke.request","request_id":"req-1"}
+{"type":"invoke.request","request_id":"req-2"}
+`
+
+func TestServeSessionServe_ReplyWriteFailureStopsDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply *AdapterServeInvokeResultFrame
+		err   error
+	}{
+		{name: "handler error", err: errors.New("invoke failed")},
+		{name: "success", reply: &AdapterServeInvokeResultFrame{OK: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, writer := io.Pipe()
+			reader.Close()
+			defer writer.Close()
+			session := NewServeSession(strings.NewReader(twoInvokeRequests), writer)
+			err := session.Serve(context.Background(), ServeHandlers{
+				OnInvoke: func(_ context.Context, frame AdapterServeInvokeRequestFrame) (*AdapterServeInvokeResultFrame, error) {
+					if frame.RequestID != "req-1" {
+						t.Fatalf("dispatched %q after failed write", frame.RequestID)
+					}
+					return tc.reply, tc.err
+				},
+			})
+			if !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("Serve returned %v, want closed pipe error", err)
+			}
+		})
+	}
+}
+
+func TestServeSessionServe_ContinuesAfterHandlerErrorOrNilReply(t *testing.T) {
+	success := map[string]any{"type": "invoke.result", "request_id": "req-2", "ok": true}
+	for _, tc := range []struct {
+		name     string
+		firstErr error
+		want     []map[string]any
+	}{
+		{
+			name:     "handler error",
+			firstErr: errors.New("invoke failed"),
+			want: []map[string]any{
+				{"type": "invoke.result", "request_id": "req-1", "ok": false, "error": map[string]any{"message": "invoke failed"}},
+				success,
+			},
+		},
+		{name: "nil reply", want: []map[string]any{success}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			session := NewServeSession(strings.NewReader(twoInvokeRequests), &out)
+			err := session.Serve(context.Background(), ServeHandlers{
+				OnInvoke: func(_ context.Context, frame AdapterServeInvokeRequestFrame) (*AdapterServeInvokeResultFrame, error) {
+					if frame.RequestID == "req-1" {
+						return nil, tc.firstErr
+					}
+					return &AdapterServeInvokeResultFrame{OK: true}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parseJSONLLines(t, out.String()); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got replies %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
