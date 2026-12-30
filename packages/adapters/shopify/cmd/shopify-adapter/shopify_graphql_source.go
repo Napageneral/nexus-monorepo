@@ -104,11 +104,6 @@ func sourcePageResult(records []nexadapter.AdapterInboundRecord, pageInfo shopif
 	return records, next, false, nil
 }
 
-func inSourceWindow(value string, since, through time.Time) bool {
-	updated := parseShopifyUpdatedAt(value)
-	return !updated.IsZero() && updated.After(since) && !updated.After(through)
-}
-
 func sourceRecords[Edge, Node any](
 	state *shopifyState, request shopifySourceRequest, since, through time.Time,
 	edges []Edge, pageInfo shopifyGraphQLPageInfo, unpack func(Edge) (Node, string, string),
@@ -215,16 +210,24 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 	request := sourceGraphQLRequest(state, operation, since, through, cursorValue, false)
 	request.Request["query"] = query
 	var records []nexadapter.AdapterInboundRecord
-	add := func(id string, details shopifyGraphQLDiscountDetails, events shopifyDiscountEventConnection, raw json.RawMessage, payload map[string]any) {
+	add := func(i int, id string, details shopifyGraphQLDiscountDetails, events shopifyDiscountEventConnection, raw json.RawMessage, payload map[string]any) error {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("Shopify %s edges[%d].node.id is missing or blank", operation, i)
+		}
 		updatedAt := discountUpdatedAt(details.UpdatedAt, events, details.StartsAt, details.EndsAt)
-		if strings.TrimSpace(id) == "" || !inSourceWindow(updatedAt, since, through) {
-			return
+		updated := parseShopifyUpdatedAt(updatedAt)
+		if updated.IsZero() {
+			return fmt.Errorf("Shopify %s edges[%d].node has no valid updatedAt or event createdAt", operation, i)
+		}
+		if !updated.After(since) || updated.After(through) {
+			return nil
 		}
 		records = append(records, buildDiscountRecord(state, shopifyGraphQLDiscountRecord{
 			NodeGID: id, DiscountType: details.TypeName, Title: details.Title,
 			Status: details.Status, StartsAt: details.StartsAt, EndsAt: details.EndsAt,
 			UpdatedAt: updatedAt, rawProviderJSON: raw, rawProviderPayload: payload,
 		}, request))
+		return nil
 	}
 
 	var info shopifyGraphQLPageInfo
@@ -235,9 +238,11 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 		}
 		info = page.PageInfo
 		records = make([]nexadapter.AdapterInboundRecord, 0, len(page.Edges))
-		for _, edge := range page.Edges {
+		for i, edge := range page.Edges {
 			node := edge.Node
-			add(node.ID, node.CodeDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
+			if err := add(i, node.ID, node.CodeDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload); err != nil {
+				return nil, "", false, err
+			}
 		}
 	} else {
 		page, err := projectionPage[shopifyAutomaticDiscountNodeConnection](ctx, state, shopifyAutomaticDiscountsSourceDocument, variables, operation, "automaticDiscountNodes")
@@ -246,9 +251,11 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 		}
 		info = page.PageInfo
 		records = make([]nexadapter.AdapterInboundRecord, 0, len(page.Edges))
-		for _, edge := range page.Edges {
+		for i, edge := range page.Edges {
 			node := edge.Node
-			add(node.ID, node.AutomaticDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
+			if err := add(i, node.ID, node.AutomaticDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload); err != nil {
+				return nil, "", false, err
+			}
 		}
 	}
 	if info.HasNextPage {
