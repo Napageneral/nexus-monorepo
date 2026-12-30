@@ -289,14 +289,23 @@ type DeliveryError struct {
 
 // --- Health ---
 
+// ConnectionAccountContact identifies the provider account or actor that a
+// connection represents.
+type ConnectionAccountContact struct {
+	Platform  string `json:"platform"`
+	SpaceID   string `json:"space_id"`
+	ContactID string `json:"contact_id"`
+}
+
 // AdapterHealth is the structured output of a `health` command.
 type AdapterHealth struct {
-	Connected    bool           `json:"connected"`
-	ConnectionID string         `json:"connection_id"`
-	Account      string         `json:"account,omitempty"`
-	LastEventAt  int64          `json:"last_event_at,omitempty"` // Unix ms
-	Error        string         `json:"error,omitempty"`
-	Details      map[string]any `json:"details,omitempty"`
+	Connected      bool                      `json:"connected"`
+	ConnectionID   string                    `json:"connection_id"`
+	Account        string                    `json:"account,omitempty"`
+	AccountContact *ConnectionAccountContact `json:"account_contact,omitempty"`
+	LastEventAt    int64                     `json:"last_event_at,omitempty"` // Unix ms
+	Error          string                    `json:"error,omitempty"`
+	Details        map[string]any            `json:"details,omitempty"`
 }
 
 // --- Accounts ---
