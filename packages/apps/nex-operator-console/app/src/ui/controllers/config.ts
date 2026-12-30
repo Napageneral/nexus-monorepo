@@ -48,10 +48,62 @@ const busyFlags = {
   "update.run": "updateRunning",
 } as const;
 
+type SubmittedConfig = {
+  raw: string;
+  config?: Record<string, unknown>;
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function stripWriteStamp(value: unknown): unknown {
+  if (!isPlainObject(value) || !isPlainObject(value.meta)) return value;
+  const restMeta: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value.meta)) {
+    if (key !== "lastTouchedVersion" && key !== "lastTouchedAt") {
+      restMeta[key] = entry;
+    }
+  }
+  const next: Record<string, unknown> = { ...value };
+  if (Object.keys(restMeta).length === 0) {
+    delete next.meta;
+  } else {
+    next.meta = restMeta;
+  }
+  return next;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (isPlainObject(value)) {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 // A refresh after a save must supersede any earlier snapshot still in flight.
 const snapshots = new WeakMap<ConfigState, object>();
 
-async function requestConfig(state: ConfigState, method: keyof typeof busyFlags, submittedRaw?: string) {
+async function requestConfig(
+  state: ConfigState,
+  method: keyof typeof busyFlags,
+  submitted?: SubmittedConfig,
+) {
   const client = state.client;
   const busy = busyFlags[method];
   if (!client || !state.connected || (method !== "config.get" && state[busy])) {
@@ -68,7 +120,7 @@ async function requestConfig(state: ConfigState, method: keyof typeof busyFlags,
   try {
     if (method === "config.get") {
       const snapshot = await client.request<ConfigSnapshot>(method, {});
-      if (current()) applyConfigSnapshot(state, snapshot, submittedRaw);
+      if (current()) applyConfigSnapshot(state, snapshot, submitted);
     } else if (method === "config.schema") {
       const schema = await client.request<ConfigSchemaResponse>(method, {});
       if (current()) applyConfigSchema(state, schema);
@@ -91,25 +143,49 @@ export function applyConfigSchema(state: ConfigState, res: ConfigSchemaResponse)
   state.configSchemaVersion = res.version ?? null;
 }
 
-function matchesSubmission(snapshot: ConfigSnapshot, submittedRaw: string) {
-  if (snapshot.raw === submittedRaw) return true;
+function matchesSubmission(snapshot: ConfigSnapshot, submitted: SubmittedConfig): boolean {
+  if (snapshot.valid === false) return false;
+  if (submitted.config !== undefined) {
+    const actual = isPlainObject(snapshot.config)
+      ? snapshot.config
+      : typeof snapshot.raw === "string"
+        ? parseJsonObject(snapshot.raw)
+        : null;
+    return (
+      actual !== null &&
+      canonicalJson(stripWriteStamp(actual)) === canonicalJson(stripWriteStamp(submitted.config))
+    );
+  }
+  if (snapshot.raw === submitted.raw) return true;
   try {
-    // A form submission may come back as compact JSON, or only as parsed config.
-    const content = snapshot.raw == null ? snapshot.config : JSON.parse(snapshot.raw);
-    return JSON.stringify(content) === JSON.stringify(JSON.parse(submittedRaw));
+    // A form submission or server-stamped write may reformat JSON or add meta.lastTouched*.
+    const content = isPlainObject(snapshot.config)
+      ? snapshot.config
+      : snapshot.raw != null
+        ? JSON.parse(snapshot.raw)
+        : undefined;
+    if (content === undefined) return false;
+    return (
+      canonicalJson(stripWriteStamp(content)) ===
+      canonicalJson(stripWriteStamp(JSON.parse(submitted.raw)))
+    );
   } catch {
-    // Non-JSON raw edits require an exact match.
+    // Non-JSON raw edits without a write-response config require an exact match.
     return false;
   }
 }
 
-export function applyConfigSnapshot(state: ConfigState, snapshot: ConfigSnapshot, submittedRaw?: string) {
+export function applyConfigSnapshot(
+  state: ConfigState,
+  snapshot: ConfigSnapshot,
+  submitted?: SubmittedConfig,
+) {
   if (state.configFormDirty) {
     if (state.configFormMode === "form" && state.configForm) {
       state.configRaw = serializeConfigForm(state.configForm);
     }
     // Only our own confirmed write can move the base underneath a newer edit.
-    if (!snapshot.hash || submittedRaw === undefined || !matchesSubmission(snapshot, submittedRaw)) {
+    if (!snapshot.hash || submitted === undefined || !matchesSubmission(snapshot, submitted)) {
       return;
     }
   }
@@ -161,10 +237,11 @@ async function submitConfig(state: ConfigState, method: "config.set" | "config.a
       method === "config.apply" ? { raw, baseHash, sessionId: state.applySessionKey } : { raw, baseHash };
     const form = state.configForm;
     const draft = state.configRaw;
-    await client.request(method, params);
+    const res = await client.request<unknown>(method, params);
     if (state.client !== client || !state.connected) return false;
     state.configFormDirty = state.configForm !== form || state.configRaw !== draft;
-    await requestConfig(state, "config.get", raw);
+    const writtenConfig = isPlainObject(res) && isPlainObject(res.config) ? res.config : undefined;
+    await requestConfig(state, "config.get", { raw, config: writtenConfig });
     return state.client === client && state.connected && !state.lastError;
   } catch (err) {
     if (state.client === client && state.connected) state.lastError = String(err);

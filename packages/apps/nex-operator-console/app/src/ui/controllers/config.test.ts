@@ -245,6 +245,91 @@ describe("config write base", () => {
     await saveConfig(state);
     expect(request).toHaveBeenLastCalledWith("config.set", { raw: "{ port: 4 }", baseHash: "saved" });
   });
+
+  it.each([
+    ["config.set", "form"],
+    ["config.set", "raw"],
+    ["config.apply", "form"],
+    ["config.apply", "raw"],
+  ] as const)(
+    "advances the base hash for a second edit during %s (%s) when the server stamps meta and redacts/reformats",
+    async (method, mode) => {
+      const stamped = {
+        port: 2,
+        auth: { token: "__NEX_REDACTED__" },
+        meta: { lastTouchedVersion: "1.0.0", lastTouchedAt: "2026-12-30T06:40:00.000Z" },
+      };
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          path: "/tmp/nex.json",
+          config: { port: 2, auth: { token: "__NEX_REDACTED__" } },
+        })
+        .mockResolvedValueOnce({
+          hash: "saved-stamped",
+          valid: true,
+          raw: `${JSON.stringify(stamped, null, 2)}\n`,
+          config: stamped,
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          path: "/tmp/nex.json",
+          config: { port: 4, auth: { token: "__NEX_REDACTED__" } },
+        })
+        .mockResolvedValueOnce({
+          hash: "saved-second",
+          valid: true,
+          raw: '{"port":4}',
+          config: { port: 4, auth: { token: "__NEX_REDACTED__" }, meta: { lastTouchedAt: "2026-12-30T06:41:00.000Z" } },
+        });
+      const state = connectedState(request);
+      state.configFormMode = mode;
+      const submit = method === "config.apply" ? applyConfig : saveConfig;
+      if (mode === "form") {
+        updateConfigFormValue(state, ["port"], 2);
+      } else {
+        // JSON5 with unredacted secret — real server reformats to JSON, redacts, and stamps meta.
+        state.configRaw = '{ port: 2, auth: { token: "raw-secret" } }';
+        state.configFormDirty = true;
+      }
+      const pending = submit(state);
+      if (mode === "form") {
+        updateConfigFormValue(state, ["port"], 4);
+      } else {
+        state.configRaw = '{ port: 4, auth: { token: "raw-secret" } }';
+      }
+      expect(await pending).toBe(true);
+      expect(state.configFormDirty).toBe(true);
+      expect(state.configSnapshot?.hash).toBe("saved-stamped");
+      const secondRaw = state.configRaw;
+      expect(await submit(state)).toBe(true);
+      expect(request).toHaveBeenNthCalledWith(3, method, {
+        raw: secondRaw,
+        baseHash: "saved-stamped",
+        ...(method === "config.apply" ? { sessionId: "agent:main:session" } : {}),
+      });
+    },
+  );
+
+  it("still refuses to advance the base hash when another writer changed a non-stamp field during save", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, config: { port: 2, meta: { custom: "ours" } } })
+      .mockResolvedValueOnce({
+        hash: "other-writer",
+        valid: true,
+        raw: '{"port":2,"meta":{"custom":"theirs","lastTouchedAt":"2026-12-30T06:40:00.000Z"}}',
+        config: { port: 2, meta: { custom: "theirs", lastTouchedAt: "2026-12-30T06:40:00.000Z" } },
+      });
+    const state = connectedState(request);
+    updateConfigFormValue(state, ["port"], 2);
+    const pending = saveConfig(state);
+    updateConfigFormValue(state, ["port"], 4);
+    expect(await pending).toBe(true);
+    expect(state.configFormDirty).toBe(true);
+    expect(state.configSnapshot?.hash).toBe("A");
+  });
 });
 
 describe("applyConfig", () => {
