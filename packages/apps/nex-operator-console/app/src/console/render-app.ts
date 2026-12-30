@@ -24,7 +24,7 @@ import {
   submitIntegrationCustomFlow,
   testIntegrationAdapter,
 } from "../ui/controllers/integrations.ts";
-import { loadRecords, refreshRecordsSurface, searchRecords } from "../ui/controllers/records.ts";
+import { loadRecordChannels, loadRecords, searchRecords } from "../ui/controllers/records.ts";
 import { renderJobsPage, type JobsPageProps } from "./pages/jobs.ts";
 import { renderRecordsPage, type RecordsPageProps } from "./pages/records.ts";
 import { renderIdentityPage, type IdentityPageProps } from "./pages/identity.ts";
@@ -489,6 +489,11 @@ function renderSettingsPage(state: AppViewState) {
   `;
 }
 
+function refreshRecordsSubTab(state: AppViewState, tab: string) {
+  if (tab === "browse") void loadRecords(state, 0);
+  if (tab === "channels") void loadRecordChannels(state);
+}
+
 // ─── Main render ─────────────────────────────────────────────────────
 export function renderConsoleApp(
   state: AppViewState & { scheduleQueueEntries?: NexusApp["scheduleQueueEntries"] },
@@ -496,6 +501,7 @@ export function renderConsoleApp(
   const activeTab = resolveConsoleTab(state);
   const basePath = (state as any).basePath ?? "";
   const isSettings = activeTab === "settings";
+  const recordsSubTab = ((state as any)._consoleRecordsSubTab as RecordsPageProps["subTab"]) ?? "browse";
   ensureConsoleRoute(state, activeTab);
   if (activeTab === "identity") {
     ensureIdentityDetailFromLocation(state);
@@ -626,13 +632,11 @@ export function renderConsoleApp(
         }) : nothing}
 
         ${activeTab === "records" ? renderRecordsPage({
-          subTab: ((state as any)._consoleRecordsSubTab as RecordsPageProps["subTab"]) ?? "browse",
+          subTab: recordsSubTab,
           onSubTabChange: (tab: string) => {
             (state as any)._consoleRecordsSubTab = tab;
             state.requestUpdate();
-            if (tab === "browse" || tab === "channels") {
-              void refreshRecordsSurface(state as any);
-            }
+            refreshRecordsSubTab(state, tab);
           },
           records: (state.recordsItems ?? []).map((record: any) => ({
             id: record.id ?? "",
@@ -655,7 +659,7 @@ export function renderConsoleApp(
           platformFilter: state.recordsPlatformFilter ?? "",
           onPlatformFilterChange: (platform: string) => {
             state.recordsPlatformFilter = platform;
-            void refreshRecordsSurface(state as any);
+            void loadRecords(state, 0);
           },
           onRecordsPage: (offset: number) => { void loadRecords(state as any, offset); },
           expandedRecordId: (state as any)._consoleRecordsExpanded ?? null,
@@ -696,7 +700,7 @@ export function renderConsoleApp(
           onSearchQueryChange: (q: string) => { state.recordsSearchQuery = q; state.requestUpdate(); },
           onSearchTypeChange: (t: string) => { state.recordsSearchPlatform = t; state.requestUpdate(); },
           onSearch: () => { void searchRecords(state as any); },
-          onRefresh: () => { void refreshRecordsSurface(state as any); },
+          onRefresh: () => refreshRecordsSubTab(state, recordsSubTab),
         }) : nothing}
 
         ${activeTab === "settings" ? renderSettingsPage(state) : nothing}
