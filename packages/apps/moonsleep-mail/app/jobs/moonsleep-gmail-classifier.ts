@@ -358,12 +358,12 @@ function normalizeClassifierValue(value: Record<string, unknown>): ClassifierVal
     const row = asObject(raw);
     const tag = asTrimmedString(row.tag) as MoonSleepCommunicationTag;
     if (!MOONSLEEP_COMMUNICATION_TAGS.includes(tag)) {
-      throw nonRetryable(`classifier returned unsupported tag: ${tag || "missing"}`);
+      throw nonRetryable("classifier returned unsupported tag");
     }
     const confidence = typeof row.confidence === "number" ? row.confidence : Number.NaN;
     const rationale = asTrimmedString(row.rationale);
     if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1 || !rationale) {
-      throw nonRetryable(`classifier returned malformed tag assertion: ${tag}`);
+      throw nonRetryable("classifier returned malformed tag assertion");
     }
     const existing = byTag.get(tag);
     if (!existing || confidence > existing.confidence) {
@@ -436,14 +436,7 @@ async function executeMoonSleepGmailClassifier(
   };
   const existing = await ctx.derivedRecords.lookup(identity);
   if (existing) {
-    const classification = asObject(existing.assertion.classification);
-    const tags = Array.isArray(classification.tags)
-      ? classification.tags
-          .map((row) => asTrimmedString(asObject(row).tag))
-          .filter((tag): tag is MoonSleepCommunicationTag =>
-            MOONSLEEP_COMMUNICATION_TAGS.includes(tag as MoonSleepCommunicationTag),
-          )
-      : [];
+    const classification = normalizeClassifierValue(asObject(existing.assertion.classification));
     const projectionRunId = await enqueueCommunicationProjection(ctx, existing.record_id);
     return {
       ok: true,
@@ -451,9 +444,8 @@ async function executeMoonSleepGmailClassifier(
       derived_record_id: existing.record_id,
       reused_existing: true,
       projection_run_id: projectionRunId,
-      helpdesk_relevance:
-        (classification.helpdesk_relevance as ClassifierValue["helpdesk_relevance"]) ?? "review",
-      tags,
+      helpdesk_relevance: classification.helpdesk_relevance ?? "review",
+      tags: classification.tags.map((row) => row.tag),
     };
   }
 

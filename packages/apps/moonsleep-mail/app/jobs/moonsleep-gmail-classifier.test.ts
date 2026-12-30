@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import type { MailWorker } from "./runtime.js";
 import { MOONSLEEP_GMAIL_CLASSIFIER_MODEL } from "./moonsleep-gmail-classifier-contract.js";
@@ -19,6 +20,27 @@ function baseContext(overrides: Partial<MailWorker> = {}): MailWorker {
     log: { info: vi.fn(), warn: vi.fn() },
     ...overrides,
   };
+}
+
+const supportTag = {
+  tag: "relationship:customer_support",
+  confidence: 0.99,
+  rationale: "Customer request.",
+};
+
+function cachedContext(classification: Record<string, unknown>): MailWorker {
+  const ctx = baseContext();
+  ctx.job.config.projector_job_id = "job-projector";
+  vi.mocked(ctx.invoke)
+    .mockResolvedValueOnce({
+      record: { id: "gmail:message:record-gmail-1", platform: "gmail" },
+    })
+    .mockResolvedValueOnce({ run: { id: "projection-run-existing" } });
+  vi.mocked(ctx.derivedRecords.lookup).mockResolvedValue({
+    record_id: "derived-existing",
+    assertion: { classification },
+  });
+  return ctx;
 }
 
 describe("MoonSleep Gmail classifier job", () => {
@@ -108,11 +130,9 @@ describe("MoonSleep Gmail classifier job", () => {
         generateStructured: vi.fn().mockResolvedValue({
           value: {
             tags: [
-              {
-                tag: "relationship:customer_support",
-                confidence: 0.99,
-                rationale: "Customer requests order help.",
-              },
+              { ...supportTag, confidence: 0.4 },
+              supportTag,
+              { ...supportTag, confidence: 0.6 },
             ],
             issue_summary: "Order help",
             customer_intent: "support_request",
@@ -142,6 +162,8 @@ describe("MoonSleep Gmail classifier job", () => {
       derived_record_id: "derived-new",
       projection_run_id: "projection-run-1",
     });
+    const [committed] = vi.mocked(context.derivedRecords.commit).mock.calls[0];
+    expect(committed.assertion.classification).toMatchObject({ tags: [supportTag] });
     expect(invoke).toHaveBeenCalledWith(
       "jobs.invoke",
       expect.objectContaining({
@@ -160,57 +182,62 @@ describe("MoonSleep Gmail classifier job", () => {
     );
   });
 
-  it("reconciles a missing projection by enqueueing from a reused classification", async () => {
-    const invoke = vi.fn(async (method: string) => {
-      if (method === "records.get") {
-        return {
-          record: {
-            id: "gmail:message:record-gmail-1",
-            platform: "gmail",
-            metadata: { label_ids: ["INBOX"] },
-          },
-        };
-      }
-      if (method === "jobs.invoke") {
-        return { run: { id: "projection-run-existing" } };
-      }
-      throw new Error(`unexpected method ${method}`);
+  const sentinel = "NM96_PRIVATE_PAYLOAD_67ca91";
+  it.each([
+    ["missing tags", {}],
+    ["null tags", { tags: null }],
+    ["non-array tags", { tags: supportTag }],
+    ["empty tags", { tags: [] }],
+    ["null entry", { tags: [null] }],
+    ["mixed null entry", { tags: [supportTag, null] }],
+    ["mixed string entry", { tags: [supportTag, "bad"] }],
+    ["unknown tag", { tags: [supportTag, { ...supportTag, tag: sentinel }] }],
+    ["non-numeric confidence", { tags: [{ ...supportTag, confidence: "0.9" }] }],
+    ["negative confidence", { tags: [{ ...supportTag, confidence: -0.1 }] }],
+    ["excess confidence", { tags: [{ ...supportTag, confidence: 1.1 }] }],
+    ["non-finite confidence", { tags: [{ ...supportTag, confidence: NaN }] }],
+    ["blank rationale", { tags: [{ ...supportTag, rationale: "  " }] }],
+    ["non-string rationale", { tags: [{ ...supportTag, rationale: [sentinel] }] }],
+  ] as const)("permanently rejects cached %s before projection", async (_, classification) => {
+    const ctx = cachedContext({ ...classification, issue_summary: sentinel });
+
+    const error = await executeMoonSleepGmailClassifier(ctx).catch((err: unknown) => err);
+    expect(error).toMatchObject({
+      retryable: false,
+      message: expect.stringMatching(/^classifier returned /),
     });
-    const context = baseContext({
-      job: {
-        id: "job-1",
-        name: "moonsleep.communications.gmail_classifier_v1",
-        config: { projector_job_id: "job-projector" },
-      },
-      invoke,
-      derivedRecords: {
-        lookup: vi.fn().mockResolvedValue({
-          record_id: "derived-existing",
-          assertion: {
-            classification: {
-              helpdesk_relevance: "include",
-              tags: [
-                {
-                  tag: "relationship:customer_support",
-                  confidence: 0.99,
-                  rationale: "Customer request.",
-                },
-              ],
-            },
-          },
-        }),
-        commit: vi.fn(),
-      },
+    expect(inspect(error, { showHidden: true, depth: null })).not.toContain(sentinel);
+    expect(ctx.invoke).toHaveBeenCalledExactlyOnceWith("records.get", {
+      id: "gmail:message:record-gmail-1",
+    });
+    expect(ctx.models.generateStructured).not.toHaveBeenCalled();
+    expect(ctx.derivedRecords.commit).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates cached tags and enqueues projection with the existing key", async () => {
+    const ctx = cachedContext({
+      helpdesk_relevance: "include",
+      tags: [
+        { ...supportTag, tag: "issue:order_status" },
+        { ...supportTag, confidence: 0.4 },
+        supportTag,
+      ],
     });
 
-    await expect(executeMoonSleepGmailClassifier(context)).resolves.toMatchObject({
+    await expect(executeMoonSleepGmailClassifier(ctx)).resolves.toMatchObject({
       reused_existing: true,
       projection_run_id: "projection-run-existing",
+      tags: ["relationship:customer_support", "issue:order_status"],
     });
-    expect(invoke).toHaveBeenCalledWith(
+    expect(ctx.models.generateStructured).not.toHaveBeenCalled();
+    expect(ctx.derivedRecords.commit).not.toHaveBeenCalled();
+    expect(ctx.invoke).toHaveBeenCalledTimes(2);
+    expect(ctx.invoke).toHaveBeenCalledWith(
       "jobs.invoke",
       expect.objectContaining({
         job_id: "job-projector",
+        idempotency_key:
+          "moonsleep:communication-projector:2026-07-23.8:0cc0b7bda4e0cd6ad17b4822c49710717713b59e5c7b8a7e3ae1b0792594cd7c",
         input: {
           event: {
             id: expect.any(String),
