@@ -393,36 +393,31 @@ export async function executeMoonSleepCustomerWatch(
       budgetExhausted = true;
       break;
     }
-    // Orders least recently checked first (never seen = first): the loop's watch facet remembers
-    // when each order last changed, so a loop with more orders than one run's cap is still
-    // covered in full over successive runs, and a run budget never leaves an order behind for
-    // good. The deadline is checked between loops: one loop is at most maxOrdersPerLoop
-    // inspects of 8 s each, well inside the margin to the job timeout.
+    // Least recently checked first (never seen = first). The deadline is checked between
+    // loops: one loop is at most maxOrdersPerLoop inspects of 8 s each.
     const previousWatch = await readMoonSleepLoopWatch(invoke, loopId);
-    const orderRefs = [...state.order_refs]
+    const batchSize = Math.min(state.order_refs.length, maxOrdersPerLoop);
+    const orderRefs = state.order_refs
       .toSorted(
         (x, y) =>
           (previousWatch?.orders[x]?.seen_at ?? 0) - (previousWatch?.orders[y]?.seen_at ?? 0),
       )
-      .slice(0, maxOrdersPerLoop);
-    const room = maxInspects - inspects;
-    if (room < orderRefs.length && inspects > 0) {
+      .slice(0, Math.min(batchSize, maxInspects - inspects));
+    // Only the first loop can take a partial batch. Defer later loops to the next run.
+    if (inspects > 0 && orderRefs.length < batchSize) {
       budgetExhausted = true;
       break;
     }
     lastLoopId = loopId;
-    // A loop with more orders than one run's cap rotates through them; for that to work the
-    // facet must remember unchanged inspections too (seen_at advances, so the least recently
-    // checked order is always next). Loops within the cap are fully inspected every run and
-    // never write for an unchanged order, which keeps facet revisions to real changes.
-    const rotates = state.order_refs.length > maxOrdersPerLoop;
+    // Advance seen_at on unchanged orders only when other orders are waiting their turn.
+    const rotates = orderRefs.length < state.order_refs.length;
     // 1. Inspect each order once; a write retry below never inspects again.
     const inspected: Array<{
       orderRef: string;
       slice: MoonSleepOrderWatchSlice;
       digest: string;
     }> = [];
-    for (const orderRef of orderRefs.slice(0, Math.max(room, 1))) {
+    for (const orderRef of orderRefs) {
       inspects += 1;
       try {
         const answer = asObject(
