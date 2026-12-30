@@ -765,7 +765,12 @@ export const linkedinAdapter = defineAdapter<LinkedInClient>({
         const { data } = await requestLinkedIn(client, `/posts/${encodeURIComponent(postUrn)}`, {
           query: { viewContext: "AUTHOR" },
         });
-        return { postUrn, post: summarizePost(asRecord(data) ?? {}), raw: data };
+        const record = asRecord(data);
+        const identifiers = [record?.id, record?.$URN].filter((id) => id !== undefined);
+        if (!record || identifiers.length === 0 || identifiers.some((id) => id !== postUrn)) {
+          throw new Error("LinkedIn post response does not identify the requested post");
+        }
+        return { postUrn, post: summarizePost(record), raw: record };
       },
     ),
     "linkedin.posts.create": method({
