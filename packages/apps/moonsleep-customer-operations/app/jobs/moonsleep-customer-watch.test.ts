@@ -595,6 +595,89 @@ describe("MoonSleep customer open-loop watch", () => {
     expect(runtime.attachments.get(`${LOOP}:watch`)?.revision).toBe(1);
   });
 
+  it.each([
+    { config: {}, expected: 150 },
+    { config: { max_inspects: 12 }, expected: 12 },
+  ])("respects an inspection budget of $expected", async ({ config, expected }) => {
+    const orders = Array.from({ length: 205 }, (_, i) => `#${i + 1}`);
+    const runtime = fakeRuntime({
+      loops: [{ id: LOOP, orders }],
+      orderAnswers: [orderAnswer(false, false, "released")],
+    });
+    const result = await execute(
+      context(runtime.invoke, 1_000, { max_orders_per_loop: orders.length, ...config }),
+    );
+    expect(result).toMatchObject({ inspects: expected, input_events_truncated: false });
+    expect(runtime.inspected).toEqual(orders.slice(0, expected));
+  });
+
+  it.each([205, 1])(
+    "delivers 205 changes exactly once across %i loop(s) without checkpointing deferred orders",
+    async (loopCount) => {
+      const orders = Array.from({ length: 205 }, (_, i) => `#${i + 1}`);
+      const single = loopCount === 1;
+      const loops = single
+        ? [{ id: LOOP, orders }]
+        : orders.map((order, i) => ({ id: `loop_${String(i).padStart(40, "0")}`, orders: [order] }));
+      const runtime = fakeRuntime({
+        loops,
+        orderAnswers: [
+          ...Array(orders.length).fill(orderAnswer(false, false, "released")),
+          orderAnswer(true, false, "released"),
+        ],
+      });
+      const run = (now: number, max_inspects = 500) =>
+        execute(context(runtime.invoke, now, { max_inspects, max_orders_per_loop: 500 }));
+      const initial = orders.slice(0, 199);
+      const deferred = orders.slice(199);
+      const revisited = initial.slice(0, 199 - deferred.length);
+      const deferredSnapshots = () =>
+        deferred.map((order, i) => {
+          const loop = single ? loops[0] : loops[initial.length + i];
+          const watch = runtime.attachments.get(`${loop.id}:watch`);
+          return watch && JSON.parse(String(watch.values.orders_json))[order];
+        });
+
+      // Establish the unlabelled baseline in two passes, without revisiting any order.
+      expect(await run(1_000)).toMatchObject({ inspects: 199, input_events_truncated: false });
+      expect(deferredSnapshots()).toEqual(deferred.map(() => undefined));
+      expect(await run(2_000, 6)).toMatchObject({ inspects: 6, input_events_truncated: false });
+      expect(runtime.inspected).toEqual(orders);
+      const before = deferredSnapshots();
+      expect(before).toMatchObject(deferred.map(() => ({ seen_at: 2_000 })));
+
+      const first = await run(3_000);
+      expect(first).toMatchObject({
+        inspects: 199,
+        changes: 199,
+        rotation_after_loop_id: single ? null : loops[initial.length - 1].id,
+        input_events_truncated: false,
+        errors: [],
+      });
+      expect(runtime.inspected.slice(orders.length)).toEqual(initial);
+      expect(deferredSnapshots()).toEqual(before);
+
+      const second = await run(4_000);
+      expect(second).toMatchObject({
+        inspects: 199,
+        changes: 6,
+        rotation_after_loop_id: single ? null : loops[revisited.length - 1].id,
+        input_events_truncated: false,
+        errors: [],
+      });
+      expect(runtime.inspected.slice(-199)).toEqual([...deferred, ...revisited]);
+      expect(deferredSnapshots()).toMatchObject(deferred.map(() => ({ seen_at: 4_000 })));
+      const wake = (order_reference: string) => ({
+        order_reference, change: "label_printed", wake: true,
+      });
+      expect(first.input_events).toMatchObject(initial.map(wake));
+      expect(second.input_events).toMatchObject(deferred.map(wake));
+      expect(await run(5_000)).toMatchObject({
+        inspects: 199, changes: 0, input_events: [], input_events_truncated: false, errors: [],
+      });
+    },
+  );
+
   it("defers a later loop when only part of its batch fits", async () => {
     const runtime = fakeRuntime({
       orderAnswers: [orderAnswer(true, false, "released")],
