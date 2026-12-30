@@ -2853,11 +2853,10 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     deploymentClass: "customer_server",
   };
 
-  function getPackageHostingPolicyForRelease(releaseId: string): PackageHostingPolicy {
-    const release = store.getPackageRelease(releaseId);
-    if (!release) return defaultHostingPolicy;
+  function parsePackageHostingPolicy(manifestJson: string | undefined): PackageHostingPolicy {
+    if (manifestJson === undefined) return defaultHostingPolicy;
     try {
-      const manifest = JSON.parse(release.manifestJson) as {
+      const manifest = JSON.parse(manifestJson) as {
         hosting?: {
           required_server_class?: unknown;
           deployment_class?: unknown;
@@ -2876,6 +2875,15 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     } catch {
       return defaultHostingPolicy;
     }
+  }
+
+  function getPackageHostingPolicyForRelease(releaseId: string): PackageHostingPolicy {
+    return parsePackageHostingPolicy(store.getPackageRelease(releaseId)?.manifestJson);
+  }
+
+  function loadAppServerClasses(appIds: readonly string[]): (appId: string) => ServerClass {
+    const manifests = store.getLatestAppManifests(appIds);
+    return (appId) => parsePackageHostingPolicy(manifests.get(normalizeAppId(appId))).requiredServerClass;
   }
 
   function getTopLevelAppHostingPolicy(appId: string): PackageHostingPolicy {
@@ -6319,6 +6327,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const products = store
           .listProducts()
           .filter((product) => isProductVisibleToPrincipal(product, session?.principal ?? null));
+        const serverClassFor = loadAppServerClasses(products.map((product) => product.productId));
         sendJson(res, 200, {
           ok: true,
           items: products.map((p) => ({
@@ -6327,7 +6336,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             tagline: p.tagline ?? null,
             accent_color: p.accentColor ?? null,
             homepage_url: p.homepageUrl ?? null,
-            required_server_class: getTopLevelAppHostingPolicy(p.productId).requiredServerClass,
+            required_server_class: serverClassFor(p.productId),
           })),
         });
         return;
@@ -6398,6 +6407,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const products = store
           .listProducts()
           .filter((product) => isProductVisibleToPrincipal(product, session?.principal ?? null));
+        const serverClassFor = loadAppServerClasses(products.map((product) => product.productId));
         const installsByApp = session
           ? installedServerIdsByApp(store, store.getServersForUser(session.principal.userId))
           : new Map<string, string[]>();
@@ -6410,7 +6420,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             accent_color: product.accentColor ?? null,
             homepage_url: product.homepageUrl ?? null,
             latest_version: product.manifestVersion ?? null,
-            required_server_class: getTopLevelAppHostingPolicy(product.productId).requiredServerClass,
+            required_server_class: serverClassFor(product.productId),
             installed_on: installsByApp.get(product.productId) ?? [],
           })),
         });
@@ -6445,30 +6455,29 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         // Collect app subscriptions across all user's accounts
         const subscriptionsByApp = new Map<string, { status: string; source: string }>();
         for (const sub of store.getAppSubscriptionsForUser(userId)) {
-          if (!subscriptionsByApp.has(sub.appId)) {
+          if (productsById.has(sub.appId) && !subscriptionsByApp.has(sub.appId)) {
             subscriptionsByApp.set(sub.appId, { status: sub.status, source: sub.provider });
           }
         }
+        const serverClassFor = loadAppServerClasses([...subscriptionsByApp.keys()]);
         const installedByApp = installedServerIdsByApp(store, store.getServersForUser(userId));
         sendJson(res, 200, {
           ok: true,
-          items: [...subscriptionsByApp.entries()]
-            .filter(([appId]) => productsById.has(appId))
-            .map(([appId, sub]) => {
-              const product = productsById.get(appId) ?? null;
-              const serverIds = installedByApp.get(appId) ?? [];
-              return {
-                app_id: appId,
-                status: sub.status,
-                source: sub.source,
-                display_name: product?.displayName ?? appId,
-                tagline: product?.tagline ?? null,
-                accent_color: product?.accentColor ?? null,
-                required_server_class: getTopLevelAppHostingPolicy(appId).requiredServerClass,
-                server_ids: serverIds,
-                install_count: serverIds.length,
-              };
-            }),
+          items: [...subscriptionsByApp.entries()].map(([appId, sub]) => {
+            const product = productsById.get(appId) ?? null;
+            const serverIds = installedByApp.get(appId) ?? [];
+            return {
+              app_id: appId,
+              status: sub.status,
+              source: sub.source,
+              display_name: product?.displayName ?? appId,
+              tagline: product?.tagline ?? null,
+              accent_color: product?.accentColor ?? null,
+              required_server_class: serverClassFor(appId),
+              server_ids: serverIds,
+              install_count: serverIds.length,
+            };
+          }),
         });
         return;
       }

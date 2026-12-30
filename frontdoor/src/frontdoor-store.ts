@@ -14,11 +14,13 @@ function insertColumns(columns: string, indent = 10) {
   return columns.split(" ").join(",\n" + " ".repeat(indent));
 }
 
-const releaseVariantSelect = `SELECT
-        ${insertColumns("rv.variant_id rv.release_id pr.version rv.target_os rv.target_arch rv.package_format rv.tarball_path rv.sha256 rv.size_bytes rv.created_at_ms", 8)}
-      FROM frontdoor_release_variants rv
+const releaseVariantFrom = `FROM frontdoor_release_variants rv
       JOIN frontdoor_package_releases pr ON pr.release_id = rv.release_id
       JOIN frontdoor_packages p ON p.package_id = pr.package_id`;
+
+const releaseVariantSelect = `SELECT
+        ${insertColumns("rv.variant_id rv.release_id pr.version rv.target_os rv.target_arch rv.package_format rv.tarball_path rv.sha256 rv.size_bytes rv.created_at_ms", 8)}
+      ${releaseVariantFrom}`;
 
 const recoveryPointColumns = insertColumns("recovery_point_id server_id tenant_id provider provider_artifact_id capture_type label notes created_at_ms", 10);
 
@@ -3180,6 +3182,38 @@ export class FrontdoorStore {
       | StoredReleaseVariantRow
       | undefined;
     return row ? mapReleaseVariant(row) : null;
+  }
+
+  getLatestAppManifests(appIds: readonly string[]): Map<string, string> {
+    const ids = [...new Set(appIds.map(normalizeIdentifier))];
+    const manifests = new Map<string, string>();
+    const batchSize = 500;
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+      const batch = ids.slice(offset, offset + batchSize);
+      // Break timestamp ties in the scalar lookup's release index order.
+      // Keep manifest bodies out of the variant sort.
+      const rows = this.db.prepare(`
+        WITH ranked AS (
+          SELECT p.package_id, pr.rowid AS release_rowid,
+            ROW_NUMBER() OVER (
+              PARTITION BY p.package_id
+              ORDER BY pr.published_at_ms DESC, rv.created_at_ms DESC,
+                       pr.created_at_ms DESC, pr.rowid
+            ) AS position
+          ${releaseVariantFrom}
+          WHERE p.kind = 'app' AND p.package_id IN (${batch.map(() => "?").join(", ")})
+            AND pr.status = 'published'
+        )
+        SELECT ranked.package_id, pr.manifest_json
+        FROM ranked
+        JOIN frontdoor_package_releases pr ON pr.rowid = ranked.release_rowid
+        WHERE ranked.position = 1
+      `).all(...batch) as Array<{ package_id: string; manifest_json: string }>;
+      for (const row of rows) {
+        manifests.set(row.package_id, row.manifest_json);
+      }
+    }
+    return manifests;
   }
 
   getLatestPackageReleaseVariantForTarget(
