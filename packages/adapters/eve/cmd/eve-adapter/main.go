@@ -37,10 +37,11 @@ import (
 )
 
 const (
-	adapterName    = "eve"
-	adapterVersion = "0.1.0"
-	platformID     = "imessage"
-	stageChunkSize = 5000
+	adapterName        = "eve"
+	adapterVersion     = "0.1.0"
+	platformID         = "imessage"
+	stageChunkSize     = 5000
+	warehouseBatchSize = 5000
 )
 
 type stagedBackfillChunk struct {
@@ -317,27 +318,25 @@ func eveMonitor(ctx context.Context, connectionID string, emit nexadapter.EmitFu
 
 	meIdentifier := getMeIdentifier(warehouseDB)
 
-	// Start from the current max message ID so we only emit NEW messages.
-	var lastSeenID int64
-	if err := warehouseDB.QueryRow("SELECT COALESCE(MAX(id), 0) FROM messages").Scan(&lastSeenID); err != nil {
+	// Start each stream at its high-water mark.
+	var cursors monitorCursors
+	if err := warehouseDB.QueryRow("SELECT COALESCE(MAX(id), 0) FROM messages").Scan(&cursors.messages); err != nil {
 		return fmt.Errorf("failed to get initial cursor: %w", err)
 	}
 
-	var lastSeenReactionID int64
-	if err := warehouseDB.QueryRow("SELECT COALESCE(MAX(id), 0) FROM reactions").Scan(&lastSeenReactionID); err != nil {
+	if err := warehouseDB.QueryRow("SELECT COALESCE(MAX(id), 0) FROM reactions").Scan(&cursors.reactions); err != nil {
 		return fmt.Errorf("failed to get initial reaction cursor: %w", err)
 	}
 
-	var lastSeenMembershipID int64
-	if err := warehouseDB.QueryRow("SELECT COALESCE(MAX(id), 0) FROM membership_events").Scan(&lastSeenMembershipID); err != nil {
+	if err := warehouseDB.QueryRow("SELECT COALESCE(MAX(id), 0) FROM membership_events").Scan(&cursors.memberships); err != nil {
 		return fmt.Errorf("failed to get initial membership cursor: %w", err)
 	}
 
 	nexadapter.LogInfo(
 		"monitor starting from message=%d reaction=%d membership=%d",
-		lastSeenID,
-		lastSeenReactionID,
-		lastSeenMembershipID,
+		cursors.messages,
+		cursors.reactions,
+		cursors.memberships,
 	)
 
 	ticker := time.NewTicker(2 * time.Second)
@@ -376,26 +375,54 @@ func eveMonitor(ctx context.Context, connectionID string, emit nexadapter.EmitFu
 			}
 		}
 
-		// Poll all three streams independently. Errors leave that cursor unchanged.
-		poll := func(label, plural string, cursor *int64,
-			query func(*sql.DB, int64, string) ([]nexadapter.AdapterInboundRecord, int64, error),
-		) {
-			events, next, err := query(warehouseDB, *cursor, meIdentifier)
-			if err != nil {
-				nexadapter.LogError("failed to query new %s: %v", plural, err)
+		cursors.drain(ctx, warehouseDB, warehouseBatchSize, meIdentifier, connectionID, emit)
+	}
+}
+
+type monitorCursors struct {
+	messages, reactions, memberships int64
+}
+
+func (c *monitorCursors) drain(ctx context.Context, db *sql.DB, limit int, meIdentifier, connectionID string, emit nexadapter.EmitFunc) {
+	active := []struct {
+		name   string
+		cursor *int64
+		query  func(*sql.DB, int64, int, string) ([]nexadapter.AdapterInboundRecord, int64, error)
+	}{
+		{"message", &c.messages, queryNewMessages},
+		{"reaction", &c.reactions, queryNewReactions},
+		{"membership", &c.memberships, queryNewMembershipEvents},
+	}
+
+	// Give each stream one page per pass. Only full pages need another turn this tick.
+	for len(active) > 0 {
+		pending := active[:0]
+		for _, stream := range active {
+			if ctx.Err() != nil {
 				return
 			}
+			after := *stream.cursor
+			events, next, err := stream.query(db, after, limit, meIdentifier)
+			if err != nil {
+				nexadapter.LogError("failed to query new %s events: %v", stream.name, err)
+				continue
+			}
+			if len(events) == 0 {
+				continue
+			}
+
+			// The SDK emitter returns only on success. Finish the page before
+			// advancing its cursor or observing cancellation.
 			for _, event := range events {
 				emit(bindConnection(event, connectionID))
 			}
-			if next > *cursor {
-				nexadapter.LogDebug("emitted %d %s events (cursor %d → %d)", len(events), label, *cursor, next)
-				*cursor = next
+			*stream.cursor = next
+			nexadapter.LogDebug("emitted %d %s events (cursor %d → %d)", len(events), stream.name, after, next)
+			if len(events) == limit {
+				pending = append(pending, stream)
 			}
 		}
-		poll("message", "messages", &lastSeenID, queryNewMessages)
-		poll("reaction", "reactions", &lastSeenReactionID, queryNewReactions)
-		poll("membership", "membership events", &lastSeenMembershipID, queryNewMembershipEvents)
+		active = pending
 	}
 }
 
@@ -709,8 +736,6 @@ func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit
 
 	nexadapter.LogInfo("sync complete, starting backfill from %s", since.Format(time.RFC3339))
 
-	// Paginated query — process in batches of 5000 to keep memory bounded.
-	const batchSize = 5000
 	totalEmitted := 0
 
 	streams := []struct {
@@ -731,7 +756,7 @@ func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit
 			default:
 			}
 
-			events, newLastID, err := stream.query(warehouseDB, since, lastID, batchSize, meIdentifier)
+			events, newLastID, err := stream.query(warehouseDB, since, lastID, warehouseBatchSize, meIdentifier)
 			if err != nil {
 				return fmt.Errorf("backfill %s query failed: %w", stream.name, err)
 			}
@@ -978,13 +1003,14 @@ LEFT JOIN contacts c ON m.sender_id = c.id
 LEFT JOIN chats ch ON m.chat_id = ch.id
 `
 
-// queryNewMessages returns events for messages with id > sinceID.
+// queryNewMessages returns one page of messages with id > sinceID.
 func queryNewMessages(
 	db *sql.DB,
 	sinceID int64,
+	limit int,
 	meIdentifier string,
 ) ([]nexadapter.AdapterInboundRecord, int64, error) {
-	rows, err := db.Query(warehouseMessageQuery+"WHERE m.id > ? ORDER BY m.id", sinceID)
+	rows, err := db.Query(warehouseMessageQuery+"WHERE m.id > ? ORDER BY m.id LIMIT ?", sinceID, limit)
 	if err != nil {
 		return nil, sinceID, fmt.Errorf("query failed: %w", err)
 	}
@@ -1298,8 +1324,8 @@ func scanWarehouseReactionRow(rows *sql.Rows, row *warehouseReactionRow) error {
 	)
 }
 
-func queryNewReactions(db *sql.DB, sinceID int64, meIdentifier string) ([]nexadapter.AdapterInboundRecord, int64, error) {
-	rows, err := db.Query(warehouseReactionQuery+"WHERE r.id > ? ORDER BY r.id", sinceID)
+func queryNewReactions(db *sql.DB, sinceID int64, limit int, meIdentifier string) ([]nexadapter.AdapterInboundRecord, int64, error) {
+	rows, err := db.Query(warehouseReactionQuery+"WHERE r.id > ? ORDER BY r.id LIMIT ?", sinceID, limit)
 	if err != nil {
 		return nil, sinceID, fmt.Errorf("reaction query failed: %w", err)
 	}
@@ -1437,9 +1463,10 @@ func scanWarehouseMembershipRow(rows *sql.Rows, row *warehouseMembershipRow) err
 func queryNewMembershipEvents(
 	db *sql.DB,
 	sinceID int64,
+	limit int,
 	meIdentifier string,
 ) ([]nexadapter.AdapterInboundRecord, int64, error) {
-	rows, err := db.Query(warehouseMembershipQuery+"WHERE me.id > ? ORDER BY me.id", sinceID)
+	rows, err := db.Query(warehouseMembershipQuery+"WHERE me.id > ? ORDER BY me.id LIMIT ?", sinceID, limit)
 	if err != nil {
 		return nil, sinceID, fmt.Errorf("membership query failed: %w", err)
 	}
