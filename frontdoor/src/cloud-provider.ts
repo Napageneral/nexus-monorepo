@@ -147,28 +147,54 @@ export interface AwsEc2ProviderConfig {
 // Hetzner Cloud API response types (internal)
 // ---------------------------------------------------------------------------
 
-type HetznerResponse = {
-  error?: { message?: string; code?: string };
-};
+const MAX_HETZNER_RESPONSE_BYTES = 1024 * 1024;
 
-function decodeHetznerResponse<T extends HetznerResponse>(
-  response: Response,
-  raw: string,
-  operation: string,
-): T {
-  let parsed: T;
-  try {
-    parsed = (raw ? JSON.parse(raw) : {}) as T;
-  } catch {
-    throw new Error(`hetzner_${operation}_invalid_response: ${raw.slice(0, 200)}`);
-  }
-  if (!response.ok) {
-    throw new Error(parsed.error?.message ?? `hetzner_${operation}_failed_${response.status}`);
-  }
-  return parsed;
+function discardHetznerBody(response: Response): void {
+  void response.body?.cancel().catch(() => {});
 }
 
-type HetznerServerResponse = HetznerResponse & {
+async function decodeHetznerResponse<T>(response: Response, operation: string): Promise<T> {
+  if (!response.ok) {
+    discardHetznerBody(response);
+    throw new Error(`hetzner_${operation}_failed_${response.status}`);
+  }
+
+  const reader = response.body?.getReader();
+  const checkSize = (bytes: number) => {
+    if (bytes > MAX_HETZNER_RESPONSE_BYTES) {
+      void reader?.cancel().catch(() => {});
+      throw new Error(`hetzner_${operation}_response_too_large`);
+    }
+  };
+
+  const decoder = new TextDecoder();
+  let raw = "";
+  let bytes = 0;
+  try {
+    const length = response.headers.get("content-length");
+    if (length && /^\d+$/.test(length)) checkSize(Number(length));
+    while (reader) {
+      const { done, value } = await reader.read().catch(() => {
+        throw new Error(`hetzner_${operation}_invalid_response`);
+      });
+      if (done) break;
+      bytes += value.byteLength;
+      checkSize(bytes);
+      raw += decoder.decode(value, { stream: true });
+    }
+    raw += decoder.decode();
+  } finally {
+    reader?.releaseLock();
+  }
+
+  try {
+    return (raw ? JSON.parse(raw) : {}) as T;
+  } catch {
+    throw new Error(`hetzner_${operation}_invalid_response`);
+  }
+}
+
+type HetznerServerResponse = {
   server?: {
     id?: number;
     status?: string;
@@ -179,7 +205,7 @@ type HetznerServerResponse = HetznerResponse & {
   };
 };
 
-type HetznerActionResponse = HetznerResponse & {
+type HetznerActionResponse = {
   action?: {
     id?: number;
     command?: string;
@@ -273,11 +299,12 @@ export class HetznerProvider implements CloudProvider {
       `${HETZNER_API_BASE}/servers/${encodeURIComponent(providerServerId)}/actions/${actionPath}`,
       {
         method: "POST",
+        redirect: "manual",
         headers: this.#headers(true),
         body: body ? JSON.stringify(body) : undefined,
       },
     );
-    return decodeHetznerResponse<HetznerActionResponse>(response, await response.text(), actionPath);
+    return decodeHetznerResponse<HetznerActionResponse>(response, actionPath);
   }
 
   private async waitForState(
@@ -346,11 +373,12 @@ export class HetznerProvider implements CloudProvider {
 
     const response = await fetch(`${HETZNER_API_BASE}/servers`, {
       method: "POST",
+      redirect: "manual",
       headers: this.#headers(true),
       body: JSON.stringify(body),
     });
 
-    const parsed = decodeHetznerResponse<HetznerServerResponse>(response, await response.text(), "create_server");
+    const parsed = await decodeHetznerResponse<HetznerServerResponse>(response, "create_server");
     const server = parsed.server;
     if (!server?.id) {
       throw new Error("hetzner_create_server_missing_id");
@@ -390,16 +418,17 @@ export class HetznerProvider implements CloudProvider {
   async getServerStatus(providerServerId: string, signal = AbortSignal.timeout(120_000)): Promise<ProviderServerStatus> {
     const response = await fetch(`${HETZNER_API_BASE}/servers/${encodeURIComponent(providerServerId)}`, {
       method: "GET",
+      redirect: "manual",
       signal,
       headers: this.#headers(),
     });
 
     if (response.status === 404) {
-      void response.body?.cancel().catch(() => {});
+      discardHetznerBody(response);
       return { state: "error" };
     }
 
-    const parsed = decodeHetznerResponse<HetznerServerResponse>(response, await response.text(), "get_server");
+    const parsed = await decodeHetznerResponse<HetznerServerResponse>(response, "get_server");
     const server = parsed.server;
     const hetznerStatus = server?.status ?? "";
     const state: ProviderServerStatus["state"] = HETZNER_STATUS_MAP[hetznerStatus] ?? "error";
@@ -471,24 +500,14 @@ export class HetznerProvider implements CloudProvider {
   async destroyServer(providerServerId: string): Promise<void> {
     const response = await fetch(`${HETZNER_API_BASE}/servers/${encodeURIComponent(providerServerId)}`, {
       method: "DELETE",
+      redirect: "manual",
       headers: this.#headers(),
     });
 
-    // 404 is OK — server already gone.
-    if (response.status === 404) {
-      return;
-    }
-
-    if (!response.ok) {
-      const raw = await response.text();
-      let parsed: { error?: { message?: string } } = {};
-      try {
-        parsed = raw ? (JSON.parse(raw) as { error?: { message?: string } }) : {};
-      } catch {
-        // ignore parse failure
-      }
-      const msg = parsed.error?.message ?? `hetzner_destroy_server_failed_${response.status}`;
-      throw new Error(msg);
+    discardHetznerBody(response);
+    // A missing server is already gone.
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`hetzner_destroy_server_failed_${response.status}`);
     }
   }
 }
