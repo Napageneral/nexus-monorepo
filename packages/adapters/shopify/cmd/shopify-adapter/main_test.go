@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,48 @@ import (
 
 	nexadapter "github.com/nexus-project/adapter-sdk-go"
 )
+
+func TestOrderRecordsIgnoreOnlyPollBounds(t *testing.T) {
+	state := &shopifyState{ConnectionID: "shopify-primary", ShopDomain: "shop.myshopify.com", APIVersion: "2026-01"}
+	start := time.Date(2026, 12, 30, 19, 0, 0, 0, time.UTC)
+	read := func(offset time.Duration, updated bool, status string, quantity int) []nexadapter.AdapterInboundRecord {
+		since := start.Add(offset)
+		through := since.Add(20 * time.Minute)
+		source, _ := shopifyOrdersWindowRequestWithLimit(state, since, updated, &through, 100)
+		var order shopifyOrder
+		body := fmt.Sprintf(`{"id":101,"created_at":"2026-12-30T19:15:00Z","updated_at":"2026-12-30T19:15:00Z","financial_status":%q,"line_items":[{"id":202,"quantity":%d}]}`, status, quantity)
+		if err := json.Unmarshal([]byte(body), &order); err != nil {
+			t.Fatal(err)
+		}
+		rows := appendOrderRecords(nil, state, []shopifyOrder{order}, source)
+		field := "created_at"
+		if updated {
+			field = "updated_at"
+		}
+		if len(rows) != 2 || source.Request[field+"_min"] != since.Format(time.RFC3339) || source.Request[field+"_max"] != through.Format(time.RFC3339) {
+			t.Fatal("lost an order, line item, or original capture bounds")
+		}
+		want := map[string]any{"status": "any", "limit": 100, "order": field + " asc", "api_version": state.APIVersion, "use_updated_at": updated}
+		for _, row := range rows {
+			saved := row.Payload.Metadata["source_request"].(map[string]any)["request"]
+			if !reflect.DeepEqual(saved, want) {
+				t.Fatalf("unexpected snapshot request: %#v", saved)
+			}
+		}
+		return rows
+	}
+	for _, updated := range []bool{true, false} {
+		a := read(0, updated, "paid", 1)
+		b := read(10*time.Minute, updated, "paid", 1)
+		if !reflect.DeepEqual(a, b) {
+			t.Fatal("overlapping windows changed an unchanged order or line item")
+		}
+		if reflect.DeepEqual(b[0], read(10*time.Minute, updated, "refunded", 1)[0]) ||
+			reflect.DeepEqual(b[1], read(10*time.Minute, updated, "paid", 2)[1]) {
+			t.Fatal("lost a real order or line item change")
+		}
+	}
+}
 
 func TestBuildOrderRecordPreservesBridgeAttributes(t *testing.T) {
 	record := buildOrderRecord(

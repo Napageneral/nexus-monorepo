@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,7 +25,7 @@ import (
 
 const (
 	adapterName                = "shopify-adapter"
-	adapterVersion             = "0.2.15"
+	adapterVersion             = "0.2.16"
 	platformID                 = "shopify"
 	defaultAPIVersion          = "2026-01"
 	defaultHTTPTimeout         = 30 * time.Second
@@ -1183,6 +1184,15 @@ func orderEnvelope(
 	if lineItemID != "" {
 		family, containerName, grain = "line_item", "Line Items", "order+line_item"
 		logicalRowID += ":" + lineItemID
+	}
+	// Poll bounds identify the capture. They must not make an unchanged
+	// order or line item a new snapshot when the next window overlaps.
+	if sourceRequest.Path == "/orders.json" {
+		sourceRequest.Request = maps.Clone(sourceRequest.Request)
+		delete(sourceRequest.Request, "updated_at_min")
+		delete(sourceRequest.Request, "updated_at_max")
+		delete(sourceRequest.Request, "created_at_min")
+		delete(sourceRequest.Request, "created_at_max")
 	}
 	return nexadapter.AdapterInboundRecord{
 		Operation: "record.ingest",
