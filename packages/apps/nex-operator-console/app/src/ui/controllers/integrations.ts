@@ -211,10 +211,14 @@ function indexAdapterConnections(payload: AdapterConnectionsResult | undefined):
 
 const HYDRATION_CONCURRENCY = 8;
 
-async function runHydrationReads(reads: Array<() => Promise<void>>): Promise<void> {
+async function runHydrationReads(
+  reads: Array<() => Promise<void>>,
+  current: () => boolean,
+): Promise<void> {
   const pending = reads.values();
   async function worker() {
     for (const read of pending) {
+      if (!current()) return;
       try {
         await read();
       } catch {
@@ -245,14 +249,25 @@ function clearSetup(state: IntegrationsState): void {
   state.integrationsPayloadText = "{}";
 }
 
-function setBusy(state: IntegrationsState, adapter: string, action: string): void {
+const busyActions = new WeakMap<IntegrationsState, object>();
+
+function setBusy(state: IntegrationsState, adapter: string, action: string) {
+  const client = state.client;
+  const owner = {
+    connected: () => state.client === client && state.connected,
+    clear() {
+      if (busyActions.get(state) !== owner) return;
+      busyActions.delete(state);
+      state.integrationsBusyAdapter = null;
+      state.integrationsBusyAction = null;
+    },
+  };
+  busyActions.set(state, owner);
   state.integrationsBusyAdapter = adapter;
   state.integrationsBusyAction = action;
-}
-
-function clearBusy(state: IntegrationsState): void {
-  state.integrationsBusyAdapter = null;
-  state.integrationsBusyAction = null;
+  state.integrationsError = null;
+  state.integrationsMessage = null;
+  return owner;
 }
 
 const DEFAULT_BACKFILL_SINCE = "2001-01-01T00:00:00Z";
@@ -344,65 +359,115 @@ export function setIntegrationsPayloadText(state: IntegrationsState, payloadText
   state.integrationsPayloadText = payloadText;
 }
 
-export async function loadIntegrations(state: IntegrationsState): Promise<void> {
-  if (state.integrationsLoading) {
-    return;
-  }
-  if (!state.client || !state.connected) {
+type IntegrationClient = NonNullable<IntegrationsState["client"]>;
+type Refresh = { client: IntegrationClient; trailing: boolean; promise: Promise<void> };
+const refreshes = new WeakMap<IntegrationsState, Refresh>();
+
+export function loadIntegrations(state: IntegrationsState): Promise<void> {
+  const client = state.client;
+  if (!client || !state.connected) {
+    refreshes.delete(state);
+    state.integrationsLoading = false;
     state.integrationsLoaded = true;
     state.integrationsError = "Runtime not connected.";
-    return;
+    return Promise.resolve();
   }
+  const active = refreshes.get(state);
+  if (active?.client === client) {
+    active.trailing = true;
+    return active.promise;
+  }
+
   state.integrationsLoading = true;
   state.integrationsError = null;
   consumeCallbackSignal(state);
-  try {
-    const client = state.client;
-    const result = await client.request<AdapterConnectionsListResult>(
-      "adapters.connections.list",
-      // Counting each connection's records can outlast the runtime's query limit, and no page shows the counts.
-      { include_summaries: false },
-    );
-    const entries = (Array.isArray(result.connections) ? result.connections : [])
-      .filter((entry) => trimOrEmpty(entry.adapter))
-      .sort((a, b) => a.name.localeCompare(b.name) || a.connectionId.localeCompare(b.connectionId));
-    const inventories = new Map<string, AdapterInventory>();
-    const statuses: (LiveSync | undefined)[] = [];
-    const reads: Array<() => Promise<void>> = [];
-    for (const adapter of new Set(entries.map((entry) => entry.adapter))) {
-      reads.push(async () => {
-        const payload = await client.request<AdapterConnectionsResult>(
-          "adapter.connections.list", { adapter },
-        );
-        inventories.set(adapter, indexAdapterConnections(payload));
-      });
-    }
-    entries.forEach(({ connectionId }, index) => {
-      if (!connectionId) return;
-      reads.push(async () => {
-        const status = await client.request<AdapterConnectionsLivesyncResult>(
-          "adapters.connections.livesync.status", { connectionId },
-        );
-        statuses[index] = readLiveSync(status, connectionId);
-      });
+  const current = () => refreshes.get(state) === refresh && state.client === client && state.connected;
+  const refresh: Refresh = {
+    client,
+    trailing: false,
+    promise: readIntegrations(client, current)
+      .then((next) => {
+        if (!current() || !next) return;
+        state.integrationsAdapters = next;
+        if (!selectedAdapterEntry(state)) {
+          if (state.integrationsSelectedAdapter) clearSetup(state);
+          state.integrationsSelectedAdapter = next.length ? selectionKey(next[0]) : "";
+        }
+      })
+      .catch((error) => {
+        if (current()) state.integrationsError = String(error);
+      })
+      .finally(() => {
+        const latest = refreshes.get(state);
+        if (latest !== refresh) {
+          // A mutation can start a replacement pass before this one finishes.
+          if (latest?.client === client) return latest.promise;
+          return;
+        }
+        refreshes.delete(state);
+        if (state.client !== client || !state.connected) {
+          if (state.client === client) state.integrationsLoading = false;
+          return;
+        }
+        // Chain the follow-up so every overlapping caller waits for fresh data.
+        if (refresh.trailing) return loadIntegrations(state);
+        state.integrationsLoaded = true;
+        state.integrationsLoading = false;
+      }),
+  };
+  refreshes.set(state, refresh);
+  return refresh.promise;
+}
+
+async function readIntegrations(client: IntegrationClient, current: () => boolean) {
+  const result = await client.request<AdapterConnectionsListResult>(
+    "adapters.connections.list",
+    // Counting each connection's records can outlast the runtime's query limit, and no page shows the counts.
+    { include_summaries: false },
+  );
+  if (!current()) return;
+  const entries = (Array.isArray(result.connections) ? result.connections : [])
+    .filter((entry) => trimOrEmpty(entry.adapter))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.connectionId.localeCompare(b.connectionId));
+  const inventories = new Map<string, AdapterInventory>();
+  const statuses: (LiveSync | undefined)[] = [];
+  const reads: Array<() => Promise<void>> = [];
+  for (const adapter of new Set(entries.map((entry) => entry.adapter))) {
+    reads.push(async () => {
+      const payload = await client.request<AdapterConnectionsResult>(
+        "adapter.connections.list", { adapter },
+      );
+      inventories.set(adapter, indexAdapterConnections(payload));
     });
-    await runHydrationReads(reads);
-    const next = entries.map((entry, index) => ({
-      ...entry,
-      connections: inventories.get(entry.adapter)?.get(entry.connectionId) ?? [],
-      live_sync: statuses[index],
-    }));
-    state.integrationsAdapters = next;
-    if (!selectedAdapterEntry(state)) {
-      if (state.integrationsSelectedAdapter) clearSetup(state);
-      state.integrationsSelectedAdapter = next.length ? selectionKey(next[0]) : "";
-    }
-  } catch (error) {
-    state.integrationsError = String(error);
-  } finally {
-    state.integrationsLoaded = true;
-    state.integrationsLoading = false;
   }
+  entries.forEach(({ connectionId }, index) => {
+    if (!connectionId) return;
+    reads.push(async () => {
+      const status = await client.request<AdapterConnectionsLivesyncResult>(
+        "adapters.connections.livesync.status", { connectionId },
+      );
+      statuses[index] = readLiveSync(status, connectionId);
+    });
+  });
+  await runHydrationReads(reads, current);
+  if (!current()) return;
+  return entries.map((entry, index) => ({
+    ...entry,
+    connections: inventories.get(entry.adapter)?.get(entry.connectionId) ?? [],
+    live_sync: statuses[index],
+  }));
+}
+
+// Writes retire any pre-write snapshot. A live-sync response already supplies
+// the new status, but any cancelled refresh still needs a replacement read.
+function refreshAfterMutation(state: IntegrationsState, patched = false) {
+  const active = refreshes.get(state);
+  refreshes.delete(state);
+  if (patched && !active) {
+    state.integrationsLoading = false;
+    return;
+  }
+  return loadIntegrations(state);
 }
 
 export async function startIntegrationOAuth(
@@ -417,9 +482,7 @@ export async function startIntegrationOAuth(
     state.integrationsError = "Select an OAuth method first.";
     return;
   }
-  setBusy(state, target, "oauth_start");
-  state.integrationsError = null;
-  state.integrationsMessage = null;
+  const busy = setBusy(state, target, "oauth_start");
   try {
     const redirectBaseUrl = `${window.location.origin}`;
     const result = await state.client.request<AdapterConnectionsOAuthStartResult>(
@@ -430,13 +493,17 @@ export async function startIntegrationOAuth(
         redirectBaseUrl,
       },
     );
+    if (!busy.connected()) {
+      busy.clear();
+      return;
+    }
     if (!trimOrEmpty(result.redirectUrl)) {
       throw new Error("Missing OAuth redirect URL.");
     }
     window.location.href = result.redirectUrl;
   } catch (error) {
-    state.integrationsError = String(error);
-    clearBusy(state);
+    if (busy.connected()) state.integrationsError = String(error);
+    busy.clear();
   }
 }
 
@@ -461,9 +528,7 @@ async function runCustomFlow(
       : "No active setup session.";
     return;
   }
-  setBusy(state, target, `custom_${action}`);
-  state.integrationsError = null;
-  state.integrationsMessage = null;
+  const busy = setBusy(state, target, `custom_${action}`);
   try {
     const payload = action === "start" || action === "submit"
       ? parsePayload(state.integrationsPayloadText)
@@ -480,12 +545,13 @@ async function runCustomFlow(
         ...(payload ? { payload } : {}),
       },
     );
+    if (!busy.connected()) return;
     applyCustomFlowResult(state, target, result);
-    await loadIntegrations(state);
+    await refreshAfterMutation(state);
   } catch (error) {
-    state.integrationsError = String(error);
+    if (busy.connected()) state.integrationsError = String(error);
   } finally {
-    clearBusy(state);
+    busy.clear();
   }
 }
 
@@ -534,21 +600,20 @@ export async function testIntegrationAdapter(
     state.integrationsError = "Select a connection first.";
     return;
   }
-  setBusy(state, target, "test");
-  state.integrationsError = null;
-  state.integrationsMessage = null;
+  const busy = setBusy(state, target, "test");
   try {
     const result = await state.client.request<AdapterConnectionsTestResult>("adapters.connections.test", {
       connectionId,
     });
+    if (!busy.connected()) return;
     state.integrationsMessage = result.ok
       ? `${target}: connection test passed (${Math.max(0, Math.trunc(result.latency))}ms).`
       : `${target}: connection test failed - ${result.error || "unknown error"}`;
-    await loadIntegrations(state);
+    await refreshAfterMutation(state);
   } catch (error) {
-    state.integrationsError = String(error);
+    if (busy.connected()) state.integrationsError = String(error);
   } finally {
-    clearBusy(state);
+    busy.clear();
   }
 }
 
@@ -569,9 +634,7 @@ export async function disconnectIntegrationAdapter(
     state.integrationsError = "Select a connection first.";
     return;
   }
-  setBusy(state, target, "disconnect");
-  state.integrationsError = null;
-  state.integrationsMessage = null;
+  const busy = setBusy(state, target, "disconnect");
   try {
     const result = await state.client.request<AdapterConnectionsDisconnectResult>(
       "adapters.connections.disconnect",
@@ -579,13 +642,14 @@ export async function disconnectIntegrationAdapter(
         connectionId,
       },
     );
+    if (!busy.connected()) return;
     clearSetup(state);
     state.integrationsMessage = `${target}: ${result.status}.`;
-    await loadIntegrations(state);
+    await refreshAfterMutation(state);
   } catch (error) {
-    state.integrationsError = String(error);
+    if (busy.connected()) state.integrationsError = String(error);
   } finally {
-    clearBusy(state);
+    busy.clear();
   }
 }
 
@@ -606,9 +670,7 @@ export async function backfillIntegrationAdapter(
     state.integrationsError = "Select a connection first.";
     return;
   }
-  setBusy(state, target, "backfill");
-  state.integrationsError = null;
-  state.integrationsMessage = null;
+  const busy = setBusy(state, target, "backfill");
   try {
     const since = resolveBackfillSince(selectedAdapterEntry(state));
     const result = await state.client.request<AdapterConnectionsBackfillResult>(
@@ -618,15 +680,16 @@ export async function backfillIntegrationAdapter(
         since,
       },
     );
+    if (!busy.connected()) return;
     state.integrationsMessage =
       result.status === "running"
         ? `${target}: backfill already running since ${result.since}.`
         : `${target}: backfill queued since ${result.since}.`;
-    await loadIntegrations(state);
+    await refreshAfterMutation(state);
   } catch (error) {
-    state.integrationsError = String(error);
+    if (busy.connected()) state.integrationsError = String(error);
   } finally {
-    clearBusy(state);
+    busy.clear();
   }
 }
 
@@ -649,22 +712,22 @@ export async function setIntegrationLivesync(
     return;
   }
   const action = enabled ? "livesync_on" : "livesync_off";
-  setBusy(state, target, action);
-  state.integrationsError = null;
-  state.integrationsMessage = null;
+  const busy = setBusy(state, target, action);
   try {
     const method = enabled ? LIVESYNC_ENABLE_METHOD : LIVESYNC_DISABLE_METHOD;
     const result = await state.client.request<AdapterConnectionsLivesyncResult>(method, {
       connectionId,
     });
+    if (!busy.connected()) return;
     const live_sync = readLiveSync(result, connectionId);
     state.integrationsAdapters = state.integrationsAdapters.map((entry) =>
       entry.connectionId === connectionId ? { ...entry, live_sync } : entry,
     );
     state.integrationsMessage = `${target} · ${connectionId} · Live sync · ${liveSyncLabel(live_sync)}`;
+    await refreshAfterMutation(state, true);
   } catch (error) {
-    state.integrationsError = String(error);
+    if (busy.connected()) state.integrationsError = String(error);
   } finally {
-    clearBusy(state);
+    busy.clear();
   }
 }
