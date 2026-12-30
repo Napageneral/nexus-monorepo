@@ -1,6 +1,7 @@
 package nexadapter
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -71,12 +72,15 @@ func WithCheckpoint(result any, checkpoints ...Checkpoint) (map[string]any, erro
 	if err != nil {
 		return nil, fmt.Errorf("encode method result: %w", err)
 	}
+	// Marshal guarantees a single JSON value. Keep numbers exact even in nested results.
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
 	var object map[string]any
-	if err := json.Unmarshal(encoded, &object); err != nil {
+	if err := dec.Decode(&object); err != nil {
 		return nil, fmt.Errorf("method result must be a JSON object to carry a checkpoint: %w", err)
 	}
 	if object == nil {
-		object = map[string]any{}
+		return nil, fmt.Errorf("method result must be a JSON object to carry a checkpoint: got null")
 	}
 	for _, checkpoint := range checkpoints {
 		if err := checkpoint.Validate(); err != nil {

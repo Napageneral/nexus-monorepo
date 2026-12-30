@@ -2,6 +2,7 @@ package nexadapter
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,15 +85,87 @@ func TestWithCheckpointAttachesTheResultField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, _ := json.Marshal(object)
+	encoded, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(encoded) != `{"checkpoint":[{"nex":"checkpoint","scope":"source","key":"orders.delta","value":{"cursor_iso":"x"}}],"family":"orders.delta"}` {
 		t.Fatalf("object=%s", encoded)
 	}
-	plain, err := WithCheckpoint(result{Family: "x"})
-	if err != nil || plain["checkpoint"] != nil {
-		t.Fatalf("no checkpoints: %v %v", plain, err)
+}
+
+func TestWithCheckpointPreservesExactIntegers(t *testing.T) {
+	type item struct {
+		ID     uint64 `json:"id"`
+		Offset int64  `json:"offset"`
 	}
-	if _, err := WithCheckpoint([]int{1}, NewCheckpoint("source", "a", 1)); err == nil {
-		t.Fatal("a non-object result cannot carry a checkpoint")
+	type result struct {
+		ID   uint64 `json:"id"`
+		Item item   `json:"item"`
+	}
+	want := result{ID: 9007199254740993, Item: item{ID: math.MaxUint64, Offset: -9007199254740993}}
+	for _, tc := range []struct {
+		name        string
+		checkpoints []Checkpoint
+	}{
+		{"without checkpoint", nil},
+		{"with checkpoint", []Checkpoint{NewCheckpoint("source", "orders.delta", 1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			object, err := WithCheckpoint(want, tc.checkpoints...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := object["checkpoint"]; ok != (len(tc.checkpoints) > 0) {
+				t.Fatalf("unexpected checkpoint presence: %v", object)
+			}
+			encoded, err := json.Marshal(object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got result
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Fatalf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestWithCheckpointRequiresJSONObject(t *testing.T) {
+	checkpoint := NewCheckpoint("source", "orders.delta", 1)
+	for name, result := range map[string]any{
+		"nil":            nil,
+		"nil pointer":    (*struct{})(nil),
+		"nil map":        map[string]any(nil),
+		"null":           json.RawMessage(`null`),
+		"array":          []int{1},
+		"number":         1,
+		"string":         "orders",
+		"boolean":        true,
+		"trailing value": json.RawMessage(`{} {}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if object, err := WithCheckpoint(result, checkpoint); err == nil || object != nil {
+				t.Fatalf("expected rejection, got %v, %v", object, err)
+			}
+		})
+	}
+	if object, err := WithCheckpoint(nil); err == nil || object != nil {
+		t.Fatalf("expected nil rejection without checkpoints, got %v, %v", object, err)
+	}
+	object, err := WithCheckpoint(struct{}{}, checkpoint)
+	if err != nil || len(object) != 1 || object["checkpoint"] == nil {
+		t.Fatalf("empty object: %v, %v", object, err)
+	}
+}
+
+func TestWithCheckpointRejectsInvalidCheckpoint(t *testing.T) {
+	valid := NewCheckpoint("source", "orders.delta", 1)
+	invalid := NewCheckpoint("Source", "orders.delta", 2)
+	if object, err := WithCheckpoint(struct{}{}, valid, invalid); err == nil || object != nil {
+		t.Fatalf("expected invalid scope rejection, got %v, %v", object, err)
 	}
 }
