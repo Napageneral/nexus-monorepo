@@ -33,7 +33,7 @@ function fixture(
     recordCount?: number;
   } = {},
 ) {
-  const capture = vi.fn(async () => ({
+  const capture = vi.fn(async (): Promise<{ payload: Record<string, unknown> }> => ({
     payload: {
       version: 1,
       family: "orders.delta",
@@ -200,6 +200,73 @@ describe("Shopify source observation job", () => {
     expect(test.capture).toHaveBeenCalledTimes(2);
     expect(test.ingestMany).toHaveBeenCalledTimes(2);
     expect(test.commit).toHaveBeenCalledTimes(2);
+    expect(test.abort).not.toHaveBeenCalled();
+  });
+
+  describe.each([1, 2])("damaged capture on page %i", (page) => {
+    it.each([
+      { damage: "missing records", fields: {} },
+      { damage: "object records", fields: { records: {} } },
+      { damage: "null records", fields: { records: null } },
+      { damage: "primitive records", fields: { records: "invalid" } },
+      { damage: "null entry", fields: { records: [record("order:2"), null] } },
+      { damage: "array entry", fields: { records: [record("order:2"), []] } },
+      {
+        damage: "primitive entry after a single-ingest record",
+        fields: { records: [record("discount:2", "discount", "shopify.discount"), false] },
+      },
+      {
+        damage: "non-plain record",
+        fields: { records: [Object.create(record("order:2"))] },
+      },
+    ])("aborts before ingest for $damage", async ({ fields }) => {
+      const test = fixture();
+      const receipt = { version: 1, family: "orders.delta" };
+      const first = { ...receipt, capture_id: "1".repeat(32), complete: false };
+      if (page === 2) {
+        test.capture.mockResolvedValueOnce({
+          payload: { ...first, records: [record("order:1")] },
+        });
+        test.commit.mockResolvedValueOnce({
+          payload: { ...first, cursor_iso: "2026-07-22T11:40:00Z", page_cursor: "next-page" },
+        });
+      }
+      const captureId = "2".repeat(32);
+      test.capture.mockResolvedValueOnce({
+        payload: { ...receipt, capture_id: captureId, complete: true, ...fields },
+      });
+
+      await expect(shopifySourceObservationJob(test.ctx)).rejects.toThrow("invalid record");
+      expect(test.capture).toHaveBeenCalledTimes(page);
+      expect(test.ingest).not.toHaveBeenCalled();
+      expect(test.ingestMany).toHaveBeenCalledTimes(page - 1);
+      expect(test.commit).toHaveBeenCalledTimes(page - 1);
+      if (page === 2) {
+        expect(test.commit).toHaveBeenCalledWith(
+          expect.objectContaining({ capture_id: first.capture_id }),
+        );
+      }
+      expect(test.abort).toHaveBeenCalledTimes(1);
+      expect(test.abort).toHaveBeenCalledWith({
+        connection_id: "shopify-production",
+        family: "orders.delta",
+        capture_id: captureId,
+      });
+    });
+  });
+
+  it("commits an empty records array without ingesting anything", async () => {
+    const test = fixture({ recordCount: 0 });
+    await expect(shopifySourceObservationJob(test.ctx)).resolves.toMatchObject({
+      pages: 1,
+      records: 0,
+      inserted: 0,
+      replayed: 0,
+      complete: true,
+    });
+    expect(test.ingest).not.toHaveBeenCalled();
+    expect(test.ingestMany).not.toHaveBeenCalled();
+    expect(test.commit).toHaveBeenCalledTimes(1);
     expect(test.abort).not.toHaveBeenCalled();
   });
 
