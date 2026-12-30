@@ -97,9 +97,9 @@ numberOfOrders
 )
 
 type shopifyGraphQLResponse struct {
-	Data       map[string]any            `json:"data"`
-	Extensions map[string]any            `json:"extensions"`
-	Errors     []shopifyGraphQLErrorItem `json:"errors"`
+	Data       map[string]any `json:"data"`
+	Extensions map[string]any `json:"extensions"`
+	errorCount int
 	rawData    map[string]json.RawMessage
 }
 
@@ -107,7 +107,7 @@ func (response *shopifyGraphQLResponse) UnmarshalJSON(data []byte) error {
 	var envelope struct {
 		Data       map[string]json.RawMessage `json:"data"`
 		Extensions map[string]any             `json:"extensions"`
-		Errors     []shopifyGraphQLErrorItem  `json:"errors"`
+		Errors     []struct{}                 `json:"errors"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
@@ -126,15 +126,9 @@ func (response *shopifyGraphQLResponse) UnmarshalJSON(data []byte) error {
 
 	response.Data = decodedData
 	response.Extensions = envelope.Extensions
-	response.Errors = envelope.Errors
+	response.errorCount = len(envelope.Errors)
 	response.rawData = rawData
 	return nil
-}
-
-type shopifyGraphQLErrorItem struct {
-	Message    string         `json:"message"`
-	Path       []any          `json:"path"`
-	Extensions map[string]any `json:"extensions"`
 }
 
 func shopifyMethodCatalog() *nexadapter.AdapterMethodCatalog {
@@ -949,15 +943,14 @@ func executeShopifyGraphQL(
 		return nil, fmt.Errorf("Shopify graphql request failed: %w", err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("Shopify graphql request failed (%d)", res.StatusCode)
+	}
 
 	bodyStartedAt := time.Now()
 	bodyBytes, readErr := readShopifyLimited(res.Body, maxResponseBodyBytes)
 	if readErr != nil {
 		return nil, fmt.Errorf("read Shopify graphql response: %w", readErr)
-	}
-	bodyText := strings.TrimSpace(string(bodyBytes))
-	if res.StatusCode >= 400 {
-		return nil, fmt.Errorf("Shopify graphql request failed (%d): %s", res.StatusCode, bodyText)
 	}
 
 	var payload shopifyGraphQLResponse
@@ -965,8 +958,8 @@ func executeShopifyGraphQL(
 		return nil, fmt.Errorf("parse Shopify graphql response: %w", err)
 	}
 	recordShopifyHealthLatency(ctx, "body_read_decode", bodyStartedAt)
-	if len(payload.Errors) > 0 {
-		return nil, fmt.Errorf("Shopify graphql query failed: %s", strings.TrimSpace(payload.Errors[0].Message))
+	if payload.errorCount > 0 {
+		return nil, fmt.Errorf("Shopify graphql query failed (errors: %d)", payload.errorCount)
 	}
 	recordShopifyHealthLatency(ctx, "provider_verification_total", totalStartedAt)
 	return &payload, nil
