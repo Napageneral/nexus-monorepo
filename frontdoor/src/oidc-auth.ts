@@ -55,6 +55,50 @@ type ParsedJwt = {
   signature: Buffer;
 };
 
+const MAX_OIDC_RESPONSE_BYTES = 1024 * 1024;
+
+class OidcResponseTooLarge extends Error {}
+
+async function readOidcJson<T>(
+  response: Response,
+  signal: AbortSignal,
+  operation: "jwks" | "token" | "userinfo",
+): Promise<T> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error(`oidc_${operation}_invalid_response`);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  const checkSize = (bytes: number) => {
+    if (bytes > MAX_OIDC_RESPONSE_BYTES) throw new OidcResponseTooLarge();
+  };
+
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    signal.throwIfAborted();
+    const length = response.headers.get("content-length");
+    if (length && /^\d+$/.test(length)) checkSize(Number(length));
+
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let json = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return JSON.parse(json + decoder.decode()) as T;
+      bytes += value.byteLength;
+      checkSize(bytes);
+      json += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    cancel();
+    // Provider data can appear in both stream errors and JSON parse errors.
+    const reason = error instanceof OidcResponseTooLarge ? "response_too_large" : "invalid_response";
+    throw new Error(`oidc_${operation}_${reason}`);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
 function parseJwt(idToken: string): ParsedJwt {
   const parts = idToken.split(".");
   if (parts.length !== 3) {
@@ -255,7 +299,7 @@ export class OidcFlowManager {
       void response.body?.cancel().catch(() => {});
       throw new Error(`oidc_jwks_fetch_failed:${response.status}`);
     }
-    const payload = (await response.json()) as OidcJwksResponse;
+    const payload = await readOidcJson<OidcJwksResponse>(response, signal, "jwks");
     const keys = Array.isArray(payload.keys) ? payload.keys : [];
     if (keys.length === 0) {
       throw new Error("oidc_jwks_empty");
@@ -424,7 +468,7 @@ export class OidcFlowManager {
       void tokenResp.body?.cancel().catch(() => {});
       throw new Error(`oidc_token_exchange_failed:${tokenResp.status}`);
     }
-    const tokenJson = (await tokenResp.json()) as OidcTokenResponse;
+    const tokenJson = await readOidcJson<OidcTokenResponse>(tokenResp, signal, "token");
     if (!tokenJson.id_token || typeof tokenJson.id_token !== "string") {
       throw new Error("oidc_missing_id_token");
     }
@@ -444,7 +488,7 @@ export class OidcFlowManager {
         },
       });
       if (userInfoResp.ok) {
-        const profile = (await userInfoResp.json()) as OidcClaims;
+        const profile = await readOidcJson<OidcClaims>(userInfoResp, signal, "userinfo");
         claims = {
           ...claims,
           email: claims.email ?? profile.email,
