@@ -113,6 +113,77 @@ func TestCaptureShopifyInventoryPageRejectsTruncatedVariantBindings(t *testing.T
 	}
 }
 
+func inventoryVariantEdges(count int) string {
+	edges := make([]string, count)
+	for i := range edges {
+		edges[i] = fmt.Sprintf(`{"node":{"id":"gid://shopify/ProductVariant/%d"}}`, i+1)
+	}
+	return "[" + strings.Join(edges, ", ") + "]"
+}
+
+func inventoryItemWithVariantEdges(edges, updated string) string {
+	if edges != "" {
+		edges = `"edges":` + edges + ","
+	}
+	return `{"id":"gid://shopify/InventoryItem/1", "updatedAt":"` + updated + `","variants":{` + edges + `"pageInfo":{"hasNextPage":false}},"inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/99","location":{"id":"gid://shopify/Location/99"}}}]}}`
+}
+
+func TestCaptureShopifyInventoryRejectsMalformedVariantBindings(t *testing.T) {
+	valid := inventoryItemWithLevels(1, 1)
+	const more = `{"hasNextPage":true,"endCursor":"inventory-next"}`
+	for name, edges := range map[string]string{
+		"missing edges": "",
+		"null edges":    "null",
+		"non-array":     "{}",
+		"null edge":     `[{"node":{"id":"gid://shopify/ProductVariant/1"}},null]`,
+		"missing node":  `[{}]`,
+		"null node":     `[{"node":null}]`,
+		"missing id":    `[{"node":{}}]`,
+		"null id":       `[{"node":{"id":null}}]`,
+		"blank id":      `[{"node":{"id":"  \t"}}]`,
+		"overflow":      inventoryVariantEdges(11),
+	} {
+		for mode, includeAll := range map[string]bool{"hot": false, "reconcile": true} {
+			for window, updated := range map[string]string{"in": "2026-07-22T11:00:00Z", "out": "2020-01-01T00:00:00Z"} {
+				t.Run(name+"/"+mode+"/"+window, func(t *testing.T) {
+					item := inventoryItemWithVariantEdges(edges, updated)
+					records, next, complete, err := captureInventoryFixture(t, includeAll, more, valid, item)
+					if err == nil || len(records) != 0 || next != "" || complete {
+						t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCaptureShopifyInventoryVariantBounds(t *testing.T) {
+	for _, count := range []int{0, 10} {
+		item := inventoryItemWithVariantEdges(inventoryVariantEdges(count), "2026-07-22T11:00:00Z")
+		for mode, includeAll := range map[string]bool{"hot": false, "reconcile": true} {
+			t.Run(fmt.Sprintf("%s/%d", mode, count), func(t *testing.T) {
+				records, next, complete, err := captureInventoryFixture(t, includeAll, inventoryFinalPage, item)
+				if err != nil || len(records) != 1 || next != "" || !complete {
+					t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+				}
+				if records[0].Payload.Payload["provider_object_json"] != item {
+					t.Fatal("inventory provider bytes changed")
+				}
+				row, _ := records[0].Payload.Metadata["row"].(map[string]any)
+				bindings, _ := row["variant_bindings"].([]map[string]any)
+				if len(bindings) != count {
+					t.Fatalf("got %d variant bindings, want %d", len(bindings), count)
+				}
+				for i, binding := range bindings {
+					if binding["variant_gid"] != fmt.Sprintf("gid://shopify/ProductVariant/%d", i+1) {
+						t.Fatalf("unexpected binding %d: %#v", i, binding)
+					}
+				}
+			})
+		}
+	}
+}
+
 func inventoryItemWithLevels(count, changedLevel int) string {
 	levels := make([]string, count)
 	for i := range levels {

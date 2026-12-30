@@ -44,6 +44,8 @@ const shopifyInventorySourceDocument = `query SourceInventory($first: Int!, $aft
   }
 }`
 
+const shopifyInventoryVariantLimit = 10
+
 // Request one extra level to detect overflow without adding pagination fields
 // to the provider object used for inventory fingerprints.
 const shopifyInventoryLevelLimit = 20
@@ -56,8 +58,20 @@ func validateInventoryConnections(item shopifyGraphQLInventoryItem) error {
 	if !ok {
 		return fmt.Errorf("Shopify inventory item %s variants.pageInfo.hasNextPage must be a boolean", item.ID)
 	}
-	if hasNextPage {
-		return fmt.Errorf("Shopify inventory item %s has more than 10 variant bindings", item.ID)
+	variantEdges, ok := variants["edges"].([]any)
+	if !ok || variantEdges == nil {
+		return fmt.Errorf("Shopify inventory item %s variants.edges must be an array", item.ID)
+	}
+	if hasNextPage || len(variantEdges) > shopifyInventoryVariantLimit {
+		return fmt.Errorf("Shopify inventory item %s has more than %d variant bindings", item.ID, shopifyInventoryVariantLimit)
+	}
+	for i, value := range variantEdges {
+		edge, _ := value.(map[string]any)
+		node, _ := edge["node"].(map[string]any)
+		id, _ := node["id"].(string)
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("Shopify inventory item %s variants.edges[%d].node.id must be a nonblank string", item.ID, i)
+		}
 	}
 	levels, _ := item.rawProviderPayload["inventoryLevels"].(map[string]any)
 	edges, ok := levels["edges"].([]any)
@@ -91,7 +105,7 @@ func captureShopifyInventoryPage(
 	if err != nil {
 		return nil, "", false, err
 	}
-	// Check the entire page before filtering. A missing level may be the only change.
+	// Check the entire page before filtering. A missing level or binding may be the only change.
 	for _, edge := range connection.Edges {
 		if err := validateInventoryConnections(edge.Node); err != nil {
 			return nil, "", false, err
