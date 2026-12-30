@@ -836,8 +836,9 @@ const SITUATION_THREAD_LIMIT = 40;
 // An Alibaba file post is up to three Records (the message and its attachment rows); they fold
 // into one thread entry, so the raw read is wider than the entries kept.
 const SITUATION_THREAD_RAW_LIMIT_ALIBABA = 120;
-// One instant of one conversation: a message, its attachment rows and their re-extractions.
+// A full page needs another read to prove the instant ended, even at an exact fit.
 const SITUATION_INSTANT_ROWS = 60;
+const SITUATION_INSTANT_MAX_PAGES = 10;
 // An older message's own context inside the thread limit: the entries at and before it.
 const SITUATION_CONTEXT_ENTRIES = 20;
 
@@ -1125,26 +1126,83 @@ async function readThreadWindow(
           before_id: "~",
         }),
   });
-  const windowRecords = asArray(listed.records).map((row) => asObject(row) as SupplyRecord);
-  const cutInstant =
-    alibaba && windowRecords.length >= rawLimit ? oldestInstantOf(windowRecords) : null;
-  const instant =
-    cutInstant === null
-      ? []
-      : asArray(
-          (
-            await ctx.invoke<{ records?: unknown[] }>("records.list", {
-              platform: thread.platform,
-              thread_id: thread.thread_id,
-              after_timestamp: cutInstant,
-              before_timestamp: cutInstant,
-              before_received_at: Number.MAX_SAFE_INTEGER,
-              before_id: "~",
-              limit: SITUATION_INSTANT_ROWS,
-            })
-          ).records,
-        ).map((row) => asObject(row) as SupplyRecord);
+  if (!Array.isArray(listed.records)) {
+    throw new Error("records.list returned an invalid thread window");
+  }
+  const windowRecords = listed.records.map((row) => asObject(row) as SupplyRecord);
+  if (!alibaba || windowRecords.length < rawLimit) {
+    return mergeRecordsById(windowRecords);
+  }
+
+  const instant = await readAlibabaBoundary(ctx, thread, windowRecords);
   return mergeRecordsById(windowRecords, instant);
+}
+
+async function readAlibabaBoundary(
+  ctx: JobScriptContext,
+  thread: MoonSleepSupplySituation["thread"],
+  windowRecords: readonly SupplyRecord[],
+): Promise<SupplyRecord[]> {
+  const cutInstant = oldestInstantOf(windowRecords);
+  if (cutInstant === null || !Number.isSafeInteger(cutInstant)) {
+    throw new Error("Alibaba thread window has no valid boundary timestamp");
+  }
+  // records.list orders by (timestamp, received_at, id) descending. Keep the repair
+  // separate until a short page proves it complete. Overlap with the window is expected.
+  const instant = new Map<string, SupplyRecord>();
+  let beforeReceivedAt = Number.MAX_SAFE_INTEGER;
+  let beforeId = "~";
+  for (let page = 0; page < SITUATION_INSTANT_MAX_PAGES; page += 1) {
+    const { records } = await ctx.invoke<{ records?: unknown }>("records.list", {
+      platform: thread.platform,
+      thread_id: thread.thread_id,
+      after_timestamp: cutInstant,
+      before_timestamp: cutInstant,
+      before_received_at: beforeReceivedAt,
+      before_id: beforeId,
+      limit: SITUATION_INSTANT_ROWS,
+    });
+    if (!Array.isArray(records) || records.length > SITUATION_INSTANT_ROWS) {
+      throw new Error("Invalid Alibaba boundary page");
+    }
+    for (const row of records) {
+      const record = asObject(row);
+      const { id, received_at: receivedAt } = record;
+      if (record.timestamp !== cutInstant) {
+        throw new Error("Alibaba boundary row has the wrong timestamp");
+      }
+      if (
+        typeof id !== "string" ||
+        !id ||
+        id.trim() !== id ||
+        typeof receivedAt !== "number" ||
+        !Number.isSafeInteger(receivedAt) ||
+        receivedAt < 0
+      ) {
+        throw new Error("Invalid Alibaba boundary cursor");
+      }
+      if (
+        instant.has(id) ||
+        receivedAt > beforeReceivedAt ||
+        (receivedAt === beforeReceivedAt && id >= beforeId)
+      ) {
+        throw new Error("Alibaba boundary cursor did not advance");
+      }
+      instant.set(id, record);
+      beforeReceivedAt = receivedAt;
+      beforeId = id;
+    }
+    if (records.length < SITUATION_INSTANT_ROWS) {
+      const omitted = windowRecords.some(
+        (row) => row.timestamp === cutInstant && !instant.has(asString(row.id)),
+      );
+      if (omitted) {
+        throw new Error("Alibaba boundary read omitted rows from the thread window");
+      }
+      return [...instant.values()];
+    }
+  }
+  throw new Error("Alibaba boundary read exhausted its page budget");
 }
 
 /**

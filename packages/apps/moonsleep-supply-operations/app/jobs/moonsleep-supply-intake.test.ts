@@ -14,6 +14,7 @@ import {
 import {
   executeMoonSleepSupplyIntake,
   executeMoonSleepSupplySituation,
+  type MoonSleepSupplySituation,
 } from "./moonsleep-supply-intake.js";
 import { MOONSLEEP_SUPPLY_LOOP_PROFILE } from "./moonsleep-supply-loops-contract.js";
 
@@ -549,6 +550,163 @@ describe("MoonSleep supply intake", () => {
         });
       },
     );
+  });
+
+  describe("Alibaba thread boundary", () => {
+    const trigger = alibabaRecord("rebecca", "shipping update");
+    const cut = trigger.timestamp - 1;
+    const message = { ...trigger, id: "post", timestamp: cut, metadata: { message_id: "post" } };
+    // Rows 60 and 61 tie on receipt time. One re-extraction shares the first file's hash.
+    function file(index: number) {
+      return {
+        id: `row-${10_000 - index}`,
+        timestamp: cut,
+        received_at: trigger.received_at - Math.ceil(index / 2),
+        platform: "alibaba",
+        source_record_type: "alibaba.attachment",
+        metadata: { source_message_id: "post" },
+        payload: {
+          attachments: [{ id: `file-${index}`, content_sha256: `hash-${index === 2 ? 1 : index}` }],
+        },
+      };
+    }
+    const instant = [message, ...Array.from({ length: 60 }, (_, i) => file(i + 1))];
+    // The newer post and its re-extractions leave two rows of the cut post in the window.
+    const window = [
+      { ...trigger, metadata: { message_id: "update" } },
+      ...Array.from({ length: 117 }, (_, i) => ({
+        ...file(i + 1),
+        id: `update-${i}`,
+        timestamp: trigger.timestamp,
+        metadata: { source_message_id: "update" },
+      })),
+      ...instant.slice(0, 2),
+    ];
+    const latest = { ...trigger, id: "latest", timestamp: trigger.timestamp + 1 };
+
+    async function seal(
+      list: (params: Record<string, unknown>) => unknown,
+      record: typeof trigger | ReturnType<typeof gmailRecord> = trigger,
+    ) {
+      const platform = record.platform === "gmail" ? "gmail" : "alibaba";
+      const { ctx, invoke } = intakeContext(record, platform);
+      ctx.input = {
+        source_record_id: record.id,
+        supplier: "surewal",
+        counterparty_entity_id: "supplier",
+        thread: { platform, thread_id: record.thread_id },
+      };
+      const reads: Record<string, unknown>[] = [];
+      ctx.invoke = (async (method: string, params: Record<string, unknown>) => {
+        if (method !== "records.list") return invoke(method, params);
+        reads.push(params);
+        return list(params);
+      }) as JobScriptContext["invoke"];
+      const { situation } = await executeMoonSleepSupplySituation(ctx);
+      return {
+        reads,
+        rows: (situation as MoonSleepSupplySituation).thread_records,
+        warn: ctx.log.warn,
+      };
+    }
+
+    it.each([59, 60, 61])("counts distinct files across %i rows at the cut", async (size) => {
+      const { rows, reads, warn } = await seal((params) => {
+        if (params.after_timestamp === undefined) return { records: window };
+        const start = params.before_id === "~" ? 0 : 60;
+        return { records: instant.slice(start, Math.min(size, start + 60)) };
+      });
+      const first = {
+        platform: "alibaba",
+        thread_id: trigger.thread_id,
+        after_timestamp: cut,
+        before_timestamp: cut,
+        before_received_at: Number.MAX_SAFE_INTEGER,
+        before_id: "~",
+        limit: 60,
+      };
+      const next = { ...first, before_received_at: file(59).received_at, before_id: file(59).id };
+      expect(reads.slice(1)).toEqual(size === 59 ? [first] : [first, next]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(rows.map((row) => row.record_id)).toEqual([recordId, message.id]);
+      expect(rows[1].attachment_count).toBe(size - 2); // one message, one duplicate hash
+      expect(rows[1].attachments.map((a) => a.record_id)).toEqual(
+        [1, 3, 4, 5, 6, 7, 8, 9].map((index) => file(index).id),
+      );
+    });
+
+    const last = file(59);
+    it.each([
+      ["missing records", {}],
+      ["non-array records", { records: {} }],
+      ["oversized page", { records: instant }],
+      ["missing id", { records: [{ ...file(60), id: undefined }] }],
+      ["blank id", { records: [{ ...file(60), id: " " }] }],
+      ["missing receipt time", { records: [{ ...file(60), received_at: undefined }] }],
+      ["fractional receipt time", { records: [{ ...file(60), received_at: 1.5 }] }],
+      ["wrong instant", { records: [{ ...file(60), timestamp: cut - 1 }] }],
+      ["stuck cursor", { records: [last] }],
+      ["repeated id at an older time", { records: [{ ...file(61), id: message.id }] }],
+      ["increasing receipt time", { records: [{ ...file(60), received_at: last.received_at + 1 }] }],
+      ["increasing tied id", { records: [{ ...file(60), id: "z" }] }],
+      ["out of order within page", { records: [file(61), file(60)] }],
+    ])("keeps only safe context after a full page followed by %s", async (_, badPage) => {
+      const { rows, warn, reads } = await seal((params) => {
+        if (params.before_timestamp === undefined) return { records: [latest] };
+        if (params.after_timestamp === undefined) return { records: window };
+        return params.before_id === "~" ? { records: instant.slice(0, 60) } : badPage;
+      });
+      expect(reads).toHaveLength(4);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("context read failed"));
+      expect(rows).toMatchObject([
+        { record_id: latest.id, timestamp: latest.timestamp },
+        { record_id: recordId, timestamp: null, attachments: [] },
+      ]);
+    });
+
+    it("warns instead of folding a still-full instant at the page budget", async () => {
+      let pages = 0;
+      const { rows, warn } = await seal((params) => {
+        if (params.before_timestamp === undefined) return { records: [latest] };
+        if (params.after_timestamp === undefined) return { records: window };
+        const start = pages++ * 60;
+        if (pages > 10) throw new Error("unexpected extra read");
+        const records = start
+          ? Array.from({ length: 60 }, (_, i) => file(start + i))
+          : instant.slice(0, 60);
+        return { records };
+      });
+      expect(pages).toBe(10);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("page budget"));
+      expect(rows.map((row) => row.record_id)).toEqual([latest.id, recordId]);
+      expect(rows[1].timestamp).toBeNull();
+    });
+
+    it("rejects an incomplete reread of the latest window's known boundary rows", async () => {
+      const { rows, warn } = await seal((params) => ({
+        records: params.after_timestamp === undefined ? window : [message],
+      }));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("thread read failed"));
+      expect(rows).toMatchObject([{ record_id: recordId, timestamp: null, attachments: [] }]);
+    });
+
+    it("makes no instant reads for 119 Alibaba rows or a full Gmail window", async () => {
+      const mail = gmailRecord({
+        from: "a@example.com",
+        to: "b@example.com",
+        subject: "PO",
+        content: "",
+      });
+      const gmail = Array.from({ length: 40 }, (_, i) => (i ? { ...mail, id: `mail-${i}` } : mail));
+      for (const result of [
+        await seal(() => ({ records: window.slice(0, 119) })),
+        await seal(() => ({ records: gmail }), mail),
+      ]) {
+        expect(result.warn).not.toHaveBeenCalled();
+        expect(result.reads).toHaveLength(1);
+        expect(result.rows[0].record_id).toBe(recordId);
+      }
+    });
   });
 
   it("seals an older message in its own context: the window ending at it, with its files, beside the latest", async () => {
