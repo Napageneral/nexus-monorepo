@@ -247,6 +247,35 @@ async function readRawBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks, bytes).toString("utf8");
 }
 
+const MAX_RUNTIME_JSON_BYTES = 1024 * 1024;
+const RUNTIME_READ_TIMEOUT_MS = 5_000;
+
+async function readRuntimeBody(response: Response, limit: number): Promise<Buffer> {
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  try {
+    const length = response.headers.get("content-length");
+    if (length && /^\d+$/.test(length) && Number(length) > limit) {
+      throw new PayloadTooLargeError();
+    }
+    // Fetch may decompress the body, so count the bytes delivered even with a length.
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, bytes);
+      bytes += value.byteLength;
+      if (bytes > limit) throw new PayloadTooLargeError();
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function sendJson(res: ServerResponse, status: number, payload: JsonResponse): void {
   const body = `${JSON.stringify(payload)}\n`;
   res.statusCode = status;
@@ -3885,49 +3914,28 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       const response = await fetch(target, {
         method: "GET",
         headers,
+        signal: AbortSignal.timeout(RUNTIME_READ_TIMEOUT_MS),
       });
-      const contentType = (response.headers.get("content-type") || "").toLowerCase();
-      const text = await response.text();
-      let body: unknown = null;
-      if (text) {
-        if (contentType.includes("application/json")) {
-          try {
-            body = JSON.parse(text) as unknown;
-          } catch {
-            body = {
-              raw: text.slice(0, 1024),
-            };
-          }
-        } else {
-          body = {
-            raw: text.slice(0, 1024),
-          };
-        }
+      const httpStatus = response.status;
+      const isJson = response.headers.get("content-type")?.toLowerCase().includes("application/json");
+      // Only this health error has special launch semantics. Never echo arbitrary runtime errors.
+      const inspectHealthError = httpStatus === 503 && params.path !== "/api/apps" && isJson;
+      if ((!response.ok && !inspectHealthError) || httpStatus === 206) {
+        await response.body?.cancel();
+        const error = httpStatus === 404 ? "not_found" : `runtime_http_${httpStatus}`;
+        return { ok: false, httpStatus, error, body: null };
       }
+      const bytes = await readRuntimeBody(response, MAX_RUNTIME_JSON_BYTES);
+      const body: unknown = isJson ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) : null;
       if (!response.ok) {
-        const bodyRecord = asRecord(body);
-        const code = readOptionalString(bodyRecord?.error) || `runtime_http_${response.status}`;
-        return {
-          ok: false,
-          httpStatus: response.status,
-          error: code,
-          body,
-        };
+        const error = asRecord(body)?.error === "nex_runtime_unavailable"
+          ? "nex_runtime_unavailable"
+          : `runtime_http_${httpStatus}`;
+        return { ok: false, httpStatus, error, body: null };
       }
-      return {
-        ok: true,
-        httpStatus: response.status,
-        body,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        httpStatus: 0,
-        error: "runtime_unreachable",
-        body: {
-          detail: String(error),
-        },
-      };
+      return { ok: true, httpStatus, body };
+    } catch {
+      return { ok: false, httpStatus: 0, error: "runtime_unreachable", body: null };
     }
   }
 
@@ -4087,12 +4095,14 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         method: "POST",
         headers: { authorization: `Bearer ${runtimeBearerToken}`, "content-type": "application/json" },
         body: "{}",
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(RUNTIME_READ_TIMEOUT_MS),
       });
-      if (!response.ok) {
+      if (!response.ok || response.status === 206) {
+        await response.body?.cancel();
         return null;
       }
-      const body = await response.json() as {
+      const bytes = await readRuntimeBody(response, MAX_RUNTIME_JSON_BYTES);
+      const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as {
         ok?: boolean;
         payload?: { platform?: { os?: unknown; arch?: unknown } };
       };
@@ -5157,13 +5167,12 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
     appId: string;
     status: number;
     path: string;
-    detail: string;
   }): string {
     const title =
       params.status === 404
         ? `${params.appName} is not available`
         : `${params.appName} could not be loaded`;
-    const detail = params.detail.trim() || `Frontdoor received status ${params.status}.`;
+    const detail = `Frontdoor received status ${params.status}.`;
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -5558,66 +5567,51 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       headers.set("origin", targetOrigin);
     }
 
-    // Buffer the runtime response (wrap in try-catch for connection failures)
-    let runtimeResponse: Response;
-    let contentType: string;
-    let bodyText: string;
+    let status = 502;
+    let contentType = "";
+    let body: Buffer | undefined;
     try {
-      runtimeResponse = await fetch(runtimeTarget, {
+      const response = await fetch(runtimeTarget, {
         method: "GET",
         headers,
+        signal: AbortSignal.timeout(RUNTIME_READ_TIMEOUT_MS),
       });
-      contentType = (runtimeResponse.headers.get("content-type") || "").toLowerCase();
-      bodyText = await runtimeResponse.text();
-    } catch (fetchError) {
-      // Runtime is unreachable — synthesize a 502 so the error-page path below handles it
-      runtimeResponse = new Response("Runtime unreachable", { status: 502 });
-      contentType = "text/plain";
-      bodyText = `Could not connect to runtime: ${String(fetchError)}`;
+      if (response.status === 200) {
+        contentType = response.headers.get("content-type") || "application/octet-stream";
+        body = await readRuntimeBody(response, MAX_BUFFERED_BODY_BYTES);
+      } else {
+        await response.body?.cancel();
+        status = response.status;
+      }
+    } catch {
+      // Keep the local 502 for transport errors, timeouts and incomplete or oversized reads.
     }
 
-    // Non-200: return an embedded-app error document that reports failure back
-    // to the shell instead of trying to own the platform chrome itself.
-    if (runtimeResponse.status !== 200) {
+    params.res.setHeader("cache-control", "no-store");
+    if (!body) {
       const embeddedError = buildEmbeddedAppErrorHtml({
         appName: frame.appDisplayName,
         appId,
-        status: runtimeResponse.status,
-        path: `${params.url.pathname}${params.url.search || ""}`,
-        detail: bodyText.trim().slice(0, 500),
+        status,
+        path: params.url.pathname,
       });
-      const embeddedErrorBuffer = Buffer.from(embeddedError, "utf8");
-      params.res.statusCode = runtimeResponse.status;
-      params.res.setHeader("content-type", "text/html; charset=utf-8");
-      params.res.setHeader("content-length", String(embeddedErrorBuffer.byteLength));
-      params.res.setHeader("cache-control", "no-store");
-      params.res.end(embeddedErrorBuffer);
-      return;
+      contentType = "text/html; charset=utf-8";
+      body = Buffer.from(embeddedError);
+    } else {
+      status = 200;
+      if (contentType.split(";")[0].trim().toLowerCase() === "text/html") {
+        body = Buffer.from(injectScriptBeforeBody(
+          new TextDecoder().decode(body),
+          "nxf-embedded-app-bridge",
+          buildEmbeddedAppBridgeScript(),
+        ));
+        contentType = "text/html; charset=utf-8";
+      }
     }
-
-    // Non-HTML 200: pass through without shell bridge injection.
-    if (!contentType.includes("text/html")) {
-      params.res.statusCode = runtimeResponse.status;
-      params.res.setHeader(
-        "content-type",
-        runtimeResponse.headers.get("content-type") || "text/html; charset=utf-8",
-      );
-      params.res.setHeader("cache-control", "no-store");
-      params.res.end(bodyText);
-      return;
-    }
-
-    const bridged = injectScriptBeforeBody(
-      bodyText,
-      "nxf-embedded-app-bridge",
-      buildEmbeddedAppBridgeScript(),
-    );
-    const bridgedBuffer = Buffer.from(bridged, "utf8");
-    params.res.statusCode = 200;
-    params.res.setHeader("content-type", "text/html; charset=utf-8");
-    params.res.setHeader("content-length", String(bridgedBuffer.byteLength));
-    params.res.setHeader("cache-control", "no-store");
-    params.res.end(bridgedBuffer);
+    params.res.statusCode = status;
+    params.res.setHeader("content-type", contentType);
+    params.res.setHeader("content-length", String(body.byteLength));
+    params.res.end(body);
   }
 
   // -------------------------------------------------------------------------
@@ -7539,10 +7533,8 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
           runtimeApps.ok && !Array.isArray(appsBody?.items) ? "invalid_apps_payload" : undefined;
         const appCatalogOk = runtimeApps.ok && !appCatalogPayloadError;
         const runtimeHealthBody = asRecord(runtimeHealth.body);
-        const runtimeHealthErrorCode =
-          readOptionalString(runtimeHealthBody?.error) || runtimeHealth.error || "";
         const runtimeHealthLaunchCapable =
-          runtimeHealth.ok || runtimeHealthErrorCode === "nex_runtime_unavailable";
+          runtimeHealth.ok || runtimeHealth.error === "nex_runtime_unavailable";
         const launchReady = runtimeHealthLaunchCapable && appCatalogOk && launchableApps.length > 0;
         const provisioningRecord = getLatestProvisionRequestForPrincipal({
           autoProvisioner,
@@ -7575,7 +7567,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
             ok: runtimeHealth.ok,
             http_status: runtimeHealth.httpStatus || null,
             error: runtimeHealth.error ?? null,
-            body: runtimeHealth.body,
+            body: runtimeHealthBody && typeof runtimeHealthBody.ok === "boolean"
+              ? { ok: runtimeHealthBody.ok }
+              : null,
           },
           app_catalog: {
             ok: appCatalogOk,
