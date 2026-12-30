@@ -211,10 +211,21 @@ describe("Shopify source schedule configuration", () => {
     } as never);
   }
 
-  it("refuses a numeric schedule format before disabling existing work", async () => {
+  it("accepts pinned Nex 0/1 schedule flags and refuses invalid flags before disabling work", async () => {
+    const numeric = sourceRuntime();
+    for (const row of numeric.schedules) Object.assign(row, { enabled: row.enabled ? 1 : 0 });
+    numeric.schedulesUpdate.mockImplementation(async (input: Record<string, unknown>) => {
+      const row = numeric.schedules.find((entry) => entry.id === input.id)!;
+      if (input.expression !== undefined) row.expression = String(input.expression);
+      if (input.timezone !== undefined) row.timezone = String(input.timezone);
+      if (input.enabled !== undefined) Object.assign(row, { enabled: input.enabled === true ? 1 : 0 });
+      return { payload: { schedule: row } };
+    });
+    await expect(applyOrders(numeric.nex)).resolves.toMatchObject({ state: "applied" });
+
     const { nex, schedules, jobsUpdate, schedulesUpdate } = sourceRuntime();
-    Object.assign(schedules[0]!, { enabled: 1 });
-    await expect(applyOrders(nex)).rejects.toThrow("boolean enabled flag");
+    Object.assign(schedules[0]!, { enabled: 2 });
+    await expect(applyOrders(nex)).rejects.toThrow("valid enabled flag");
     expect(jobsUpdate).not.toHaveBeenCalled();
     expect(schedulesUpdate).not.toHaveBeenCalled();
   });
@@ -237,7 +248,7 @@ describe("Shopify source schedule configuration", () => {
       schedules.push({ ...schedules[0]!, id: "replacement" });
     }],
     ["absent disabled flag", ({ schedules }) => { Reflect.deleteProperty(schedules[1]!, "enabled"); }],
-    ["numeric enabled flag", ({ schedules }) => { Object.assign(schedules[0]!, { enabled: 1 }); }],
+    ["out-of-range numeric enabled flag", ({ schedules }) => { Object.assign(schedules[0]!, { enabled: 2 }); }],
     ["invalid disabled flag", ({ schedules }) => { Object.assign(schedules[1]!, { enabled: "false" }); }],
     ["failed final list", ({ nex }) => {
       nex.schedules.list.mockRejectedValueOnce(new Error("final list failed"));
@@ -523,7 +534,7 @@ describe("Shopify durable projection configuration", () => {
     ["missing disabled flag", ({ subscriptions }) => {
       Reflect.deleteProperty(subscriptions[0]!, "enabled");
     }],
-    ["numeric enabled flag", ({ subscriptions }) => { Object.assign(subscriptions[1]!, { enabled: 1 }); }],
+    ["out-of-range numeric enabled flag", ({ subscriptions }) => { Object.assign(subscriptions[1]!, { enabled: 2 }); }],
     ["failed final list", ({ nex }) => {
       nex.events.subscriptions.list.mockRejectedValueOnce(new Error("final list failed"));
     }],
@@ -552,10 +563,19 @@ describe("Shopify durable projection configuration", () => {
     expect(subscriptionsUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ id: "replacement" }));
   });
 
-  it("refuses a numeric subscription format before disabling existing work", async () => {
+  it("accepts pinned Nex 0/1 subscription flags and refuses invalid flags before disabling work", async () => {
+    const numeric = projectionRuntime();
+    for (const row of numeric.subscriptions) Object.assign(row, { enabled: row.enabled ? 1 : 0 });
+    numeric.subscriptionsUpdate.mockImplementation(async (input: Record<string, unknown>) => {
+      const row = numeric.subscriptions.find((entry) => entry.id === input.id)!;
+      if (input.enabled !== undefined) Object.assign(row, { enabled: input.enabled === true ? 1 : 0 });
+      return { payload: { subscription: row } };
+    });
+    await expect(applyCommerce(numeric.nex)).resolves.toMatchObject({ state: "applied" });
+
     const { nex, subscriptions, jobsUpdate, subscriptionsUpdate } = projectionRuntime();
-    Object.assign(subscriptions[1]!, { enabled: 0 });
-    await expect(applyCommerce(nex)).rejects.toThrow("boolean enabled flag");
+    Object.assign(subscriptions[1]!, { enabled: "true" });
+    await expect(applyCommerce(nex)).rejects.toThrow("valid enabled flag");
     expect(jobsUpdate).not.toHaveBeenCalled();
     expect(subscriptionsUpdate).not.toHaveBeenCalled();
   });

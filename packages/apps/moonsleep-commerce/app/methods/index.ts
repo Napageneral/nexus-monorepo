@@ -541,11 +541,19 @@ function configurationId(row: RuntimeRow, label: string): string {
   return id;
 }
 
-// Refuse an incompatible list format before disabling any existing work.
-function requireBooleanEnabled(row: RuntimeRow, label: string) {
-  if (typeof row.enabled !== "boolean") {
-    throw new Error(`${label} must have a boolean enabled flag`);
+// Accept Nex boolean (true/false) and pinned SQLite/PG integer (1/0) enabled flags only.
+function parseEnabledFlag(value: unknown): boolean | null {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0) return false;
+  return null;
+}
+
+function requireEnabledFlag(row: RuntimeRow, label: string): boolean {
+  const enabled = parseEnabledFlag(row.enabled);
+  if (enabled === null) {
+    throw new Error(`${label} must have a valid enabled flag`);
   }
+  return enabled;
 }
 
 async function rollback(actions: Array<() => Promise<unknown>>, label: string, cause: unknown): Promise<never> {
@@ -621,7 +629,7 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
     }
     const schedule = uniqueNamedRow(schedules, target.schedule_name, scheduleLabel);
     const scheduleId = configurationId(schedule, scheduleLabel);
-    requireBooleanEnabled(schedule, scheduleLabel);
+    requireEnabledFlag(schedule, scheduleLabel);
     if (schedule.job_definition_id !== jobId) {
       throw new Error(`${scheduleLabel} is bound to another job`);
     }
@@ -664,7 +672,7 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
         schedule.job_definition_id !== jobId ||
         schedule.expression !== target.expression ||
         schedule.timezone !== target.timezone ||
-        schedule.enabled !== target.enabled
+        parseEnabledFlag(schedule.enabled) !== target.enabled
       ) {
         throw new Error(`Shopify source schedule ${target.family} failed exact readback`);
       }
@@ -747,7 +755,7 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
       ) {
         throw new Error(`${label} subscription contract drifted`);
       }
-      requireBooleanEnabled(row, `${label} subscription`);
+      requireEnabledFlag(row, `${label} subscription`);
       matches.set(id, row.match_json);
       remaining.delete(row.match_json);
     }
@@ -792,7 +800,7 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
           row.job_definition_id !== jobId ||
           row.event_type !== "record.ingested" ||
           row.match_json !== match ||
-          row.enabled !== target.enabled
+          parseEnabledFlag(row.enabled) !== target.enabled
         ) {
           throw new Error(`${label} subscriptions failed exact readback`);
         }
