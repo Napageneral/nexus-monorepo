@@ -2,6 +2,7 @@ package nexadapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -34,36 +35,39 @@ func SleepContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+// ParseRetryAfterMs accepts numeric milliseconds, seconds as text, or a date.
+// Bound the result before converting to int or multiplying by time.Millisecond.
 func ParseRetryAfterMs(value any) int {
+	const limit = min(int64(math.MaxInt), math.MaxInt64/int64(time.Millisecond))
+	var ms float64
 	switch v := value.(type) {
 	case int:
-		if v >= 0 {
-			return v
-		}
+		ms = float64(v)
 	case int64:
-		if v >= 0 {
-			return int(v)
-		}
+		ms = float64(v)
 	case float64:
-		if v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
-			return int(v)
-		}
-	case string:
-		trimmed := strings.TrimSpace(v)
-		if trimmed == "" {
+		if math.IsInf(v, 0) {
 			return 0
 		}
-		if seconds, err := strconv.ParseFloat(trimmed, 64); err == nil && seconds >= 0 {
-			return int(seconds * 1000)
+		ms = v
+	case string:
+		trimmed := strings.TrimSpace(v)
+		seconds, err := strconv.ParseFloat(trimmed, 64)
+		if errors.Is(err, strconv.ErrRange) && math.IsInf(seconds, 1) {
+			return int(limit)
 		}
-		if parsed, err := time.Parse(time.RFC1123, trimmed); err == nil {
-			return max(0, int(time.Until(parsed).Milliseconds()))
-		}
-		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
-			return max(0, int(time.Until(parsed).Milliseconds()))
+		if err == nil && !math.IsInf(seconds, 0) {
+			ms = seconds * 1000
+		} else if parsed, err := time.Parse(time.RFC1123, trimmed); err == nil {
+			ms = float64(time.Until(parsed).Milliseconds())
+		} else if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+			ms = float64(time.Until(parsed).Milliseconds())
 		}
 	}
-	return 0
+	if math.IsNaN(ms) || ms <= 0 {
+		return 0
+	}
+	return int(min(ms, float64(limit)))
 }
 
 func WithRetry[T any](ctx context.Context, work func() (T, error), options RetryOptions) (T, error) {
@@ -81,8 +85,9 @@ func WithRetry[T any](ctx context.Context, work func() (T, error), options Retry
 	if maxDelay <= 0 {
 		maxDelay = 30 * time.Second
 	}
+	delay = min(delay, maxDelay)
 	factor := options.Factor
-	if factor <= 0 {
+	if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
 		factor = 2
 	}
 
@@ -106,11 +111,13 @@ func WithRetry[T any](ctx context.Context, work func() (T, error), options Retry
 			return zero, err
 		}
 
-		nextDelay := time.Duration(float64(delay) * factor)
-		if nextDelay > maxDelay {
-			nextDelay = maxDelay
+		// A large product can overflow time.Duration and skip the next sleep.
+		next := float64(delay) * factor
+		if next >= float64(maxDelay) {
+			delay = maxDelay
+		} else {
+			delay = time.Duration(next)
 		}
-		delay = nextDelay
 	}
 
 	return zero, fmt.Errorf("retry exhausted")

@@ -1,6 +1,39 @@
 package nexadapter
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+var completeProviderSnapshotReservedKeys = map[string]struct{}{
+	"provider_object":        {},
+	"provider_object_json":   {},
+	"provider_object_sha256": {},
+}
+
+// CompleteProviderSnapshot preserves exact provider JSON and a verification
+// digest. Nex independently verifies this digest and owns canonical Record
+// identity.
+func CompleteProviderSnapshot(providerObjectJSON string, additional map[string]any) (map[string]any, error) {
+	var providerObject map[string]any
+	if err := json.Unmarshal([]byte(providerObjectJSON), &providerObject); err != nil || providerObject == nil {
+		return nil, errors.New("provider_object_json must contain one non-null top-level object")
+	}
+	snapshot := make(map[string]any, len(additional)+2)
+	for key, value := range additional {
+		if _, reserved := completeProviderSnapshotReservedKeys[key]; reserved {
+			return nil, errors.New("complete provider snapshot additional fields contain a reserved key")
+		}
+		snapshot[key] = value
+	}
+	digest := sha256.Sum256([]byte(providerObjectJSON))
+	snapshot["provider_object_json"] = providerObjectJSON
+	snapshot["provider_object_sha256"] = hex.EncodeToString(digest[:])
+	return snapshot, nil
+}
 
 // RecordBuilder provides a fluent API for constructing canonical
 // record.ingest envelopes. Use NewRecord() to start building.
@@ -16,15 +49,11 @@ func NewRecord(platform, externalRecordID string) *RecordBuilder {
 			Operation: "record.ingest",
 			Routing: AdapterInboundRouting{
 				Platform:      platform,
-				ConnectionID:  "",
-				SenderID:      "",
 				ContainerKind: "direct",
-				ContainerID:   "",
 			},
 			Payload: AdapterInboundPayload{
 				ExternalRecordID: externalRecordID,
 				Timestamp:        time.Now().UnixMilli(),
-				Content:          "",
 				ContentType:      "text",
 			},
 		},
@@ -32,8 +61,7 @@ func NewRecord(platform, externalRecordID string) *RecordBuilder {
 }
 
 func (b *RecordBuilder) WithTimestamp(t time.Time) *RecordBuilder {
-	b.record.Payload.Timestamp = t.UnixMilli()
-	return b
+	return b.WithTimestampUnixMs(t.UnixMilli())
 }
 
 func (b *RecordBuilder) WithTimestampUnixMs(ms int64) *RecordBuilder {
@@ -71,6 +99,26 @@ func (b *RecordBuilder) WithContainer(containerID, kind string) *RecordBuilder {
 
 func (b *RecordBuilder) WithConnection(connectionID string) *RecordBuilder {
 	b.record.Routing.ConnectionID = connectionID
+	return b
+}
+
+func (b *RecordBuilder) WithProviderAccountRef(providerAccountRef string) *RecordBuilder {
+	b.record.Routing.ProviderAccountRef = &providerAccountRef
+	return b
+}
+
+func (b *RecordBuilder) WithSourceRecordType(sourceRecordType string) *RecordBuilder {
+	b.record.Payload.SourceRecordType = &sourceRecordType
+	return b
+}
+
+func (b *RecordBuilder) WithProviderVersionRef(providerVersionRef string) *RecordBuilder {
+	b.record.Payload.ProviderVersionRef = &providerVersionRef
+	return b
+}
+
+func (b *RecordBuilder) WithCompleteProviderSnapshot(snapshot map[string]any) *RecordBuilder {
+	b.record.Payload.Payload = snapshot
 	return b
 }
 
@@ -121,29 +169,33 @@ func (b *RecordBuilder) Build() AdapterInboundRecord {
 }
 
 type MessageRecordOptions struct {
-	Platform         string
-	ConnectionID     string
-	ExternalRecordID string
-	SenderID         string
-	SenderName       string
-	ReceiverID       string
-	ReceiverName     string
-	SpaceID          string
-	SpaceName        string
-	ContainerID      string
-	ContainerKind    string
-	ContainerName    string
-	ThreadID         string
-	ThreadName       string
-	ReplyToID        string
-	Timestamp        time.Time
-	TimestampUnixMs  int64
-	Content          string
-	ContentType      string
-	Attachments      []Attachment
-	Recipients       []string
-	Metadata         map[string]any
-	RoutingMetadata  map[string]any
+	Platform                 string
+	ConnectionID             string
+	ProviderAccountRef       string
+	ExternalRecordID         string
+	SourceRecordType         string
+	ProviderVersionRef       string
+	SenderID                 string
+	SenderName               string
+	ReceiverID               string
+	ReceiverName             string
+	SpaceID                  string
+	SpaceName                string
+	ContainerID              string
+	ContainerKind            string
+	ContainerName            string
+	ThreadID                 string
+	ThreadName               string
+	ReplyToID                string
+	Timestamp                time.Time
+	TimestampUnixMs          int64
+	Content                  string
+	ContentType              string
+	Attachments              []Attachment
+	Recipients               []string
+	Metadata                 map[string]any
+	CompleteProviderSnapshot map[string]any
+	RoutingMetadata          map[string]any
 }
 
 func MessageRecord(options MessageRecordOptions) AdapterInboundRecord {
@@ -151,7 +203,20 @@ func MessageRecord(options MessageRecordOptions) AdapterInboundRecord {
 		WithConnection(options.ConnectionID).
 		WithSender(options.SenderID, options.SenderName).
 		WithContainer(options.ContainerID, options.ContainerKind).
+		WithThread(options.ThreadID).
+		WithReplyTo(options.ReplyToID).
+		WithCompleteProviderSnapshot(options.CompleteProviderSnapshot).
 		WithContent(options.Content)
+
+	if options.ProviderAccountRef != "" {
+		builder.WithProviderAccountRef(options.ProviderAccountRef)
+	}
+	if options.SourceRecordType != "" {
+		builder.WithSourceRecordType(options.SourceRecordType)
+	}
+	if options.ProviderVersionRef != "" {
+		builder.WithProviderVersionRef(options.ProviderVersionRef)
+	}
 
 	if options.ContentType != "" {
 		builder.WithContentType(options.ContentType)
@@ -167,12 +232,6 @@ func MessageRecord(options MessageRecordOptions) AdapterInboundRecord {
 	if options.SpaceID != "" {
 		builder.WithSpace(options.SpaceID, options.SpaceName)
 	}
-	if options.ThreadID != "" {
-		builder.WithThread(options.ThreadID)
-	}
-	if options.ReplyToID != "" {
-		builder.WithReplyTo(options.ReplyToID)
-	}
 	for _, attachment := range options.Attachments {
 		builder.WithAttachment(attachment)
 	}
@@ -187,11 +246,7 @@ func MessageRecord(options MessageRecordOptions) AdapterInboundRecord {
 	}
 
 	record := builder.Build()
-	if options.ContainerName != "" {
-		record.Routing.ContainerName = options.ContainerName
-	}
-	if options.ThreadName != "" {
-		record.Routing.ThreadName = options.ThreadName
-	}
+	record.Routing.ContainerName = options.ContainerName
+	record.Routing.ThreadName = options.ThreadName
 	return record
 }

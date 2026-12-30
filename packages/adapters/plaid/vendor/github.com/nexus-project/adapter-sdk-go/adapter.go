@@ -1,7 +1,8 @@
 // Package nexadapter provides shared infrastructure for building Nexus adapters.
 //
 // Instead of each adapter reimplementing operation dispatch, JSONL emission,
-// signal handling, and record emission, this SDK handles all of it. Adapter authors write only the
+// signal handling, record emission, text chunking, and streaming
+// protocol support, this SDK handles all of it. Adapter authors write only the
 // platform-specific logic.
 //
 // # Quick Start
@@ -48,7 +49,11 @@ type AdapterOperations struct {
 	MonitorStart func(ctx context.Context, connectionID string, emit EmitFunc) error
 
 	// RecordsBackfill emits historical records and exits when history is exhausted.
-	RecordsBackfill func(ctx context.Context, connectionID string, window BackfillWindow, emit EmitFunc) error
+	RecordsBackfill func(ctx context.Context, connectionID string, since time.Time, emit EmitFunc) error
+
+	// RecordsBackfillWindow emits records within an exact optional upper bound.
+	// Adapters that declare this handler must enforce To when it is nonzero.
+	RecordsBackfillWindow func(ctx context.Context, connectionID string, window BackfillWindow, emit EmitFunc) error
 
 	// AdapterHealth reports connection health.
 	AdapterHealth func(ctx context.Context, connectionID string) (*AdapterHealth, error)
@@ -98,20 +103,14 @@ func Run(adapter Adapter) {
 		os.Exit(1)
 	}
 
-	// Check for --verbose flag before the subcommand
-	for _, arg := range os.Args[1:] {
+	command := os.Args[1]
+	// argv[1] is always the operation. Scanning for verbosity enables logging
+	// even for a misplaced leading flag, but never changes the command.
+	var filteredArgs []string
+	for i, arg := range os.Args[1:] {
 		if arg == "--verbose" || arg == "-v" {
 			SetVerbose(true)
-		}
-	}
-
-	command := os.Args[1]
-	args := os.Args[2:]
-
-	// Filter out global flags from args passed to subcommands
-	var filteredArgs []string
-	for _, arg := range args {
-		if arg != "--verbose" && arg != "-v" {
+		} else if i > 0 {
 			filteredArgs = append(filteredArgs, arg)
 		}
 	}
@@ -130,14 +129,8 @@ func Run(adapter Adapter) {
 		err = runHealth(adapter, filteredArgs)
 	case "adapter.connections.list":
 		err = runConnections(adapter, filteredArgs)
-	case "adapter.setup.start":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupStart)
-	case "adapter.setup.submit":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupSubmit)
-	case "adapter.setup.status":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupStatus)
-	case "adapter.setup.cancel":
-		err = runSetup(adapter, filteredArgs, OpAdapterSetupCancel)
+	case "adapter.setup.start", "adapter.setup.submit", "adapter.setup.status", "adapter.setup.cancel":
+		err = runSetup(adapter, filteredArgs, AdapterOperation(command))
 	case "help", "--help", "-h":
 		printUsage()
 		os.Exit(0)
@@ -164,12 +157,12 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, "  records.backfill --connection <id> --since <date> [--to <date>]\n")
 	fmt.Fprintf(os.Stderr, "  adapter.health --connection <id>\n")
 	fmt.Fprintf(os.Stderr, "  adapter.connections.list\n")
-	fmt.Fprintf(os.Stderr, "  adapter.setup.start [--connection <id>] [--session-id <id>] [--payload-json <json>]\n")
-	fmt.Fprintf(os.Stderr, "  adapter.setup.submit --session-id <id> [--connection <id>] [--payload-json <json>]\n")
+	fmt.Fprintf(os.Stderr, "  adapter.setup.start [--connection <id>] [--session-id <id>] [--payload-json <json> | --payload-file <path>]\n")
+	fmt.Fprintf(os.Stderr, "  adapter.setup.submit --session-id <id> [--connection <id>] [--payload-json <json> | --payload-file <path>]\n")
 	fmt.Fprintf(os.Stderr, "  adapter.setup.status --session-id <id> [--connection <id>]\n")
 	fmt.Fprintf(os.Stderr, "  adapter.setup.cancel --session-id <id> [--connection <id>]\n")
-	fmt.Fprintf(os.Stderr, "  <adapter-native-method> [--connection <id>] [--payload-json <json>]\n")
-	fmt.Fprintf(os.Stderr, "\nGlobal flags:\n")
+	fmt.Fprintf(os.Stderr, "  <adapter-native-method> [--connection <id>] [--payload-json <json> | --payload-file <path>]\n")
+	fmt.Fprintf(os.Stderr, "\nGlobal flags (after <operation>):\n")
 	fmt.Fprintf(os.Stderr, "  --verbose, -v                     Enable debug logging\n")
 }
 
@@ -183,7 +176,18 @@ func runInfo(adapter Adapter) error {
 	if err != nil {
 		return err
 	}
+	if info != nil {
+		info.SupportsPayloadFile = true
+	}
 	return writeJSON(info)
+}
+
+func parseStreamConnection(command string, args []string) (string, error) {
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
+	connection := fs.String("connection", "", "Connection ID")
+	_ = fs.String("format", "jsonl", "Output format (always jsonl)")
+	err := fs.Parse(args)
+	return *connection, err
 }
 
 func runMonitor(adapter Adapter, args []string) error {
@@ -191,19 +195,14 @@ func runMonitor(adapter Adapter, args []string) error {
 		return fmt.Errorf("adapter.monitor.start not supported by this adapter")
 	}
 
-	fs := flag.NewFlagSet("adapter.monitor.start", flag.ContinueOnError)
-	connection := fs.String("connection", "", "Connection ID")
-	_ = fs.String("format", "jsonl", "Output format (always jsonl)")
-	if err := fs.Parse(args); err != nil {
+	connection, err := parseStreamConnection("adapter.monitor.start", args)
+	if err != nil {
 		return err
 	}
 
 	ctx := signalContext()
-
-	emit := makeEmitFunc()
-
-	LogInfo("monitor starting for connection %q", *connection)
-	err := adapter.Operations.MonitorStart(ctx, *connection, emit)
+	LogInfo("monitor starting for connection %q", connection)
+	err = adapter.Operations.MonitorStart(ctx, connection, emitRecord)
 	if err != nil {
 		return fmt.Errorf("adapter.monitor.start: %w", err)
 	}
@@ -212,14 +211,14 @@ func runMonitor(adapter Adapter, args []string) error {
 }
 
 func runBackfill(adapter Adapter, args []string) error {
-	if adapter.Operations.RecordsBackfill == nil {
+	if adapter.Operations.RecordsBackfill == nil && adapter.Operations.RecordsBackfillWindow == nil {
 		return fmt.Errorf("records.backfill not supported by this adapter")
 	}
 
 	fs := flag.NewFlagSet("records.backfill", flag.ContinueOnError)
 	connection := fs.String("connection", "", "Connection ID")
 	since := fs.String("since", "", "Backfill start date (ISO 8601 or YYYY-MM-DD)")
-	to := fs.String("to", "", "Backfill end date (ISO 8601 or YYYY-MM-DD)")
+	to := fs.String("to", "", "Optional backfill end date (ISO 8601 or YYYY-MM-DD)")
 	_ = fs.String("format", "jsonl", "Output format (always jsonl)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -229,33 +228,33 @@ func runBackfill(adapter Adapter, args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid --since date %q: %w", *since, err)
 	}
-	window := BackfillWindow{Since: sinceTime}
+	toTime := time.Time{}
 	if strings.TrimSpace(*to) != "" {
-		toTime, err := parseDate(*to)
+		toTime, err = parseDate(*to)
 		if err != nil {
 			return fmt.Errorf("invalid --to date %q: %w", *to, err)
 		}
-		window.To = &toTime
+		if toTime.Before(sinceTime) {
+			return fmt.Errorf("--to must be greater than or equal to --since")
+		}
 	}
 
 	ctx := signalContext()
-	emit := makeEmitFunc()
 
-	LogInfo("backfill starting for connection %q %s", *connection, formatBackfillWindow(window))
-	err = adapter.Operations.RecordsBackfill(ctx, *connection, window, emit)
+	LogInfo("backfill starting for connection %q since %s", *connection, sinceTime.Format(time.RFC3339))
+	if adapter.Operations.RecordsBackfillWindow != nil {
+		err = adapter.Operations.RecordsBackfillWindow(ctx, *connection, BackfillWindow{Since: sinceTime, To: toTime}, emitRecord)
+	} else {
+		if !toTime.IsZero() {
+			return fmt.Errorf("records.backfill adapter does not support an exact --to boundary")
+		}
+		err = adapter.Operations.RecordsBackfill(ctx, *connection, sinceTime, emitRecord)
+	}
 	if err != nil {
 		return fmt.Errorf("records.backfill: %w", err)
 	}
 	LogInfo("backfill completed")
 	return nil
-}
-
-func formatBackfillWindow(window BackfillWindow) string {
-	base := fmt.Sprintf("since %s", window.Since.Format(time.RFC3339))
-	if window.To == nil {
-		return base
-	}
-	return fmt.Sprintf("%s to %s", base, window.To.Format(time.RFC3339))
 }
 
 func runHealth(adapter Adapter, args []string) error {
@@ -269,8 +268,7 @@ func runHealth(adapter Adapter, args []string) error {
 		return err
 	}
 
-	ctx := context.Background()
-	health, err := adapter.Operations.AdapterHealth(ctx, *connection)
+	health, err := adapter.Operations.AdapterHealth(context.Background(), *connection)
 	if err != nil {
 		// Return structured health error rather than crashing
 		return writeJSON(&AdapterHealth{
@@ -292,8 +290,7 @@ func runConnections(adapter Adapter, args []string) error {
 		return fmt.Errorf("adapter.connections.list accepts no arguments")
 	}
 
-	ctx := context.Background()
-	connections, err := adapter.Operations.AdapterConnectionsList(ctx)
+	connections, err := adapter.Operations.AdapterConnectionsList(context.Background())
 	if err != nil {
 		return fmt.Errorf("adapter.connections.list: %w", err)
 	}
@@ -301,17 +298,13 @@ func runConnections(adapter Adapter, args []string) error {
 }
 
 func runSetup(adapter Adapter, args []string, operation AdapterOperation) error {
-	var handler func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error)
-	switch operation {
-	case OpAdapterSetupStart:
-		handler = adapter.Operations.AdapterSetupStart
-	case OpAdapterSetupSubmit:
-		handler = adapter.Operations.AdapterSetupSubmit
-	case OpAdapterSetupStatus:
-		handler = adapter.Operations.AdapterSetupStatus
-	case OpAdapterSetupCancel:
-		handler = adapter.Operations.AdapterSetupCancel
-	default:
+	handler, ok := map[AdapterOperation]func(context.Context, AdapterSetupRequest) (*AdapterSetupResult, error){
+		OpAdapterSetupStart:  adapter.Operations.AdapterSetupStart,
+		OpAdapterSetupSubmit: adapter.Operations.AdapterSetupSubmit,
+		OpAdapterSetupStatus: adapter.Operations.AdapterSetupStatus,
+		OpAdapterSetupCancel: adapter.Operations.AdapterSetupCancel,
+	}[operation]
+	if !ok {
 		return fmt.Errorf("unsupported setup operation: %s", operation)
 	}
 	if handler == nil {
@@ -322,32 +315,24 @@ func runSetup(adapter Adapter, args []string, operation AdapterOperation) error 
 	connection := fs.String("connection", "", "Connection ID")
 	sessionID := fs.String("session-id", "", "Setup session ID")
 	payloadJSON := fs.String("payload-json", "", "JSON object payload")
+	payloadFile := fs.String("payload-file", "", "Path to a JSON object payload")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	req := AdapterSetupRequest{}
-	if trimmed := strings.TrimSpace(*connection); trimmed != "" {
-		req.ConnectionID = trimmed
+	req := AdapterSetupRequest{
+		ConnectionID: strings.TrimSpace(*connection),
+		SessionID:    strings.TrimSpace(*sessionID),
 	}
-	if trimmed := strings.TrimSpace(*sessionID); trimmed != "" {
-		req.SessionID = trimmed
-	}
-
-	if operation != OpAdapterSetupStart && strings.TrimSpace(req.SessionID) == "" {
+	if operation != OpAdapterSetupStart && req.SessionID == "" {
 		return fmt.Errorf("--session-id is required for %s", operation)
 	}
 
-	if raw := strings.TrimSpace(*payloadJSON); raw != "" {
-		var payload map[string]any
-		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-			return fmt.Errorf("--payload-json must be a valid JSON object: %w", err)
-		}
-		if payload == nil {
-			return fmt.Errorf("--payload-json must decode to a JSON object")
-		}
-		req.Payload = payload
+	payload, err := parsePayloadFlags(*payloadJSON, *payloadFile)
+	if err != nil {
+		return err
 	}
+	req.Payload = payload
 
 	result, err := handler(signalContext(), req)
 	if err != nil {
@@ -361,21 +346,19 @@ func runControl(adapter Adapter, args []string) error {
 		return fmt.Errorf("adapter.serve.start not supported by this adapter")
 	}
 
-	fs := flag.NewFlagSet("adapter.serve.start", flag.ContinueOnError)
-	connection := fs.String("connection", "", "Connection ID")
-	_ = fs.String("format", "jsonl", "Output format (always jsonl)")
-	if err := fs.Parse(args); err != nil {
+	connection, err := parseStreamConnection("adapter.serve.start", args)
+	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(*connection) == "" {
+	if strings.TrimSpace(connection) == "" {
 		return fmt.Errorf("missing required flag: --connection")
 	}
 
 	ctx := signalContext()
-	session := NewServeSession(os.Stdin, os.Stdout)
+	session := NewServeSession(os.Stdin, serveStdout{})
 
-	LogInfo("serve session starting for connection %q", *connection)
-	if err := adapter.Operations.ServeStart(ctx, strings.TrimSpace(*connection), session); err != nil {
+	LogInfo("serve session starting for connection %q", connection)
+	if err := adapter.Operations.ServeStart(ctx, strings.TrimSpace(connection), session); err != nil {
 		return fmt.Errorf("adapter.serve.start: %w", err)
 	}
 	LogInfo("serve session stopped cleanly")
@@ -383,46 +366,44 @@ func runControl(adapter Adapter, args []string) error {
 }
 
 func runMethod(adapter Adapter, methodName string, args []string) error {
-	if adapter.Operations.Methods == nil {
-		return fmt.Errorf("unknown command: %s", methodName)
+	if adapter.Operations.AdapterInfo == nil {
+		return fmt.Errorf("adapter.info handler not implemented")
 	}
 	handler, ok := adapter.Operations.Methods[methodName]
 	if !ok || handler == nil {
 		return fmt.Errorf("unknown command: %s", methodName)
 	}
 
-	method, ok := findDeclaredMethod(adapter, methodName)
+	info, err := adapter.Operations.AdapterInfo(context.Background())
+	if err != nil {
+		return fmt.Errorf("adapter.info: %w", err)
+	}
+	method, ok := findDeclaredMethod(info, methodName)
 	if !ok {
-		return fmt.Errorf("adapter method not declared in package declaration: %s", methodName)
+		return fmt.Errorf("adapter method not declared in adapter.info: %s", methodName)
 	}
 
 	fs := flag.NewFlagSet(methodName, flag.ContinueOnError)
 	connection := fs.String("connection", "", "Connection ID")
 	payloadJSON := fs.String("payload-json", "", "JSON object payload")
+	payloadFile := fs.String("payload-file", "", "Path to a JSON object payload")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	req := AdapterMethodRequest{}
-	if trimmed := strings.TrimSpace(*connection); trimmed != "" {
-		req.ConnectionID = trimmed
-	}
-	if method.ConnectionRequired && strings.TrimSpace(req.ConnectionID) == "" {
+	req := AdapterMethodRequest{ConnectionID: strings.TrimSpace(*connection)}
+	if method.ConnectionRequired && req.ConnectionID == "" {
 		return fmt.Errorf("--connection is required for %s", methodName)
 	}
 
-	if raw := strings.TrimSpace(*payloadJSON); raw != "" {
-		var payload map[string]any
-		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-			return fmt.Errorf("--payload-json must be a valid JSON object: %w", err)
-		}
-		if payload == nil {
-			return fmt.Errorf("--payload-json must decode to a JSON object")
-		}
-		req.Payload = payload
-	} else {
-		req.Payload = map[string]any{}
+	payload, err := parsePayloadFlags(*payloadJSON, *payloadFile)
+	if err != nil {
+		return err
 	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	req.Payload = payload
 
 	result, err := handler(signalContext(), req)
 	if err != nil {
@@ -434,12 +415,48 @@ func runMethod(adapter Adapter, methodName string, args []string) error {
 	return writeJSON(result)
 }
 
-func findDeclaredMethod(adapter Adapter, methodName string) (AdapterMethod, bool) {
-	if adapter.DeclaredMethods == nil {
+func parsePayloadFlags(payloadJSON, payloadFile string) (map[string]any, error) {
+	rawJSON := strings.TrimSpace(payloadJSON)
+	filePath := strings.TrimSpace(payloadFile)
+	if rawJSON != "" && filePath != "" {
+		return nil, fmt.Errorf("--payload-json and --payload-file are mutually exclusive")
+	}
+
+	var raw []byte
+	source := "--payload-json"
+	if filePath != "" {
+		var err error
+		raw, err = os.ReadFile(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("--payload-file could not be read: %w", err)
+		}
+		source = "--payload-file"
+	} else if rawJSON != "" {
+		raw = []byte(rawJSON)
+	} else {
+		return nil, nil
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("%s must be a valid JSON object: %w", source, err)
+	}
+	if payload == nil {
+		return nil, fmt.Errorf("%s must decode to a JSON object", source)
+	}
+	return payload, nil
+}
+
+func findDeclaredMethod(info *AdapterInfo, methodName string) (AdapterMethod, bool) {
+	if info == nil {
 		return AdapterMethod{}, false
 	}
-	method, ok := adapter.DeclaredMethods[methodName]
-	return method, ok
+	for _, method := range info.Methods {
+		if method.Name == methodName {
+			return method, true
+		}
+	}
+	return AdapterMethod{}, false
 }
 
 // --- Helpers ---
@@ -450,12 +467,29 @@ func signalContext() context.Context {
 	return ctx
 }
 
-// makeEmitFunc creates an EmitFunc that writes adapter records as JSONL to stdout.
-func makeEmitFunc() EmitFunc {
-	return func(record any) {
-		if err := writeJSON(record); err != nil {
-			LogError("emit error: %v", err)
-		}
+// EmitFunc has no error return. A failed CLI emit must never return to a
+// handler that could advance its cursor or send a checkpoint. Keep the lock
+// through failure so a concurrent emitter cannot write past the failed line.
+func emitRecord(record any) {
+	stdoutMu.Lock()
+	defer stdoutMu.Unlock()
+	exitOnEmitError(json.NewEncoder(os.Stdout).Encode(record))
+}
+
+// Serve handlers can ignore frame write errors, including on error replies.
+// Enforce the same terminal stdout contract at the CLI session boundary.
+type serveStdout struct{}
+
+func (serveStdout) Write(p []byte) (int, error) {
+	n, err := os.Stdout.Write(p)
+	exitOnEmitError(err)
+	return n, err
+}
+
+func exitOnEmitError(err error) {
+	if err != nil {
+		LogError("emit error: %v", err)
+		os.Exit(1)
 	}
 }
 
@@ -466,13 +500,7 @@ func parseDate(s string) (time.Time, error) {
 	}
 
 	// Try common formats
-	formats := []string{
-		time.RFC3339,
-		"2006-01-02T15:04:05",
-		"2006-01-02",
-	}
-
-	for _, f := range formats {
+	for _, f := range []string{time.RFC3339, "2006-01-02T15:04:05", isoDateLayout} {
 		if t, err := time.Parse(f, s); err == nil {
 			return t, nil
 		}

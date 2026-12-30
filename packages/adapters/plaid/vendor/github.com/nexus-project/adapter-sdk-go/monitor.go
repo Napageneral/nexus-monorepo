@@ -1,13 +1,15 @@
 package nexadapter
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
 )
 
 // EmitFunc is called by monitor/backfill handlers to emit adapter-facing JSON
-// records to stdout. The SDK handles JSONL serialization and writing. Thread-safe.
+// records to stdout. The CLI emitter is thread-safe and returns only after
+// a successful JSONL write. Serialization or write failure exits the process.
 type EmitFunc func(record any)
 
 // PollConfig configures a polling-based monitor.
@@ -36,6 +38,17 @@ type PollConfig[T any] struct {
 	// MaxConsecutiveErrors is how many consecutive fetch errors before the
 	// monitor exits with an error. 0 means never exit (keep retrying forever).
 	MaxConsecutiveErrors int
+}
+
+func emitPollBatch[T any](emit EmitFunc, records []T, cursor *time.Time, next time.Time) {
+	// Emit events
+	for _, record := range records {
+		emit(record)
+	}
+	// Advance cursor
+	if !next.IsZero() {
+		*cursor = next
+	}
 }
 
 // PollMonitor returns a MonitorFunc that polls at a fixed interval.
@@ -70,21 +83,9 @@ func PollMonitor[T any](config PollConfig[T]) func(ctx context.Context, connecti
 			cursor = time.Now()
 		}
 
-		errorBackoff := config.ErrorBackoff
-		if errorBackoff == 0 {
-			errorBackoff = config.Interval
-		}
-
 		consecutiveErrors := 0
 
-		for {
-			select {
-			case <-ctx.Done():
-				LogInfo("monitor shutting down (context cancelled)")
-				return nil
-			default:
-			}
-
+		for ctx.Err() == nil {
 			records, newCursor, err := config.Fetch(ctx, cursor)
 			if err != nil {
 				consecutiveErrors++
@@ -98,7 +99,7 @@ func PollMonitor[T any](config PollConfig[T]) func(ctx context.Context, connecti
 				select {
 				case <-ctx.Done():
 					return nil
-				case <-time.After(errorBackoff):
+				case <-time.After(cmp.Or(config.ErrorBackoff, config.Interval)):
 					continue
 				}
 			}
@@ -106,63 +107,55 @@ func PollMonitor[T any](config PollConfig[T]) func(ctx context.Context, connecti
 			// Reset error counter on success
 			consecutiveErrors = 0
 
-			// Emit events
-			for _, record := range records {
-				emit(record)
-			}
-
+			emitPollBatch(emit, records, &cursor, newCursor)
 			if len(records) > 0 {
 				LogDebug("emitted %d records", len(records))
 			}
 
-			// Advance cursor
-			if !newCursor.IsZero() {
-				cursor = newCursor
-			}
-
 			// Wait for next poll
-			select {
-			case <-ctx.Done():
-				LogInfo("monitor shutting down (context cancelled)")
-				return nil
-			case <-time.After(config.Interval):
+			if SleepContext(ctx, config.Interval) != nil {
+				break
 			}
 		}
+		LogInfo("monitor shutting down (context cancelled)")
+		return nil
 	}
 }
 
+const maxBackfillPages = 100_000
+
 type PollBackfillConfig[T any] struct {
 	InitialCursor time.Time
-	Fetch         func(ctx context.Context, cursor time.Time, window BackfillWindow) (records []T, newCursor time.Time, done bool, err error)
+	Fetch         func(ctx context.Context, cursor time.Time, since time.Time) (records []T, newCursor time.Time, done bool, err error)
 }
 
-func PollBackfill[T any](config PollBackfillConfig[T]) func(ctx context.Context, connectionID string, window BackfillWindow, emit EmitFunc) error {
-	return func(ctx context.Context, connectionID string, window BackfillWindow, emit EmitFunc) error {
+func PollBackfill[T any](config PollBackfillConfig[T]) func(ctx context.Context, connectionID string, since time.Time, emit EmitFunc) error {
+	return func(ctx context.Context, connectionID string, since time.Time, emit EmitFunc) error {
 		cursor := config.InitialCursor
 		if cursor.IsZero() {
-			cursor = window.Since
+			cursor = since
 		}
 
-		for {
-			select {
-			case <-ctx.Done():
-				return nil
-			default:
+		seen := make(map[time.Time]struct{})
+		for ctx.Err() == nil {
+			if len(seen) >= maxBackfillPages {
+				return fmt.Errorf("backfill page limit reached (%d) with more pages pending", maxBackfillPages)
 			}
-
-			records, newCursor, done, err := config.Fetch(ctx, cursor, window)
+			// Compare instants independently of location and monotonic clock metadata.
+			key := cursor.UTC()
+			if _, repeated := seen[key]; repeated {
+				return fmt.Errorf("backfill cursor repeated")
+			}
+			seen[key] = struct{}{}
+			records, newCursor, done, err := config.Fetch(ctx, cursor, since)
 			if err != nil {
 				return err
 			}
-			for _, record := range records {
-				emit(record)
-			}
-			if !newCursor.IsZero() {
-				cursor = newCursor
-			}
+			emitPollBatch(emit, records, &cursor, newCursor)
 			if done {
-				return nil
+				break
 			}
 		}
+		return nil
 	}
 }

@@ -2,7 +2,9 @@ package nexadapter
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 )
 
 type AdapterRuntimeContext struct {
@@ -28,8 +30,9 @@ type ConnectionHandlers[T any] struct {
 }
 
 type IngestHandlers[T any] struct {
-	Monitor  func(ctx AdapterContext[T], emit EmitFunc) error
-	Backfill func(ctx AdapterContext[T], window BackfillWindow, emit EmitFunc) error
+	Monitor        func(ctx AdapterContext[T], emit EmitFunc) error
+	Backfill       func(ctx AdapterContext[T], since time.Time, emit EmitFunc) error
+	BackfillWindow func(ctx AdapterContext[T], window BackfillWindow, emit EmitFunc) error
 }
 
 type SetupHandlers[T any] struct {
@@ -75,16 +78,30 @@ func Method[T any](declaration DeclaredMethod[T]) DeclaredMethod[T] {
 
 func DefineAdapter[T any](config DefineAdapterConfig[T]) Adapter {
 	methods := config.Methods
-	if methods == nil {
-		methods = map[string]DeclaredMethod[T]{}
+	declaredMethods := make(map[string]AdapterMethod, len(methods))
+	for name, declaration := range methods {
+		declaredMethods[name] = buildMethodDescriptor(config, name, declaration)
 	}
-	declaredMethods := buildDeclaredMethods(config, methods)
 
+	setup := func(
+		handler func(AdapterContext[T], AdapterSetupRequest) (*AdapterSetupResult, error),
+	) func(context.Context, AdapterSetupRequest) (*AdapterSetupResult, error) {
+		return func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
+			if handler == nil {
+				return nil, nil
+			}
+			adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
+			if err != nil {
+				return nil, err
+			}
+			return handler(adapterCtx, req)
+		}
+	}
 	return Adapter{
 		DeclaredMethods: declaredMethods,
 		Operations: AdapterOperations{
 			AdapterInfo: func(ctx context.Context) (*AdapterInfo, error) {
-				info := buildAdapterInfo(config, declaredMethods)
+				info := buildAdapterInfo(config, methods)
 				return &info, nil
 			},
 			AdapterConnectionsList: func(ctx context.Context) ([]AdapterConnectionIdentity, error) {
@@ -127,7 +144,7 @@ func DefineAdapter[T any](config DefineAdapterConfig[T]) Adapter {
 				}
 				return config.Ingest.Monitor(adapterCtx, emit)
 			},
-			RecordsBackfill: func(ctx context.Context, connectionID string, window BackfillWindow, emit EmitFunc) error {
+			RecordsBackfill: func(ctx context.Context, connectionID string, since time.Time, emit EmitFunc) error {
 				if config.Ingest.Backfill == nil {
 					return nil
 				}
@@ -135,50 +152,30 @@ func DefineAdapter[T any](config DefineAdapterConfig[T]) Adapter {
 				if err != nil {
 					return err
 				}
-				return config.Ingest.Backfill(adapterCtx, window, emit)
+				return config.Ingest.Backfill(adapterCtx, since, emit)
 			},
-			AdapterSetupStart: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Start == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
+			RecordsBackfillWindow: func(ctx context.Context, connectionID string, window BackfillWindow, emit EmitFunc) error {
+				adapterCtx, err := createAdapterContext(ctx, connectionID, config.Client)
 				if err != nil {
-					return nil, err
+					return err
 				}
-				return config.Setup.Start(adapterCtx, req)
+				if config.Ingest.BackfillWindow != nil {
+					return config.Ingest.BackfillWindow(adapterCtx, window, emit)
+				}
+				if !window.To.IsZero() {
+					return fmt.Errorf("records.backfill adapter does not support an exact --to boundary")
+				}
+				if config.Ingest.Backfill != nil {
+					return config.Ingest.Backfill(adapterCtx, window.Since, emit)
+				}
+				return nil
 			},
-			AdapterSetupSubmit: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Submit == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
-				if err != nil {
-					return nil, err
-				}
-				return config.Setup.Submit(adapterCtx, req)
-			},
-			AdapterSetupStatus: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Status == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
-				if err != nil {
-					return nil, err
-				}
-				return config.Setup.Status(adapterCtx, req)
-			},
-			AdapterSetupCancel: func(ctx context.Context, req AdapterSetupRequest) (*AdapterSetupResult, error) {
-				if config.Setup.Cancel == nil {
-					return nil, nil
-				}
-				adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
-				if err != nil {
-					return nil, err
-				}
-				return config.Setup.Cancel(adapterCtx, req)
-			},
-			ServeStart: config.ServeStart,
-			Methods:    buildMethodHandlers(config, methods),
+			AdapterSetupStart:  setup(config.Setup.Start),
+			AdapterSetupSubmit: setup(config.Setup.Submit),
+			AdapterSetupStatus: setup(config.Setup.Status),
+			AdapterSetupCancel: setup(config.Setup.Cancel),
+			ServeStart:         config.ServeStart,
+			Methods:            buildMethodHandlers(config, methods),
 		},
 	}
 }
@@ -253,60 +250,39 @@ func buildMethodHandlers[T any](config DefineAdapterConfig[T], methods map[strin
 	}
 	built := make(map[string]func(ctx context.Context, req AdapterMethodRequest) (any, error), len(methods))
 	for name, declaration := range methods {
-		decl := declaration
 		built[name] = func(ctx context.Context, req AdapterMethodRequest) (any, error) {
 			adapterCtx, err := createAdapterContext(ctx, req.ConnectionID, config.Client)
 			if err != nil {
 				return nil, err
 			}
-			return decl.Handler(adapterCtx, req)
+			return declaration.Handler(adapterCtx, req)
 		}
 	}
 	return built
 }
 
-func buildDeclaredMethods[T any](config DefineAdapterConfig[T], methods map[string]DeclaredMethod[T]) map[string]AdapterMethod {
-	if len(methods) == 0 {
-		return nil
-	}
-	declaredMethods := make(map[string]AdapterMethod, len(methods))
-	for name, declaration := range methods {
-		declaredMethods[name] = buildMethodDescriptor(config, name, declaration)
-	}
-	return declaredMethods
-}
-
-func buildAdapterInfo[T any](config DefineAdapterConfig[T], declaredMethods map[string]AdapterMethod) AdapterInfo {
+func buildAdapterInfo[T any](config DefineAdapterConfig[T], methods map[string]DeclaredMethod[T]) AdapterInfo {
 	operations := []AdapterOperation{
 		OpAdapterInfo,
 		OpAdapterConnectionsList,
 		OpAdapterHealth,
 	}
-	if config.Ingest.Monitor != nil {
-		operations = append(operations, OpAdapterMonitorStart)
+	include := func(op AdapterOperation, enabled bool) {
+		if enabled {
+			operations = append(operations, op)
+		}
 	}
-	if config.Ingest.Backfill != nil {
-		operations = append(operations, OpRecordsBackfill)
-	}
-	if config.Setup.Start != nil {
-		operations = append(operations, OpAdapterSetupStart)
-	}
-	if config.Setup.Submit != nil {
-		operations = append(operations, OpAdapterSetupSubmit)
-	}
-	if config.Setup.Status != nil {
-		operations = append(operations, OpAdapterSetupStatus)
-	}
-	if config.Setup.Cancel != nil {
-		operations = append(operations, OpAdapterSetupCancel)
-	}
-	if config.ServeStart != nil {
-		operations = append(operations, OpAdapterServeStart)
-	}
+	include(OpAdapterMonitorStart, config.Ingest.Monitor != nil)
+	include(OpRecordsBackfill, config.Ingest.Backfill != nil || config.Ingest.BackfillWindow != nil)
+	include(OpAdapterSetupStart, config.Setup.Start != nil)
+	include(OpAdapterSetupSubmit, config.Setup.Submit != nil)
+	include(OpAdapterSetupStatus, config.Setup.Status != nil)
+	include(OpAdapterSetupCancel, config.Setup.Cancel != nil)
+	include(OpAdapterServeStart, config.ServeStart != nil)
 
-	methodDescriptors := make([]AdapterMethod, 0, len(declaredMethods))
-	for _, descriptor := range declaredMethods {
-		methodDescriptors = append(methodDescriptors, descriptor)
+	methodDescriptors := make([]AdapterMethod, 0, len(methods))
+	for name, declaration := range methods {
+		methodDescriptors = append(methodDescriptors, buildMethodDescriptor(config, name, declaration))
 	}
 
 	info := AdapterInfo{
@@ -315,23 +291,18 @@ func buildAdapterInfo[T any](config DefineAdapterConfig[T], declaredMethods map[
 		Version:              config.Version,
 		Operations:           operations,
 		Methods:              methodDescriptors,
+		MethodCatalog:        config.MethodCatalog,
 		CredentialService:    config.CredentialService,
 		MultiAccount:         config.MultiAccount,
 		PlatformCapabilities: config.Capabilities,
 		Projection:           config.Projection,
 		Auth:                 config.Auth,
 	}
-	if len(methodDescriptors) > 0 {
-		if config.MethodCatalog != nil {
-			info.MethodCatalog = config.MethodCatalog
-		} else {
-			info.MethodCatalog = &AdapterMethodCatalog{
-				Source:    "manifest",
-				Namespace: config.Platform,
-			}
+	if len(methodDescriptors) > 0 && info.MethodCatalog == nil {
+		info.MethodCatalog = &AdapterMethodCatalog{
+			Source:    "manifest",
+			Namespace: config.Platform,
 		}
-	} else if config.MethodCatalog != nil {
-		info.MethodCatalog = config.MethodCatalog
 	}
 	return info
 }
@@ -352,13 +323,10 @@ func buildMethodDescriptor[T any](config DefineAdapterConfig[T], name string, de
 	mutatesRemote := action == "write"
 	if declaration.MutatesRemote != nil {
 		mutatesRemote = *declaration.MutatesRemote
-	} else if action == "write" {
-		mutatesRemote = true
 	}
 	origin := declaration.Origin
 	if origin == nil {
 		origin = &AdapterMethodOrigin{
-			PackageKind:       "adapter",
 			PackageID:         config.Platform,
 			PackageVersion:    config.Version,
 			DeclarationMode:   "builtin",
@@ -366,6 +334,7 @@ func buildMethodDescriptor[T any](config DefineAdapterConfig[T], name string, de
 			Namespace:         config.Platform,
 		}
 	}
+	origin.PackageKind = "adapter"
 
 	contextHints := declaration.ContextHints
 	if contextHints.Params == nil {
