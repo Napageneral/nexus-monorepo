@@ -569,23 +569,76 @@ function sanitizeHeaders(
   );
 }
 
-async function parseResponse(response: Response): Promise<unknown> {
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_ERROR_DETAIL_BYTES = 4096;
+
+async function readResponseBody(
+  response: Response,
+  operation: string,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    signal.throwIfAborted();
+    return Buffer.alloc(0);
+  }
+
+  // Fetch delivers decoded bytes. Content-Length can describe compressed bytes or be absent.
+  const cancel = () => {
+    // A stalled or failed upstream cancellation must not delay or replace the original error.
+    void reader.cancel(signal.reason).catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal.aborted) cancel();
+    let bytes = Buffer.alloc(0);
+    let length = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return bytes.subarray(0, length);
+      const next = length + value.byteLength;
+      if (next > MAX_RESPONSE_BYTES) {
+        cancel();
+        throw new Error(
+          `OpenAPI response (${response.status}) for ${operation} exceeds ${MAX_RESPONSE_BYTES} bytes`,
+        );
+      }
+      // Keep storage bounded even when the provider sends many tiny chunks.
+      if (next > bytes.length) {
+        const capacity = Math.min(MAX_RESPONSE_BYTES, Math.max(next, bytes.length * 2));
+        const grown = Buffer.allocUnsafe(capacity);
+        bytes.copy(grown, 0, 0, length);
+        bytes = grown;
+      }
+      bytes.set(value, length);
+      length = next;
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
+function parseResponse(response: Response, bytes: Buffer): unknown {
   if (response.status === 204) {
     return {};
   }
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("application/json") || contentType.includes("+json")) {
-    const text = await response.text();
+    const text = new TextDecoder().decode(bytes);
     return text.trim() ? JSON.parse(text) : {};
   }
   if (contentType.startsWith("text/") || contentType.includes("xml") || contentType.includes("html")) {
     return {
       status: response.status,
       content_type: contentType || null,
-      text: await response.text(),
+      text: new TextDecoder().decode(bytes),
     };
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
   return {
     status: response.status,
     content_type: contentType || null,
@@ -685,21 +738,25 @@ export function createOpenApiMethods<TClient>(
             ...dynamicHeaders,
             ...headerParams,
           });
+          const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]);
           const response = await fetch(url, {
             method: operation.method.toUpperCase(),
             headers,
             ...(body !== undefined ? { body } : {}),
-            signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]),
+            signal,
           });
-          const parsed = await parseResponse(response);
+          const bytes = await readResponseBody(response, operation.name, signal);
           if (!response.ok) {
+            const message = `OpenAPI request failed (${response.status} ${response.statusText}) for ${operation.name}`;
+            if (bytes.length > MAX_ERROR_DETAIL_BYTES) {
+              throw new Error(`${message}: response body omitted (${bytes.length} bytes)`);
+            }
+            const parsed = parseResponse(response, bytes);
             const details =
               typeof parsed === "object" && parsed !== null ? JSON.stringify(parsed) : String(parsed);
-            throw new Error(
-              `OpenAPI request failed (${response.status} ${response.statusText}) for ${operation.name}: ${details}`,
-            );
+            throw new Error(`${message}: ${details}`);
           }
-          return parsed;
+          return parseResponse(response, bytes);
         },
       } satisfies DeclaredAdapterMethod<TClient>,
     ]),
