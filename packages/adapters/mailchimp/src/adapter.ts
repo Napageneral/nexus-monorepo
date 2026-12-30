@@ -367,12 +367,24 @@ function accountRouting(client: MailchimpClient) {
   };
 }
 
+function requiredCampaignId(campaign: UnknownRecord): string {
+  const id = textValue(campaign.id);
+  if (!id) throw new Error("Mailchimp missing campaign ID");
+  return id;
+}
+
+function requiredRecipientId(activity: UnknownRecord): string {
+  const id = textValue(activity.email_id) ?? normalizedEmailHash(activity.email_address);
+  if (!id) throw new Error("Mailchimp missing recipient identity");
+  return id;
+}
+
 function marketingCampaignRecord(
   client: MailchimpClient,
   campaign: UnknownRecord,
   content: UnknownRecord,
 ): AdapterInboundRecord {
-  const campaignId = textValue(campaign.id) ?? "unknown-campaign";
+  const campaignId = requiredCampaignId(campaign);
   const subject = textValue(asRecord(campaign.settings).subject_line) ?? "Mailchimp campaign";
   const providerPayload = { campaign, content };
   return {
@@ -443,8 +455,8 @@ function marketingRecipientRecord(
   campaign: UnknownRecord,
   activity: UnknownRecord,
 ): AdapterInboundRecord {
-  const campaignId = textValue(campaign.id) ?? "unknown-campaign";
-  const emailId = textValue(activity.email_id) ?? normalizedEmailHash(activity.email_address) ?? "unknown-recipient";
+  const campaignId = requiredCampaignId(campaign);
+  const emailId = requiredRecipientId(activity);
   const timestamp = campaignTimestamp(campaign);
   const subject = textValue(asRecord(campaign.settings).subject_line) ?? "Mailchimp campaign";
   const recipientHash = normalizedEmailHash(activity.email_address);
@@ -593,7 +605,7 @@ function transactionalExportMessageRef(
 
 function compareCampaigns(left: UnknownRecord, right: UnknownRecord): number {
   return campaignTimestamp(left) - campaignTimestamp(right)
-    || (textValue(left.id) ?? "").localeCompare(textValue(right.id) ?? "");
+    || requiredCampaignId(left).localeCompare(requiredCampaignId(right));
 }
 
 // One request budget covers the listing and all its activity scans in a window.
@@ -615,7 +627,7 @@ async function* marketingPages(
     const page = asRecord(await marketingGet(client, path, { ...query, count: MAX_PAGE_SIZE, offset }));
     if (!Array.isArray(page[field])) throw new Error("Mailchimp missing marketing page");
     const rows = page[field].map(asRecord);
-    const ids = rows.map(row => field === "campaigns" ? row.id : row.email_id ?? row.email_address);
+    const ids = rows.map(field === "campaigns" ? requiredCampaignId : requiredRecipientId);
     const fingerprint = sha256(stableJson(ids.sort()));
     if (seen.has(fingerprint)) throw new Error("Mailchimp repeated marketing page");
     seen.add(fingerprint);
@@ -1272,8 +1284,7 @@ async function ingestWindow(
     const budget = marketingBudget(client);
     const campaigns = await listAllCampaigns(client, args.since, to, budget);
     for (const campaign of campaigns) {
-      const campaignId = textValue(campaign.id);
-      if (!campaignId) continue;
+      const campaignId = requiredCampaignId(campaign);
       emitTransactionalThrough(campaignTimestamp(campaign));
       counts.campaigns += 1;
       const content = asRecord(await marketingGet(client, `/campaigns/${encodeURIComponent(campaignId)}/content`));
@@ -1472,7 +1483,7 @@ async function planBackfillWindow(client: MailchimpClient, payload: UnknownRecor
       Math.floor(Number(campaign.emails_sent) || Number(asRecord(campaign.recipients).recipient_count) || 0),
     );
     return {
-      id: textValue(campaign.id) ?? "unknown-campaign",
+      id: requiredCampaignId(campaign),
       send_time: textValue(campaign.send_time) ?? null,
       subject: textValue(asRecord(campaign.settings).subject_line) ?? null,
       emails_sent: emailsSent,
