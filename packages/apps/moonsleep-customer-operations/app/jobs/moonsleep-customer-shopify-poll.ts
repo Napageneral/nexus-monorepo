@@ -73,19 +73,25 @@ function shopifyEventFromSummary(
   entry: Record<string, unknown>,
 ): MoonSleepShopifyOrderEvent {
   const event = asObject(entry.event);
+  const orderId = asString(event.order_id);
+  if (
+    (event.event !== "cancellation" && event.event !== "invoice_paid") ||
+    !orderId ||
+    event.order_id !== orderId ||
+    event.key !== `${event.event}:${orderId}`
+  ) {
+    throw new Error("Invalid Shopify event in saved cursor");
+  }
   return {
-    event:
-      asString(event.event) === "invoice_paid"
-        ? "invoice_paid"
-        : "cancellation",
+    event: event.event,
     order_reference: asString(event.order_reference),
-    order_id: asString(event.order_id),
+    order_id: orderId,
     customer_email: asString(event.customer_email) || null,
     record_id: asString(event.record_id),
     payload_sha256: asString(event.payload_sha256),
     occurred_at: asNumber(event.occurred_at) ?? 0,
     event_at: asNumber(event.event_at) ?? asNumber(event.occurred_at) ?? 0,
-    key: asString(event.key),
+    key: event.key,
   };
 }
 /** The Shopify row of a scanned order Record (the runtime view folds payload_metadata into metadata). */
