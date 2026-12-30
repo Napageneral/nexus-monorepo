@@ -207,7 +207,7 @@ export async function redraftOpenCase(
     };
   } catch (error) {
     if (errorMessage(error).includes("idempotency_key_payload_mismatch")) {
-      return { loop_id: loopId, logical_message_id: logicalMessageId, replayed: true };
+      return { loop_id: loopId, logical_message_id: logicalMessageId, reason, replayed: true };
     }
     throw error;
   }
@@ -219,7 +219,17 @@ const DEFAULT_MAX_INSPECTS = 150;
 /** Stop inspecting well before the job timeout (4 min): the rotation cursor carries the rest. */
 const DEFAULT_SOFT_DEADLINE_MS = 120_000;
 const MAX_EVENTS_ON_OUTPUT = 200;
+const MAX_ERRORS = 50;
+const MAX_INSPECT_SAMPLES = 10;
 const WRITE_ATTEMPTS = 3;
+
+// Only keep a short diagnostic prefix. A provider may append a body, headers or credentials.
+function inspectDiagnostic(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const prefix = value.slice(0, 160).split(/[^a-z0-9 _.,():;-]|[a-z0-9_.-]{32,}/iu, 1)[0];
+  const sensitive = /authorization|bearer|cookie|password|secret|api[_ -]?key|body|token(?! is not staged)/iu;
+  return prefix.split(sensitive, 1)[0].replace(/ +/gu, " ").trim();
+}
 
 type Invoke = JobScriptContext["invoke"];
 
@@ -241,7 +251,7 @@ type WatchOrder =
   | (OrderObservation & { attempted_at?: number });
 
 function lastAttemptAt(order: WatchOrder | undefined): number {
-  return order?.attempted_at ?? order?.seen_at ?? 0;
+  return Math.max(asNumber(order?.attempted_at) ?? 0, asNumber(order?.seen_at) ?? 0);
 }
 
 type WatchFacet = {
@@ -277,7 +287,7 @@ export async function readMoonSleepLoopWatch(
   return readPollAttachment(invoke, () => moonSleepLoopWatchAttachmentId(loopId), (values) => {
     let orders: WatchFacet["orders"] = {};
     try {
-      orders = JSON.parse(asString(values.orders_json) || "{}") as WatchFacet["orders"];
+      orders = asObject(JSON.parse(asString(values.orders_json) || "{}")) as WatchFacet["orders"];
     } catch {
       orders = {};
     }
@@ -391,9 +401,17 @@ export async function executeMoonSleepCustomerWatch(
       ? [...candidates.slice(startIndex), ...candidates.slice(0, startIndex)]
       : candidates;
   const events: MoonSleepInputEvent[] = [];
-  const errors: string[] = [];
+  // Keep one failure per operation even if a different operation fails on every loop.
+  const firstErrors = new Map<string, string>();
+  const extraErrors: string[] = [];
+  function report(operation: string, message: string) {
+    if (!firstErrors.has(operation)) firstErrors.set(operation, message);
+    else if (extraErrors.length < MAX_ERRORS) extraErrors.push(message);
+  }
+  const inspectSamples: string[] = [];
+  let inspectFailures = 0;
   if (discovery.truncated) {
-    errors.push(`discovery truncated at ${maxPages} pages of state facets; raise max_pages`);
+    report("discovery", `discovery truncated at ${maxPages} pages of state facets; raise max_pages`);
   }
   const loopsWithOrders = candidates.length;
   const situationJobId = asString(config.situation_job_id);
@@ -431,6 +449,7 @@ export async function executeMoonSleepCustomerWatch(
     for (const orderRef of orderRefs) {
       inspects += 1;
       let observation: OrderObservation | null = null;
+      let diagnostic = "";
       try {
         const answer = asObject(
           await invoke(MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID, {
@@ -444,15 +463,24 @@ export async function executeMoonSleepCustomerWatch(
           const slice = moonSleepOrderWatchSlice(orderRef, answer);
           observation = { slice, digest: moonSleepOrderWatchDigest(slice), seen_at: now };
         } else {
-          errors.push(`${loopId} ${orderRef}: inspect ${status || "unavailable"}`);
+          const reason = inspectDiagnostic(answer.reason);
+          diagnostic = inspectDiagnostic(status) || "unavailable";
+          if (reason) diagnostic += `: ${reason}`;
         }
       } catch (error) {
-        errors.push(`${loopId} ${orderRef}: inspect ${errorMessage(error)}`);
+        diagnostic = inspectDiagnostic(errorMessage(error)) || "unavailable";
+      }
+      if (!observation) {
+        inspectFailures += 1;
+        if (inspectSamples.length < MAX_INSPECT_SAMPLES) {
+          inspectSamples.push(`${loopId} ${orderRef}: inspect ${diagnostic}`);
+        }
       }
       attempts.push({ orderRef, observation });
     }
     // 2. Diff against the loop's watch facet and write; a revision conflict re-reads and
     //    re-diffs the same inspections (never a second inspect, never a half-written loop).
+    loopsChecked += 1;
     let wakeChanges = 0;
     for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt += 1) {
       const previous = attempt === 1 ? previousWatch : await readMoonSleepLoopWatch(invoke, loopId);
@@ -461,7 +489,11 @@ export async function executeMoonSleepCustomerWatch(
       let newHolds: string[] = [];
       let ordersChanged = false;
       for (const { orderRef, observation } of attempts) {
-        const before = orders[orderRef];
+        const entry = orders[orderRef];
+        const before = typeof entry === "object" && entry !== null ? entry : undefined;
+        // Every cached attempt is stamped with this run's now, including failures.
+        // A concurrent run may have advanced only some orders in this batch.
+        if (lastAttemptAt(before) > now) continue;
         if (!observation) {
           if (rotates) {
             orders[orderRef] = { ...before, attempted_at: now };
@@ -501,14 +533,12 @@ export async function executeMoonSleepCustomerWatch(
         });
       }
       const realChanges = loopEvents.filter((event) => event.change !== "order_first_seen");
+      const latest = realChanges.length > 0 && now > (previous?.last_change_at ?? -Infinity);
       const next = {
         orders,
-        checked_at: now,
-        last_change_at: realChanges.length > 0 ? now : (previous?.last_change_at ?? null),
-        last_change_kind:
-          realChanges.length > 0
-            ? (realChanges[0]?.change ?? null)
-            : (previous?.last_change_kind ?? null),
+        checked_at: Math.max(now, previous?.checked_at ?? 0),
+        last_change_at: latest ? now : (previous?.last_change_at ?? null),
+        last_change_kind: latest ? realChanges[0].change : (previous?.last_change_kind ?? null),
         changes_count: (previous?.changes_count ?? 0) + realChanges.length,
       };
       if (ordersChanged) {
@@ -522,10 +552,11 @@ export async function executeMoonSleepCustomerWatch(
             `${loopId}:watch:${now}:${attempt}`,
           );
         } catch (error) {
-          if (isConflict(error) && attempt < WRITE_ATTEMPTS) {
-            continue;
-          }
-          errors.push(`${loopId}: watch write ${errorMessage(error)}`);
+          const conflict = isConflict(error);
+          if (conflict && attempt < WRITE_ATTEMPTS) continue;
+          report("watch", `${loopId}: watch write ${errorMessage(error)}`);
+          // A rejected revision cannot authorize holds or wakes from its stale diff.
+          if (conflict) break;
         }
         if (newHolds.length > 0) {
           try {
@@ -537,11 +568,10 @@ export async function executeMoonSleepCustomerWatch(
               idempotencyKey: `${loopId}:watch-holds:${now}`,
             });
           } catch (error) {
-            errors.push(`${loopId}: hold refs ${errorMessage(error)}`);
+            report("hold refs", `${loopId}: hold refs ${errorMessage(error)}`);
           }
         }
       }
-      loopsChecked += 1;
       changes += realChanges.length;
       events.push(...loopEvents);
       wakeChanges = realChanges.filter((event) => event.wake).length;
@@ -552,7 +582,7 @@ export async function executeMoonSleepCustomerWatch(
       try {
         redrafts.push(await redraftOpenCase(invoke, situationJobId, state, now));
       } catch (error) {
-        errors.push(`${loopId}: redraft ${errorMessage(error)}`);
+        report("redraft", `${loopId}: redraft ${errorMessage(error)}`);
       }
     }
   }
@@ -570,7 +600,7 @@ export async function executeMoonSleepCustomerWatch(
           redrafts.push(result);
         }
       } catch (error) {
-        errors.push(`${loopId}: handoff redraft ${errorMessage(error)}`);
+        report("handoff redraft", `${loopId}: handoff redraft ${errorMessage(error)}`);
       }
     }
   }
@@ -594,8 +624,13 @@ export async function executeMoonSleepCustomerWatch(
       idempotencyKey: `${actor}:${MOONSLEEP_WATCH_INPUT}:${now}`,
     });
   } catch (error) {
-    errors.push(`rotation cursor ${errorMessage(error)}`);
+    report("rotation cursor", `rotation cursor ${errorMessage(error)}`);
   }
+  const errors = [...firstErrors.values(), ...inspectSamples];
+  if (inspectFailures > inspectSamples.length) {
+    errors.push(`${inspectFailures - inspectSamples.length} inspection failures omitted`);
+  }
+  errors.push(...extraErrors.slice(0, MAX_ERRORS - errors.length));
   return {
     ok: true,
     no_effect: true,
@@ -612,6 +647,6 @@ export async function executeMoonSleepCustomerWatch(
     redrafts: redrafts.slice(0, MAX_EVENTS_ON_OUTPUT),
     input_events: events.slice(0, MAX_EVENTS_ON_OUTPUT),
     input_events_truncated: events.length > MAX_EVENTS_ON_OUTPUT,
-    errors: errors.slice(0, 50),
+    errors,
   };
 }

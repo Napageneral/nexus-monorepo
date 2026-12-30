@@ -473,6 +473,115 @@ describe("MoonSleep customer open-loop watch", () => {
     });
   });
 
+  it.each([
+    { seen_at: 4_000, attempted_at: 1_500 },
+    { seen_at: 1_000, attempted_at: 4_000 },
+  ])("discards both stale results on conflict with newer progress %o", async (progress) => {
+    const labelled = orderAnswer(true, false, "released");
+    const runtime = fakeRuntime({
+      loops: [{ id: LOOP, orders: ["A", "B", "C"] }],
+      orderAnswers: [
+        labelled, labelled, labelled,
+        orderAnswer(false, false, "held"), { status: "unavailable" },
+        labelled,
+      ],
+      stateExtra: openCase,
+    });
+    await execute(context(runtime.invoke, 1_000));
+    const watch = runtime.attachments.get(`${LOOP}:watch`)!;
+    const original = watchOrders(runtime);
+    const concurrent = {
+      A: { ...original.A, ...progress },
+      B: { ...original.B, ...progress },
+      C: { ...original.C, seen_at: 3_000 },
+    };
+    const invoke = mockInvoke(async (method, params) => {
+      if (method === "facets.attachments.revise" && params.id === watch.id && watch.revision === 1) {
+        watch.revision++;
+        watch.values = {
+          ...watch.values,
+          orders_json: JSON.stringify(concurrent),
+          checked_at: 4_000,
+          last_change_at: 3_000,
+          last_change_kind: "label_printed",
+          changes_count: 1,
+        };
+        throw new Error("revision_conflict");
+      }
+      return runtime.invoke(method, params);
+    });
+    const config = { situation_job_id: "jobdef_situation" };
+    const result = await execute(context(invoke, 2_000, { ...config, max_inspects: 2 }));
+    expect(result).toMatchObject({
+      inspects: 2, changes: 0, input_events: [], redrafts: [],
+      errors: [`${LOOP} B: inspect unavailable`],
+    });
+    expect(watch.revision).toBe(2);
+    expect(watchOrders(runtime)).toEqual(concurrent);
+    expect(runtime.attachments.get(`${LOOP}:state`)?.revision).toBe(2);
+    expect(runtime.inspected).toEqual(["A", "B", "C", "A", "B"]);
+
+    // C is older than the maximum timestamp on either sibling, so it goes first.
+    await execute(context(runtime.invoke, 5_000, { ...config, max_inspects: 1 }));
+    expect(runtime.inspected.at(-1)).toBe("C");
+    expect(await execute(context(runtime.invoke, 6_000, config))).toMatchObject({
+      changes: 0, input_events: [], redrafts: [], errors: [],
+    });
+    expect(watchOrders(runtime).A).toEqual({ ...original.A, seen_at: 6_000 });
+    expect(watchOrders(runtime).B).toEqual({ ...original.B, seen_at: 6_000 });
+    expect(runtime.calls.some(({ method }) => method === "jobs.invoke")).toBe(false);
+  });
+
+  it("advances eligible siblings without replacing the loop's newer change or trusting a primitive", async () => {
+    const good = orderAnswer(false, false, "released");
+    const runtime = fakeRuntime({
+      loops: [{ id: LOOP, orders: ["A", "B", "C"] }],
+      orderAnswers: [good, good, good, good, orderAnswer(true, false, "released"), good],
+    });
+    await execute(context(runtime.invoke, 1_000));
+    const watch = runtime.attachments.get(`${LOOP}:watch`)!;
+    const original = watchOrders(runtime);
+    const newer = { ...original.A, seen_at: 4_000 };
+    watch.values = {
+      ...watch.values,
+      orders_json: JSON.stringify({ A: newer, B: original.B, C: 42 }),
+      checked_at: 4_000,
+      last_change_at: 3_000,
+      last_change_kind: "carrier_picked_up",
+      changes_count: 1,
+    };
+    expect(await execute(context(runtime.invoke, 2_000))).toMatchObject({
+      changes: 1,
+      input_events: [
+        { order_reference: "C", change: "order_first_seen" },
+        { order_reference: "B", change: "label_printed" },
+      ],
+    });
+    expect(watchOrders(runtime)).toMatchObject({ A: newer, B: { seen_at: 2_000 }, C: { seen_at: 2_000 } });
+    expect(watch.values).toMatchObject({
+      checked_at: 4_000, last_change_at: 3_000, last_change_kind: "carrier_picked_up", changes_count: 2,
+    });
+  });
+
+  it("does not publish a stale diff when every revision conflicts", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(true, false, "released"), orderAnswer(false, false, "held")],
+      stateExtra: openCase,
+    });
+    await execute(context(runtime.invoke, 1_000));
+    const invoke = mockInvoke(async (method, params) => {
+      if (method === "facets.attachments.revise" && params.id === `${LOOP}:watch`) {
+        throw new Error("revision_conflict");
+      }
+      return runtime.invoke(method, params);
+    });
+    expect(await execute(context(invoke, 2_000, { situation_job_id: "jobdef_situation" }))).toMatchObject({
+      changes: 0, input_events: [], redrafts: [], errors: [`${LOOP}: watch write revision_conflict`],
+    });
+    expect(runtime.inspected).toEqual(["#23202", "#23202"]);
+    expect(runtime.attachments.get(`${LOOP}:state`)?.revision).toBe(2);
+  });
+
   it("skips unchanged watch writes when every order fits the inspection budget", async () => {
     const orders = ["#1", "#2"];
     const runtime = fakeRuntime({
@@ -568,7 +677,7 @@ describe("MoonSleep customer open-loop watch", () => {
     });
     await execute(context(runtime.invoke, 1_000, { situation_job_id: "jobdef_situation" }));
     const result = await execute(context(runtime.invoke, 2_000, { situation_job_id: "jobdef_situation" }));
-    expect(result).toMatchObject({ redrafts: [{ loop_id: LOOP, logical_message_id: "logical_email_1", situation_run_id: "jobrun_situation_redraft" }] });
+    expect(result).toMatchObject({ redrafts: [{ loop_id: LOOP, logical_message_id: "logical_email_1", reason: "order_changed", situation_run_id: "jobrun_situation_redraft" }] });
     const invoked = runtime.calls.filter((call) => call.method === "jobs.invoke");
     expect(invoked).toHaveLength(1);
     expect(invoked[0].params).toMatchObject({
@@ -621,6 +730,70 @@ describe("MoonSleep customer open-loop watch", () => {
     mailboxes_json: JSON.stringify(["casey@moonsleep.co", "tyler@moonsleep.co"]),
   };
   const caseyDraft = "Hi Jane,\n\nAll set! I've canceled order #23202.\n\nBest,\nCasey";
+
+  it("retains both redraft reasons when the Situation key replays with a payload mismatch", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(false, false, "released"), orderAnswer(true, false, "released")],
+      stateExtra: handedCase,
+      draft: caseyDraft,
+    });
+    await execute(context(runtime.invoke, 1_000));
+    const invoke = mockInvoke(async (method, params) => {
+      if (method === "jobs.invoke") throw new Error("idempotency_key_payload_mismatch");
+      return runtime.invoke(method, params);
+    });
+    const result = await execute(context(invoke, 2_000, { situation_job_id: "jobdef_situation" }));
+    expect(result).toMatchObject({
+      errors: [],
+      redrafts: [
+        { reason: "order_changed", replayed: true },
+        { reason: "handoff", replayed: true },
+      ],
+    });
+  });
+
+  it("samples inspection failures separately from watch, redraft and cursor failures", async () => {
+    const loops = Array.from({ length: 60 }, (_, i) => ({
+      id: `loop_${String(i).padStart(40, "0")}`,
+      orders: ["A", "B"],
+    }));
+    const runtime = fakeRuntime({
+      loops,
+      orderAnswers: [
+        { status: "unavailable", reason: "HTTP 503 server busy\nAuthorization: Bearer private" },
+        { status: "unavailable", reason: "ops timeout token=private" },
+        { status: "unavailable", reason: 'inspect-order refused: {"body":"private"}' },
+        { status: "unavailable", reason: "upstream timeout ".repeat(1_000), body: "private" },
+      ],
+      stateExtra: handedCase,
+      draft: caseyDraft,
+    });
+    const invoke = mockInvoke(async (method, params) => {
+      if (method === "facets.attachments.create") {
+        throw new Error(String(params.id).endsWith(":watch") ? "checkpoint failed" : "cursor failed");
+      }
+      if (method === "jobs.invoke") throw new Error("job failed");
+      return runtime.invoke(method, params);
+    });
+    const result = await execute(context(invoke, 1_000, {
+      max_orders_per_loop: 1, situation_job_id: "jobdef_situation",
+    }));
+    expect(result.inspects).toBe(60);
+    const errors = result.errors as string[];
+    expect(errors.length).toBeLessThanOrEqual(50);
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.stringContaining("watch write checkpoint failed"),
+      expect.stringContaining("handoff redraft job failed"),
+      "rotation cursor cursor failed",
+      expect.stringContaining("inspect unavailable: HTTP 503 server busy"),
+      expect.stringContaining("inspect unavailable: ops timeout"),
+      expect.stringContaining("inspect unavailable: upstream timeout"),
+      "50 inspection failures omitted",
+    ]));
+    expect(errors.filter((message) => message.includes(": inspect "))).toHaveLength(10);
+    expect(errors.join(" ")).not.toMatch(/private|Bearer|[{}\r\n]/u);
+    expect(errors.every((message) => message.length < 250)).toBe(true);
+  });
 
   it("re-drafts a conversation Casey handed to Tyler while its draft is still signed Casey, once per message, order or not", async () => {
     // Waiting on Tyler's call ("tyler") is our side of the ball too.
