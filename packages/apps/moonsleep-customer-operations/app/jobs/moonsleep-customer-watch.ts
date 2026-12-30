@@ -218,7 +218,9 @@ const DEFAULT_MAX_ORDERS_PER_LOOP = 3;
 const DEFAULT_MAX_INSPECTS = 150;
 /** Stop inspecting well before the job timeout (4 min): the rotation cursor carries the rest. */
 const DEFAULT_SOFT_DEADLINE_MS = 120_000;
-const MAX_EVENTS_ON_OUTPUT = 200;
+// Each inspection can emit one event. Leave one of the agent's 200 lines for its roundup.
+const MAX_WATCH_INSPECTS = 199;
+const MAX_REDRAFT_SAMPLES = 200;
 const MAX_ERRORS = 50;
 const MAX_INSPECT_SAMPLES = 10;
 const WRITE_ATTEMPTS = 3;
@@ -376,7 +378,10 @@ export async function executeMoonSleepCustomerWatch(
   const maxPages = jobLimit(config, "max_pages");
   const maxLoops = jobLimit(config, "max_loops") ?? DEFAULT_MAX_LOOPS;
   const maxOrdersPerLoop = jobLimit(config, "max_orders_per_loop") ?? DEFAULT_MAX_ORDERS_PER_LOOP;
-  const maxInspects = jobLimit(config, "max_inspects") ?? DEFAULT_MAX_INSPECTS;
+  const maxInspects = Math.min(
+    jobLimit(config, "max_inspects") ?? DEFAULT_MAX_INSPECTS,
+    MAX_WATCH_INSPECTS,
+  );
   const softDeadlineMs = jobLimit(config, "soft_deadline_ms") ?? DEFAULT_SOFT_DEADLINE_MS;
   const now = ctx.now.getTime();
   const startedAt = Date.now();
@@ -644,9 +649,9 @@ export async function executeMoonSleepCustomerWatch(
     inspect_budget_exhausted: budgetExhausted,
     rotation_after_loop_id: rotationAfterLoopId,
     changes,
-    redrafts: redrafts.slice(0, MAX_EVENTS_ON_OUTPUT),
-    input_events: events.slice(0, MAX_EVENTS_ON_OUTPUT),
-    input_events_truncated: events.length > MAX_EVENTS_ON_OUTPUT,
+    redrafts: redrafts.slice(0, MAX_REDRAFT_SAMPLES),
+    input_events: events,
+    input_events_truncated: false,
     errors,
   };
 }
