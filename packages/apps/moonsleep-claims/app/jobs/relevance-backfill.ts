@@ -36,8 +36,6 @@ import {
   isMoonSleepGmailMessageSourceRecordId,
 } from "./gmail-message.js";
 
-type JobRun = { id?: unknown; status?: unknown };
-
 type BackfillInput = {
   runToken: string;
   classifierJobId: string;
@@ -210,6 +208,12 @@ function classifierIdempotencyKey(logicalEmailId: string): string {
   return `moonsleep:claims-relevance:${MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION}:${sha256(logicalEmailId)}`;
 }
 
+function requireRunId(receipt: unknown): string {
+  const runId = asString(asObject(asObject(receipt).run).id);
+  if (!runId) throw nonRetryable("jobs.invoke must return a nonblank run.id");
+  return runId;
+}
+
 function controllerIdempotencyKey(runToken: string, step: number): string {
   return `moonsleep:claims-relevance-backfill:${MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION}:${sha256(runToken)}:${step}`;
 }
@@ -225,9 +229,9 @@ async function scheduleContinuation(params: {
   }
   const nextStep = params.input.step + 1;
   const availableAt = new Date(Date.now() + params.input.continuationDelayMs).toISOString();
-  let invoked: { run?: JobRun };
+  let receipt: unknown;
   try {
-    invoked = await params.ctx.invoke<{ run?: JobRun }>("jobs.invoke", {
+    receipt = await params.ctx.invoke("jobs.invoke", {
       job_id: params.ctx.job.id,
       trigger_source: MOONSLEEP_CLAIMS_RELEVANCE_BACKFILL_TRIGGER,
       input: {
@@ -266,7 +270,7 @@ async function scheduleContinuation(params: {
     );
     return { runId: null, availableAt: null, alreadyAdmitted: true };
   }
-  return { runId: asString(invoked.run?.id) || null, availableAt, alreadyAdmitted: false };
+  return { runId: requireRunId(receipt), availableAt, alreadyAdmitted: false };
 }
 
 const LOOKUP_WINDOW_SIZE = 8;
@@ -394,8 +398,9 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
           continue;
         }
         const childKey = classifierIdempotencyKey(logicalEmail.logical_email_id);
+        let receipt: unknown;
         try {
-          await ctx.invoke("jobs.invoke", {
+          receipt = await ctx.invoke("jobs.invoke", {
             job_id: input.classifierJobId,
             trigger_source: MOONSLEEP_CLAIMS_RELEVANCE_BACKFILL_TRIGGER,
             input: classifierInput(admission, logicalEmail),
@@ -433,6 +438,7 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
           alreadyAdmitted += 1;
           continue;
         }
+        requireRunId(receipt);
         enqueued += 1;
         capacity -= 1;
       }

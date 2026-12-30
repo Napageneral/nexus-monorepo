@@ -36,6 +36,12 @@ function investigatorIdempotencyKey(classifierRecordId: string): string {
   return `moonsleep:claims-investigator:${MOONSLEEP_CLAIMS_INVESTIGATOR_PROMPT_VERSION}:${sha256(classifierRecordId)}`;
 }
 
+function requireRunId(receipt: unknown): string {
+  const runId = asString(asObject(asObject(receipt).run).id);
+  if (!runId) throw nonRetryable("jobs.invoke must return a nonblank run.id");
+  return runId;
+}
+
 function controllerIdempotencyKey(runToken: string, step: number): string {
   return `moonsleep:claims-investigator-backfill:${MOONSLEEP_CLAIMS_INVESTIGATOR_PROMPT_VERSION}:${sha256(runToken)}:${step}`;
 }
@@ -102,8 +108,9 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
         negative += 1;
         continue;
       }
+      let receipt: unknown;
       try {
-        await ctx.invoke("jobs.invoke", {
+        receipt = await ctx.invoke("jobs.invoke", {
           job_id: investigatorJobId,
           trigger_source: MOONSLEEP_CLAIMS_INVESTIGATOR_TRIGGER,
           input: investigatorInput(recordId),
@@ -120,6 +127,7 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
         alreadyAdmitted += 1;
         continue;
       }
+      requireRunId(receipt);
       enqueued += 1;
       capacity -= 1;
     }
@@ -135,7 +143,7 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
     const nextStep = step + 1;
     const availableAt = new Date(Date.now() + 1_000).toISOString();
     try {
-      const continuation = await ctx.invoke<{ run?: { id?: unknown } }>("jobs.invoke", {
+      const continuation = await ctx.invoke("jobs.invoke", {
         job_id: ctx.job.id,
         trigger_source: MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_TRIGGER,
         input: {
@@ -157,7 +165,7 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
         max_attempts: 4,
         idempotency_key: controllerIdempotencyKey(runToken, nextStep),
       });
-      continuationRunId = asString(continuation.run?.id) || null;
+      continuationRunId = requireRunId(continuation);
     } catch (error) {
       if (!isIdempotencyPayloadMismatch(error)) {
         throw error;

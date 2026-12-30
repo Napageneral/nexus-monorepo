@@ -200,6 +200,37 @@ describe.each([
     ]);
   });
 
+  for (const position of ["child", "continuation"]) {
+    it.each([{}, { run: null }, { run: { id: 123 } }, { run: { id: "   " } }])(
+      `rejects a malformed ${position} receipt %j without further admissions`,
+      async (receipt) => {
+        const answer = router([first, second]);
+        const child = position === "child";
+        const invoke = vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method === "jobs.invoke" && params.job_id === (child ? "worker" : "controller")) {
+            return receipt;
+          }
+          return answer(method, params);
+        });
+        const ctx = context({
+          invoke,
+          input: { ...scan, max_outstanding: child ? 2 : 1, remaining_enqueue_budget: 3 },
+          derivedRecords: { lookup: vi.fn().mockResolvedValue(null), commit: vi.fn() },
+        });
+        ctx.job.id = "controller";
+        await expect(execute(ctx)).rejects.toMatchObject({
+          message: "jobs.invoke must return a nonblank run.id",
+          retryable: false,
+        });
+        const calls = invoke.mock.calls.filter(([method]) => method === "jobs.invoke");
+        expect(calls.map(([, params]) => params.job_id)).toEqual(
+          child ? ["worker"] : ["worker", "controller"],
+        );
+        expect(invokedEventRecordId(calls[0][1])).toBe(first.id);
+      },
+    );
+  }
+
   it("finishes on an explicit empty page", async () => {
     const invoke = router([]);
     await expect(execute(context({ invoke, input: scan }))).resolves.toMatchObject({
@@ -227,6 +258,8 @@ describe.each([
       next_scan_cursor: { timestamp: 100, receivedAt: 101, id: first.id },
       remaining_enqueue_budget: budget - 1,
       corpus_pass_complete: false,
+      continuation_run_id: continues ? `run-${ctx.job.id}` : null,
+      continuation_already_admitted: false,
     });
     const calls = invoke.mock.calls.filter(([method]) => method === "jobs.invoke");
     expect(calls).toHaveLength(continues ? 2 : 1);
@@ -405,11 +438,16 @@ it.each([
     if (method !== "jobs.invoke" || params.job_id !== "controller") {
       throw new Error("unexpected child or scan");
     }
-    return { run: { id: "continuation" } };
+    return { run: { id: "  continuation  " } };
   });
   const ctx = context({ invoke, input: { run_token: "batch", [target]: "child" } });
   ctx.job.id = "controller";
   ctx.job.config = { [target]: "child" };
-  await expect(execute(ctx)).resolves.toMatchObject({ capacity_before: 0, enqueued: 0 });
+  await expect(execute(ctx)).resolves.toMatchObject({
+    capacity_before: 0,
+    enqueued: 0,
+    continuation_run_id: "continuation",
+    continuation_already_admitted: false,
+  });
   expect(invoke.mock.calls.filter(([method]) => method === "jobs.invoke")).toHaveLength(1);
 });
