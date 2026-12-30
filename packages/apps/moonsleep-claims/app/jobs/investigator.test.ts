@@ -212,23 +212,21 @@ describe("Claims investigator evidence budget", () => {
     return source;
   }
 
-  function investigation(source: Message, ...neighbors: Message[]) {
+  function investigation(source: Message, page: Message[] = [source]) {
     const sent: string[] = [];
-    const ctx = context({
-      async invoke(method, params) {
-        if (method === "records.get" && params.id === classifierId) {
-          return { record: classifierRecord("candidate") };
-        }
-        if (method === "records.get" && params.id === sourceId) return { record: source };
-        if (method === "records.list") return { records: [source, ...neighbors] };
-        if (method === "agents.sessions.send") {
-          sent.push(String(params.message).split("Evidence records (chronological):\n")[1]);
-          return { status: "queued" };
-        }
-        throw new Error("unexpected method");
-      },
+    const invoke = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === "records.get" && params.id === classifierId) {
+        return { record: classifierRecord("candidate") };
+      }
+      if (method === "records.get" && params.id === sourceId) return { record: source };
+      if (method === "records.list") return { records: [...page] };
+      if (method === "agents.sessions.send") {
+        sent.push(String(params.message).split("Evidence records (chronological):\n")[1]);
+        return { status: "queued" };
+      }
+      throw new Error("unexpected method");
     });
-    return { ctx, sent };
+    return { ctx: context({ invoke }), invoke, sent };
   }
 
   it("sends the complete source once at exactly 262,144 UTF-8 bytes", async () => {
@@ -237,6 +235,32 @@ describe("Claims investigator evidence budget", () => {
     await executeMoonSleepClaimsInvestigator(ctx);
     expect(sent).toEqual([canonicalJson([evidenceRecord(source)])]);
   });
+
+  it.each(["empty page", "no thread"])(
+    "keeps the same source, digest and retry key at the byte limit with %s",
+    async (scenario) => {
+      const source = sizedSource(limit, "subject");
+      if (scenario === "no thread") {
+        source.thread_id = "";
+        source.container_id = "";
+      }
+      const { ctx, invoke, sent } = investigation(source, []);
+      await executeMoonSleepClaimsInvestigator(ctx);
+      await executeMoonSleepClaimsInvestigator(ctx);
+      const lists = invoke.mock.calls.filter(([method]) => method === "records.list");
+      expect(lists).toHaveLength(scenario === "no thread" ? 0 : 2);
+      const sends = invoke.mock.calls.filter(([method]) => method === "agents.sessions.send");
+      expect(sends).toHaveLength(2);
+      const evidence = canonicalJson([evidenceRecord(source)]);
+      expect(Buffer.byteLength(evidence)).toBe(limit);
+      expect(sent).toEqual([evidence, evidence]);
+      expect(sends[0][1]).toMatchObject({
+        runContext: { evidence_context_sha256: sha256(evidence) },
+        idempotency_key: expect.stringMatching(/^moonsleep:claims-investigator:/),
+      });
+      expect(sends[1]).toStrictEqual(sends[0]);
+    },
+  );
 
   it.each(["subject", "filename"] as const)(
     "refuses a 262,145-byte source with a large %s without disclosing content or queuing",
@@ -262,13 +286,44 @@ describe("Claims investigator evidence budget", () => {
     const expected = canonicalJson([evidenceRecord(far), evidenceRecord(source)]);
     expect(Buffer.byteLength(oversized)).toBe(limit + 1);
     expect(Buffer.byteLength(expected)).toBe(limit);
-    const { ctx, sent } = investigation(source, near, far);
+    const { ctx, sent } = investigation(source, [source, near, far]);
     await executeMoonSleepClaimsInvestigator(ctx);
     expect(sent).toEqual([expected]);
   });
 });
 
 describe("MoonSleep persistent Claims investigator", () => {
+  it.each(["derived-classifier-2", undefined])(
+    "refuses classifier ID %s before looking up the source or queuing",
+    async (id) => {
+      const invoke = vi.fn().mockResolvedValue({ record: { ...classifierRecord("candidate"), id } });
+      await expect(executeMoonSleepClaimsInvestigator(context({ invoke }))).rejects.toMatchObject({
+        message: expect.stringContaining("classifier record is unavailable"),
+        retryable: false,
+      });
+      expect(invoke.mock.calls).toEqual([["records.get", { id: classifierId }]]);
+    },
+  );
+
+  it.each([{}, { records: null }, { records: {} }])(
+    "refuses a malformed thread page %j before queuing",
+    async (page) => {
+      const invoke = vi.fn()
+        .mockResolvedValueOnce({ record: classifierRecord("candidate") })
+        .mockResolvedValueOnce({ record: sourceRecord(sourceId, 20, "Second update") })
+        .mockResolvedValueOnce(page);
+      await expect(executeMoonSleepClaimsInvestigator(context({ invoke }))).rejects.toMatchObject({
+        message: expect.stringContaining("records array"),
+        retryable: false,
+      });
+      expect(invoke.mock.calls).toEqual([
+        ["records.get", { id: classifierId }],
+        ["records.get", { id: sourceId }],
+        ["records.list", expect.objectContaining({ thread_id: "gmail-thread-1" })],
+      ]);
+    },
+  );
+
   it("sends a proposal-only chronological thread review into one persistent session", async () => {
     const { ctx, invoke, accepted } = rehearsal();
     const result = await executeMoonSleepClaimsInvestigator(ctx);
