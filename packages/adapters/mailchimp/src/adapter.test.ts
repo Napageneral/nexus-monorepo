@@ -1222,9 +1222,18 @@ describe("Transactional search continuity", () => {
   });
 
   it.each([
-    { id: "private-marker" },
-    { id: "mail", send_time: "private-marker", create_time: campaignTime },
+    { id: "mail", send_time: "", create_time: campaignTime },
     { id: "mail", send_time: " ", create_time: campaignTime },
+  ])("falls back to create_time when send_time is blank (%j)", async (row) => {
+    const page = { campaigns: [row] };
+    await expect(__test__.listAllCampaigns({ ...client, fetchFn: async () => Response.json(page) }, daysAgo(1)))
+      .resolves.toEqual(page.campaigns);
+  });
+
+  it.each([
+    { id: "private-marker" },
+    { id: "mail", send_time: "", create_time: " " },
+    { id: "mail", send_time: "private-marker", create_time: campaignTime },
     { id: "mail", create_time: "private-marker" },
   ])("rejects a single invalid campaign before merging or advancing the monitor (%j)", async (row) => {
     const { monitored, stateDir, last, emit, run } = await searchWindow("monitor");

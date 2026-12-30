@@ -340,7 +340,7 @@ function connectionIdentity(client: MailchimpClient) {
 }
 
 function campaignTimestamp(campaign: UnknownRecord): number {
-  const source = textValue(campaign.send_time ?? campaign.create_time);
+  const source = textValue(campaign.send_time) ?? textValue(campaign.create_time);
   const parsed = source ? Date.parse(source) : NaN;
   if (!Number.isFinite(parsed)) throw new Error("Mailchimp invalid campaign timestamp");
   return parsed;
