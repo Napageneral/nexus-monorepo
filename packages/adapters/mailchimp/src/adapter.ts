@@ -218,11 +218,13 @@ function providerReadError(status: number, parsed: unknown): Error {
   return new Error(`Mailchimp read failed: ${detail}`);
 }
 
+type RequestOptions = { remainingMs?: number; maxRetries?: number };
+
 async function providerFetchJson(
   client: MailchimpClient,
   url: URL,
   init: RequestInit,
-  remainingMs = 120_000,
+  { remainingMs = 120_000, maxRetries = MAX_RETRIES }: RequestOptions = {},
 ): Promise<unknown> {
   const configuredTimeout = positiveNumber(
     runtimeConfigFromClient(client).request_timeout_ms,
@@ -238,10 +240,10 @@ async function providerFetchJson(
       const parsed = body ? JSON.parse(body) as unknown : null;
       if (response.ok) return parsed;
       const transient = response.status === 429 || (response.status >= 500 && !providerErrorName(parsed));
-      if (!transient || attempt >= MAX_RETRIES) throw providerReadError(response.status, parsed);
+      if (!transient || attempt >= maxRetries) throw providerReadError(response.status, parsed);
       retryAfter = response.headers.get("retry-after");
     } catch (error) {
-      if (signal.aborted || attempt >= MAX_RETRIES ||
+      if (signal.aborted || attempt >= maxRetries ||
           (error instanceof Error && error.message.startsWith("Mailchimp read failed"))) {
         throw error;
       }
@@ -274,14 +276,14 @@ async function transactionalPost(
   client: MailchimpClient,
   path: string,
   payload: UnknownRecord = {},
-  remainingMs?: number,
+  options?: RequestOptions,
 ): Promise<unknown> {
   const url = new URL(path.replace(/^\//u, ""), `${client.transactionalBaseUrl.replace(/\/$/u, "")}/`);
   return await providerFetchJson(client, url, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({ key: client.transactionalApiKey, ...payload }),
-  }, remainingMs);
+  }, options);
 }
 
 function requireClient(ctx: Pick<DefinedAdapterContext<MailchimpClient>, "client">): MailchimpClient {
@@ -788,19 +790,23 @@ async function exportTransactionalHistory(
   const bounds = exportDateBounds(since, to);
   const checkpointPath = exportCheckpointPath(client, bounds);
   const startExport = async (): Promise<ExportCheckpoint> => {
-    const started = asRecord(await transactionalPost(client, "/exports/activity.json", bounds));
+    // Mailchimp may have created the job even if its response never reaches us.
+    const started = asRecord(await transactionalPost(client, "/exports/activity.json", bounds, { maxRetries: 0 }));
     const exportId = textValue(started.id);
     if (!exportId) throw new Error("Mailchimp Transactional export did not return an id");
     const checkpoint = { export_id: exportId, since: bounds.date_from, to: bounds.date_to };
     writeExportCheckpoint(checkpointPath, checkpoint);
     return checkpoint;
   };
+  const readStatus = async (id: string, remainingMs?: number) =>
+    asRecord(await transactionalPost(client, "/exports/info.json", { id }, { remainingMs }));
   let checkpoint = readExportCheckpoint(checkpointPath);
+  let info: UnknownRecord | undefined;
   if (checkpoint) {
     // A checkpointed export the provider no longer knows (expired or purged) would
     // otherwise block this window forever; start one fresh export in its place.
     try {
-      await transactionalPost(client, "/exports/info.json", { id: checkpoint.export_id });
+      info = await readStatus(checkpoint.export_id);
     } catch (error) {
       if (!(error instanceof Error && error.message.includes("Unknown_Export"))) throw error;
       unlinkSync(checkpointPath);
@@ -820,18 +826,18 @@ async function exportTransactionalHistory(
     60_000,
   );
   const deadline = Date.now() + waitMs;
-  let info: UnknownRecord = {};
   for (;;) {
+    if (info) {
+      const state = textValue(info.state)?.toLowerCase();
+      if (state === "complete") break;
+      if (state === "error" || state === "failed") throw new Error("Mailchimp Transactional export failed");
+      await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    }
     const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    info = asRecord(await transactionalPost(client, "/exports/info.json", { id: checkpoint.export_id }, remaining));
-    const state = textValue(info.state)?.toLowerCase();
-    if (state === "complete") break;
-    if (state === "error" || state === "failed") throw new Error("Mailchimp Transactional export failed");
-    await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
-  }
-  if (textValue(info.state)?.toLowerCase() !== "complete") {
-    throw new Error(`Mailchimp Transactional export is still pending: ${checkpoint.export_id}`);
+    if (remaining <= 0) {
+      throw new Error(`Mailchimp Transactional export is still pending: ${checkpoint.export_id}`);
+    }
+    info = await readStatus(checkpoint.export_id, remaining);
   }
   const resultUrl = textValue(info.result_url);
   if (!resultUrl) throw new Error("Mailchimp Transactional export result URL is missing");

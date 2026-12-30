@@ -412,6 +412,69 @@ describe("bounded activity exports", () => {
   }
 
   it.each([
+    ["lost response", /connection reset/u],
+    ["truncated JSON", SyntaxError],
+    ["gateway error", /HTTP 502/u],
+  ] as const)("does not repeat an accepted export creation after a %s", async (failure, expected) => {
+    const { client, stub, stateDir } = await stubbedClient({ campaigns: [], messages: [] });
+    client.fetchFn = async (url, init) => {
+      const response = await fetch(url, init);
+      if (!String(url).endsWith("/exports/activity.json")) return response;
+      // The stub has already created the job. Only its reply is lost or damaged.
+      await response.text();
+      if (failure === "lost response") throw new TypeError("connection reset");
+      if (failure === "truncated JSON") return new Response('{"id":');
+      return Response.json({}, { status: 502, headers: { "retry-after": "0" } });
+    };
+
+    await expect(__test__.exportTransactionalHistory(client, since, to, vi.fn())).rejects.toThrow(expected);
+    expect(stub.calls).toEqual(["POST /api/1.0/exports/activity.json"]);
+    expect(readdirSync(stateDir)).toEqual([]);
+  });
+
+  it("waits after a pending checkpoint validation and preserves the job on timeout", async () => {
+    const { client } = await stubbedClient({ campaigns: [], messages: [] }, {
+      transactional_export_wait_ms: 50, transactional_export_poll_ms: 100,
+    });
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ id: "active" }))
+      .mockImplementation(async () => Response.json({ state: "working" }));
+    client.fetchFn = fetchFn;
+    vi.useFakeTimers();
+    try {
+      for (const attempts of [2, 1]) {
+        const pending = expect(__test__.exportTransactionalHistory(client, since, to, vi.fn()))
+          .rejects.toThrow("export is still pending: active");
+        await vi.advanceTimersByTimeAsync(50);
+        await pending;
+        expect(fetchFn).toHaveBeenCalledTimes(attempts);
+        expect(String(fetchFn.mock.lastCall![0])).toMatch(/\/exports\/info\.json$/u);
+        fetchFn.mockClear();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries transient status and Marketing reads without starting another export", async () => {
+    const stubbed = await stubbedClient({ campaigns: [], messages: [] });
+    const attempts = new Map<string, number>();
+    stubbed.client.fetchFn = async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      const count = (attempts.get(path) ?? 0) + 1;
+      attempts.set(path, count);
+      if (count === 1 && (path.endsWith("/exports/info.json") || path.endsWith("/campaigns"))) {
+        return Response.json({}, { status: 503, headers: { "retry-after": "0" } });
+      }
+      return fetch(url, init);
+    };
+    await backfill(stubbed, since, to);
+    expect(attempts.get("/api/1.0/exports/activity.json")).toBe(1);
+    expect(attempts.get("/api/1.0/exports/info.json")).toBe(2);
+    expect(attempts.get("/3.0/campaigns")).toBe(2);
+  });
+
+  it.each([
     [undefined, 3],
     ["1", 3],
     ["9", 0],
@@ -747,9 +810,11 @@ describe("explicit backfill windows", () => {
       export: { pending_polls: 1 },
     }, { transactional_export_poll_ms: 10 });
     const first = await backfill(stubbed, daysAgo(40), daysAgo(20));
+    const beforeReplay = stubbed.stub.calls.length;
     const second = await backfill(stubbed, daysAgo(40), daysAgo(20));
 
     expect(ids(second)).toEqual(ids(first));
+    expect(stubbed.stub.calls.slice(beforeReplay).filter((call) => call.endsWith("/exports/info.json"))).toHaveLength(1);
     expect(stubbed.stub.calls.filter((call) => call === "POST /api/1.0/exports/activity.json")).toHaveLength(1);
     const [one, two] = receipts(stubbed.stateDir);
     expect(one?.output_digest).toBe(two?.output_digest);
