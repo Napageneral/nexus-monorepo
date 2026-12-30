@@ -67,7 +67,7 @@ const PAST_THE_FIRST_PAGE = [
 ];
 
 describe("Shopify source schedule configuration", () => {
-  it("plans without mutation and applies only an exact hash-bound family set", async () => {
+  function sourceRuntime(afterEnable: () => void = () => {}) {
     const jobs = SHOPIFY_SOURCE_FAMILIES.map((family, index) => ({
       id: `job-${index}`,
       name: sourceJobName(family),
@@ -80,7 +80,7 @@ describe("Shopify source schedule configuration", () => {
       name: sourceJobName(family),
       expression: "0 0 1 1 *",
       timezone: "UTC",
-      enabled: 0,
+      enabled: false,
     }));
     schedules.push({
       id: "foreign-schedule",
@@ -88,22 +88,20 @@ describe("Shopify source schedule configuration", () => {
       name: "another-app.critical-schedule",
       expression: "7 * * * * *",
       timezone: "UTC",
-      enabled: 1,
+      enabled: true,
     });
-    let failingJobId = "";
     const jobsUpdate = vi.fn(async (input: Record<string, unknown>) => {
-      if (input.id === failingJobId) {
-        throw new Error("injected job update failure");
-      }
       const row = jobs.find((entry) => entry.id === input.id)!;
       row.config_json = String(input.config_json);
       return { payload: { job: row } };
     });
+    const schedulesById = new Map(schedules.map((row) => [row.id, row]));
     const schedulesUpdate = vi.fn(async (input: Record<string, unknown>) => {
-      const row = schedules.find((entry) => entry.id === input.id)!;
+      const row = schedulesById.get(String(input.id))!;
       if (input.expression !== undefined) row.expression = String(input.expression);
       if (input.timezone !== undefined) row.timezone = String(input.timezone);
-      if (input.enabled !== undefined) row.enabled = input.enabled === true ? 1 : 0;
+      if (input.enabled !== undefined) row.enabled = input.enabled === true;
+      if (input.enabled === true) afterEnable();
       return { payload: { schedule: row } };
     });
     const nex = {
@@ -113,6 +111,11 @@ describe("Shopify source schedule configuration", () => {
         update: schedulesUpdate,
       },
     };
+    return { jobs, schedules, jobsUpdate, schedulesUpdate, nex };
+  }
+
+  it("plans without mutation and applies only an exact hash-bound family set", async () => {
+    const { jobs, schedules, jobsUpdate, schedulesUpdate, nex } = sourceRuntime();
     const enabledFamilies = ["orders.delta", "customers.delta", "inventory.hot"];
     const planned = (await configureShopifySourceSchedules({
       params: { mode: "plan", connection_id: "shopify-primary", enabled_families: enabledFamilies },
@@ -161,10 +164,10 @@ describe("Shopify source schedule configuration", () => {
     expect(schedulesUpdate).not.toHaveBeenCalledWith(
       expect.objectContaining({ id: "foreign-schedule" }),
     );
-    expect(schedules.find((row) => row.id === "foreign-schedule")?.enabled).toBe(1);
+    expect(schedules.find((row) => row.id === "foreign-schedule")?.enabled).toBe(true);
     expect(
       schedules
-        .filter((row) => row.enabled === 1 && row.id !== "foreign-schedule")
+        .filter((row) => row.enabled === true && row.id !== "foreign-schedule")
         .map((row) => row.name)
         .sort(),
     ).toEqual(enabledFamilies.map(sourceJobName).sort());
@@ -172,7 +175,7 @@ describe("Shopify source schedule configuration", () => {
       true,
     );
 
-    failingJobId = "job-5";
+    jobsUpdate.mockRejectedValueOnce(new Error("injected job update failure"));
     await expect(
       configureShopifySourceSchedules({
         params: {
@@ -186,9 +189,89 @@ describe("Shopify source schedule configuration", () => {
       } as never),
     ).rejects.toThrow("injected job update failure");
     expect(
-      schedules.filter((row) => row.id !== "foreign-schedule").every((row) => row.enabled === 0),
+      schedules.filter((row) => row.id !== "foreign-schedule").every((row) => row.enabled === false),
     ).toBe(true);
-    expect(schedules.find((row) => row.id === "foreign-schedule")?.enabled).toBe(1);
+    expect(schedules.find((row) => row.id === "foreign-schedule")?.enabled).toBe(true);
+  });
+
+  async function applyOrders(nex: ReturnType<typeof sourceRuntime>["nex"]) {
+    const params = { connection_id: "shopify-primary", enabled_families: ["orders.delta"] };
+    const plan = await configureShopifySourceSchedules({
+      params: { mode: "plan", ...params }, nex,
+    } as never) as Record<string, unknown>;
+
+    return configureShopifySourceSchedules({
+      params: {
+        mode: "apply",
+        ...params,
+        expected_plan_sha256: plan.plan_sha256,
+        confirmation: "CONFIGURE_MOONSLEEP_SHOPIFY_SOURCE_SCHEDULES",
+      },
+      nex,
+    } as never);
+  }
+
+  it("refuses a numeric schedule format before disabling existing work", async () => {
+    const { nex, schedules, jobsUpdate, schedulesUpdate } = sourceRuntime();
+    Object.assign(schedules[0]!, { enabled: 1 });
+    await expect(applyOrders(nex)).rejects.toThrow("boolean enabled flag");
+    expect(jobsUpdate).not.toHaveBeenCalled();
+    expect(schedulesUpdate).not.toHaveBeenCalled();
+  });
+
+  const drift: Array<[string, (runtime: ReturnType<typeof sourceRuntime>) => void]> = [
+    ["rebound schedule", ({ schedules }) => { schedules[0]!.job_definition_id = "foreign-job"; }],
+    ["changed schedule ID", ({ schedules }) => { schedules[0]!.id = "replacement"; }],
+    ["replacement schedule", ({ schedules }) => {
+      schedules[0] = { ...schedules[0]!, id: "replacement" };
+    }],
+    ["replacement job and link", ({ jobs, schedules }) => {
+      jobs[0]!.id = schedules[0]!.job_definition_id = "replacement";
+    }],
+    ["inactive job", ({ jobs }) => { jobs[0]!.status = "inactive"; }],
+    ["wrong configuration", ({ jobs }) => { jobs[0]!.config_json = "{}"; }],
+    ["wrong cron", ({ schedules }) => { schedules[0]!.expression = "* * * * *"; }],
+    ["wrong timezone", ({ schedules }) => { schedules[0]!.timezone = "America/Chicago"; }],
+    ["duplicate job", ({ jobs }) => { jobs.push({ ...jobs[0]!, id: "replacement" }); }],
+    ["duplicate schedule", ({ schedules }) => {
+      schedules.push({ ...schedules[0]!, id: "replacement" });
+    }],
+    ["absent disabled flag", ({ schedules }) => { Reflect.deleteProperty(schedules[1]!, "enabled"); }],
+    ["numeric enabled flag", ({ schedules }) => { Object.assign(schedules[0]!, { enabled: 1 }); }],
+    ["invalid disabled flag", ({ schedules }) => { Object.assign(schedules[1]!, { enabled: "false" }); }],
+    ["failed final list", ({ nex }) => {
+      nex.schedules.list.mockRejectedValueOnce(new Error("final list failed"));
+    }],
+  ];
+
+  it.each(drift)("disables only the bound schedules after %s", async (_, change) => {
+    const runtime = sourceRuntime(() => change(runtime));
+    const { nex, schedules, schedulesUpdate } = runtime;
+    const originals = schedules.slice(0, -1);
+    const ids = originals.map((row) => row.id).sort();
+    await expect(applyOrders(nex)).rejects.toThrow(/exact readback|missing or duplicated|final list failed/);
+
+    expect(schedulesUpdate).toHaveBeenCalledWith({ id: "schedule-0", enabled: true });
+    const rollback = schedulesUpdate.mock.calls.slice(-ids.length).map(([input]) => input);
+    expect(rollback.map((input) => input.id).sort()).toEqual(ids);
+    expect(originals.every((row) => row.enabled === false)).toBe(true);
+    expect(schedules.find((row) => row.id === "foreign-schedule")?.enabled).toBe(true);
+    expect(schedulesUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ id: "replacement" }));
+  });
+
+  it("surfaces a rejected disable response and still disables the other schedules", async () => {
+    const { nex, schedules, schedulesUpdate } = sourceRuntime(() => {
+      nex.schedules.list.mockRejectedValueOnce(new Error("final list failed"));
+      schedulesUpdate.mockResolvedValueOnce({
+        ok: false, error: { message: "schedule disable refused" },
+      } as never);
+    });
+    await expect(applyOrders(nex)).rejects.toMatchObject({
+      message: expect.stringContaining("disable rollback failed: schedule disable refused"),
+      cause: expect.objectContaining({ message: "final list failed" }),
+    });
+    expect(schedules[0]!.enabled).toBe(false);
+    expect(schedules.at(-1)!.enabled).toBe(true);
   });
 
   it("configures source schedules that newer definitions pushed past the first page", async () => {
@@ -209,7 +292,7 @@ describe("Shopify source schedule configuration", () => {
         name: sourceJobName(family),
         expression: "0 0 1 1 *",
         timezone: "UTC",
-        enabled: 0,
+        enabled: false,
       })),
       ...foreign.map((job) => ({
         id: job.id.replace("job", "schedule"),
@@ -217,7 +300,7 @@ describe("Shopify source schedule configuration", () => {
         name: job.name,
         expression: "0 * * * * *",
         timezone: "UTC",
-        enabled: 1,
+        enabled: true,
         internal: job.internal,
       })),
     ];
@@ -243,7 +326,7 @@ describe("Shopify source schedule configuration", () => {
             row.timezone = String(input.timezone);
           }
           if (input.enabled !== undefined) {
-            row.enabled = input.enabled === true ? 1 : 0;
+            row.enabled = input.enabled === true;
           }
           return { payload: { schedule: row } };
         }),
@@ -268,7 +351,7 @@ describe("Shopify source schedule configuration", () => {
     ).resolves.toMatchObject({ state: "applied" });
     expect(
       schedules
-        .filter((row) => row.enabled === 1 && !String(row.id).startsWith("foreign"))
+        .filter((row) => row.enabled === true && !String(row.id).startsWith("foreign"))
         .map((row) => row.name),
     ).toEqual([sourceJobName("orders.delta")]);
     // The binding read and the exact readback both paged past a short first page.
@@ -283,7 +366,7 @@ describe("Shopify source schedule configuration", () => {
   });
 });
 describe("Shopify durable projection configuration", () => {
-  it("plans without mutation and atomically enables exact customer and commerce subscriptions", async () => {
+  function projectionRuntime(afterEnable: () => void = () => {}) {
     const jobs = [
       {
         id: "job-customer",
@@ -302,35 +385,34 @@ describe("Shopify durable projection configuration", () => {
         job_definition_id: "job-customer",
         event_type: "record.ingested",
         match_json: JSON.stringify({ platform: "shopify", container_id: "customer" }),
-        enabled: 0,
+        enabled: false,
       },
       {
         id: "sub-order",
         job_definition_id: "job-commerce",
         event_type: "record.ingested",
         match_json: JSON.stringify({ platform: "shopify", container_id: "order" }),
-        enabled: 0,
+        enabled: false,
       },
       {
         id: "sub-line",
         job_definition_id: "job-commerce",
         event_type: "record.ingested",
         match_json: JSON.stringify({ platform: "shopify", container_id: "line_item" }),
-        enabled: 0,
+        enabled: false,
       },
     ];
-    let failSubscription = "";
+    const jobsById = new Map(jobs.map((row) => [row.id, row]));
+    const subscriptionsById = new Map(subscriptions.map((row) => [row.id, row]));
     const jobsUpdate = vi.fn(async (input: Record<string, unknown>) => {
-      const row = jobs.find((entry) => entry.id === input.id)!;
+      const row = jobsById.get(String(input.id))!;
       row.status = String(input.status);
       return { payload: { job: row } };
     });
     const subscriptionsUpdate = vi.fn(async (input: Record<string, unknown>) => {
-      if (input.id === failSubscription && input.enabled === true) {
-        throw new Error("injected subscription update failure");
-      }
-      const row = subscriptions.find((entry) => entry.id === input.id)!;
-      row.enabled = input.enabled === true ? 1 : 0;
+      const row = subscriptionsById.get(String(input.id))!;
+      row.enabled = input.enabled === true;
+      if (input.id === "sub-line" && row.enabled) afterEnable();
       return { payload: { subscription: row } };
     });
     const nex = {
@@ -349,6 +431,14 @@ describe("Shopify durable projection configuration", () => {
       },
     };
 
+    return { jobs, subscriptions, jobsUpdate, subscriptionsUpdate, nex };
+  }
+
+  it("plans without mutation and atomically enables exact customer and commerce subscriptions", async () => {
+    let failSubscription = false;
+    const { jobs, subscriptions, jobsUpdate, subscriptionsUpdate, nex } = projectionRuntime(() => {
+      if (failSubscription) throw new Error("injected subscription update failure");
+    });
     const planned = (await configureShopifyProjections({
       params: {
         mode: "plan",
@@ -365,7 +455,7 @@ describe("Shopify durable projection configuration", () => {
     expect(jobsUpdate).not.toHaveBeenCalled();
     expect(subscriptionsUpdate).not.toHaveBeenCalled();
 
-    await configureShopifyProjections({
+    const applied = await configureShopifyProjections({
       params: {
         mode: "apply",
         enabled_projections: ["customer_identity", "order_commerce"],
@@ -374,10 +464,11 @@ describe("Shopify durable projection configuration", () => {
       },
       nex,
     } as never);
+    expect(applied).toMatchObject({ state: "applied", plan_sha256: planned.plan_sha256 });
     expect(jobs.every((row) => row.status === "active")).toBe(true);
-    expect(subscriptions.every((row) => row.enabled === 1)).toBe(true);
+    expect(subscriptions.every((row) => row.enabled === true)).toBe(true);
 
-    failSubscription = "sub-line";
+    failSubscription = true;
     await expect(
       configureShopifyProjections({
         params: {
@@ -390,7 +481,96 @@ describe("Shopify durable projection configuration", () => {
       } as never),
     ).rejects.toThrow("injected subscription update failure");
     expect(jobs.every((row) => row.status === "inactive")).toBe(true);
-    expect(subscriptions.every((row) => row.enabled === 0)).toBe(true);
+    expect(subscriptions.every((row) => row.enabled === false)).toBe(true);
+  });
+
+  async function applyCommerce(nex: ReturnType<typeof projectionRuntime>["nex"]) {
+    const params = { enabled_projections: ["order_commerce"] };
+    const plan = await configureShopifyProjections({
+      params: { mode: "plan", ...params }, nex,
+    } as never) as Record<string, unknown>;
+    return configureShopifyProjections({
+      params: {
+        mode: "apply",
+        ...params,
+        expected_plan_sha256: plan.plan_sha256,
+        confirmation: "CONFIGURE_MOONSLEEP_SHOPIFY_PROJECTIONS",
+      },
+      nex,
+    } as never);
+  }
+
+  const drift: Array<[string, (runtime: ReturnType<typeof projectionRuntime>) => void]> = [
+    ["changed subscription ID", ({ subscriptions }) => { subscriptions[1]!.id = "replacement"; }],
+    ["replacement subscription", ({ subscriptions }) => {
+      subscriptions[1] = { ...subscriptions[1]!, id: "replacement" };
+    }],
+    ["changed filter", ({ subscriptions }) => { subscriptions[1]!.match_json = "{}"; }],
+    ["swapped filters", ({ subscriptions }) => {
+      const [, order, line] = subscriptions;
+      [order!.match_json, line!.match_json] = [line!.match_json, order!.match_json];
+    }],
+    ["duplicate ID", ({ subscriptions }) => { subscriptions[1]!.id = "sub-line"; }],
+    ["wrong event", ({ subscriptions }) => { subscriptions[1]!.event_type = "other"; }],
+    ["wrong job in filtered list", ({ nex, subscriptions }) => {
+      nex.events.subscriptions.list.mockResolvedValueOnce({
+        payload: { subscriptions: [{ ...subscriptions[0]!, job_definition_id: "foreign" }] },
+      });
+    }],
+    ["replacement job", ({ jobs }) => { jobs[1]!.id = "replacement"; }],
+    ["duplicate job", ({ jobs }) => { jobs.push({ ...jobs[1]!, id: "replacement" }); }],
+    ["unknown inactive status", ({ jobs }) => { jobs[0]!.status = "paused"; }],
+    ["missing disabled flag", ({ subscriptions }) => {
+      Reflect.deleteProperty(subscriptions[0]!, "enabled");
+    }],
+    ["numeric enabled flag", ({ subscriptions }) => { Object.assign(subscriptions[1]!, { enabled: 1 }); }],
+    ["failed final list", ({ nex }) => {
+      nex.events.subscriptions.list.mockRejectedValueOnce(new Error("final list failed"));
+    }],
+  ];
+
+  it.each(drift)("disables only the bound projections after %s", async (_, change) => {
+    const runtime = projectionRuntime(() => change(runtime));
+    const { nex, jobs, subscriptions, jobsUpdate, subscriptionsUpdate } = runtime;
+    const originals = subscriptions.slice();
+    await expect(applyCommerce(nex)).rejects.toThrow(/exact readback|missing or duplicated|final list failed/);
+
+    expect(subscriptionsUpdate).toHaveBeenCalledWith({ id: "sub-line", enabled: true });
+    expect(subscriptionsUpdate.mock.calls.slice(-3).map(([input]) => input)).toEqual([
+      { id: "sub-customer", enabled: false },
+      { id: "sub-order", enabled: false },
+      { id: "sub-line", enabled: false },
+    ]);
+    expect(jobsUpdate.mock.calls.slice(-2).map(([input]) => input)).toEqual([
+      { id: "job-customer", status: "inactive" },
+      { id: "job-commerce", status: "inactive" },
+    ]);
+    expect(jobs.slice(0, 2).every((row) => row.status === "inactive")).toBe(true);
+    expect(originals.every((row) => row.enabled === false)).toBe(true);
+    if (subscriptions[1] !== originals[1]) expect(subscriptions[1]!.enabled).toBe(true);
+    expect(jobsUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ id: "replacement" }));
+    expect(subscriptionsUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ id: "replacement" }));
+  });
+
+  it("refuses a numeric subscription format before disabling existing work", async () => {
+    const { nex, subscriptions, jobsUpdate, subscriptionsUpdate } = projectionRuntime();
+    Object.assign(subscriptions[1]!, { enabled: 0 });
+    await expect(applyCommerce(nex)).rejects.toThrow("boolean enabled flag");
+    expect(jobsUpdate).not.toHaveBeenCalled();
+    expect(subscriptionsUpdate).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a disable failure with the readback cause and continues rollback", async () => {
+    const { nex, subscriptionsUpdate, subscriptions, jobs } = projectionRuntime(() => {
+      nex.jobs.list.mockRejectedValueOnce(new Error("final jobs list failed"));
+      subscriptionsUpdate.mockRejectedValueOnce(new Error("subscription disable refused"));
+    });
+    await expect(applyCommerce(nex)).rejects.toMatchObject({
+      message: expect.stringContaining("disable rollback failed: subscription disable refused"),
+      cause: expect.objectContaining({ message: "final jobs list failed" }),
+    });
+    expect(jobs.every((row) => row.status === "inactive")).toBe(true);
+    expect(subscriptions.every((row) => row.enabled === false)).toBe(true);
   });
 
   it("rejects drifted subscriptions before mutating jobs", async () => {
@@ -423,7 +603,7 @@ describe("Shopify durable projection configuration", () => {
                         job_definition_id: "job-customer",
                         event_type: "record.ingested",
                         match_json: JSON.stringify({ platform: "shopify" }),
-                        enabled: 0,
+                        enabled: false,
                       },
                     ]
                   : [],
@@ -470,7 +650,7 @@ describe("Shopify durable projection configuration", () => {
       job_definition_id: jobDefinitionId,
       event_type: "record.ingested",
       match_json: JSON.stringify({ platform: "shopify", container_id: containerId }),
-      enabled: 0,
+      enabled: false,
     }));
     const jobsList = runtimeList("jobs", jobs);
     const nex = {
@@ -493,7 +673,7 @@ describe("Shopify durable projection configuration", () => {
           })),
           update: vi.fn(async (input: Record<string, unknown>) => {
             const row = subscriptions.find((entry) => entry.id === input.id)!;
-            row.enabled = input.enabled === true ? 1 : 0;
+            row.enabled = input.enabled === true;
             return { payload: { subscription: row } };
           }),
         },
@@ -516,7 +696,7 @@ describe("Shopify durable projection configuration", () => {
       } as never),
     ).resolves.toMatchObject({ state: "applied" });
     expect(jobs.slice(0, 2).map((row) => row.status)).toEqual(["inactive", "active"]);
-    expect(subscriptions.map((row) => row.enabled)).toEqual([0, 1, 1]);
+    expect(subscriptions.map((row) => row.enabled)).toEqual([false, true, true]);
     expect(jobsList.mock.calls.map((call) => call[0])).toEqual([
       ...PAST_THE_FIRST_PAGE,
       ...PAST_THE_FIRST_PAGE,

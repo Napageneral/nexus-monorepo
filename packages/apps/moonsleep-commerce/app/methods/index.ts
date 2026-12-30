@@ -152,8 +152,8 @@ function requireShopifyObservation(value: unknown, family: string): RuntimeRow |
   };
 }
 
-function uniqueJob(jobs: RuntimeRow[], name: string, label: string) {
-  const matches = jobs.filter((job) => asString(job.name) === name);
+function uniqueNamedRow(rows: RuntimeRow[], name: string, label: string) {
+  const matches = rows.filter((row) => asString(row.name) === name);
   if (matches.length !== 1) {
     throw new Error(`${label} is missing or duplicated`);
   }
@@ -458,7 +458,7 @@ export const triggerShopifySource: NexAppMethodHandler = async (ctx) => {
   if (reissueOf && !observation) {
     throw new Error("reissue_of requires an observation");
   }
-  const job = uniqueJob(await listJobs(ctx), jobName, "Shopify source job");
+  const job = uniqueNamedRow(await listJobs(ctx), jobName, "Shopify source job");
   if (asString(job.status) !== "active") {
     throw new Error("Shopify source job is not active for manual invocation");
   }
@@ -535,6 +535,19 @@ function withPlanDigest<T extends object>(plan: T) {
   };
 }
 
+function configurationId(row: RuntimeRow, label: string): string {
+  const id = asString(row.id);
+  if (!id || row.id !== id) throw new Error(`${label} is missing a valid id`);
+  return id;
+}
+
+// Refuse an incompatible list format before disabling any existing work.
+function requireBooleanEnabled(row: RuntimeRow, label: string) {
+  if (typeof row.enabled !== "boolean") {
+    throw new Error(`${label} must have a boolean enabled flag`);
+  }
+}
+
 async function rollback(actions: Array<() => Promise<unknown>>, label: string, cause: unknown): Promise<never> {
   const errors: string[] = [];
   for (const action of actions) {
@@ -599,68 +612,65 @@ export const configureShopifySourceSchedules: NexAppMethodHandler = async (ctx) 
   const schedules = await listSchedules(ctx);
 
   const bound = plan.schedules.map((target) => {
-    const job = uniqueJob(jobs, target.job_name, `Shopify source job ${target.family}`);
-    const jobId = asString(job.id);
-    if (!jobId || asString(job.status) !== "active") {
-      throw new Error(`Shopify source job ${target.family} is not active`);
+    const jobLabel = `Shopify source job ${target.family}`;
+    const scheduleLabel = `Shopify source schedule ${target.family}`;
+    const job = uniqueNamedRow(jobs, target.job_name, jobLabel);
+    const jobId = configurationId(job, jobLabel);
+    if (job.status !== "active") {
+      throw new Error(`${jobLabel} is not active`);
     }
-    const scheduleMatches = schedules.filter(
-      (schedule) => asString(schedule.name) === target.schedule_name,
-    );
-    if (scheduleMatches.length !== 1) {
-      throw new Error(`Shopify source schedule ${target.family} is missing or duplicated`);
+    const schedule = uniqueNamedRow(schedules, target.schedule_name, scheduleLabel);
+    const scheduleId = configurationId(schedule, scheduleLabel);
+    requireBooleanEnabled(schedule, scheduleLabel);
+    if (schedule.job_definition_id !== jobId) {
+      throw new Error(`${scheduleLabel} is bound to another job`);
     }
-    const schedule = scheduleMatches[0]!;
-    if (asString(schedule.job_definition_id) !== jobId) {
-      throw new Error(`Shopify source schedule ${target.family} is bound to another job`);
-    }
-    return { target, job, schedule };
+    const config = JSON.stringify({ family: target.family, connection_id: connectionId });
+    return { target, jobId, scheduleId, config };
   });
-  const disable = bound.map(({ schedule }) =>
-    () => ctx.nex.schedules.update({ id: asString(schedule.id), enabled: false }),
+  const disable = bound.map(({ scheduleId }) =>
+    async () => unwrapPayload(await ctx.nex.schedules.update({ id: scheduleId, enabled: false })),
   );
 
   try {
-    // Disable only this app's exact source schedules first. A failed
-    // reconfiguration can leave updated job metadata, but it can never leave a
-    // partially activated family set or mutate another package's schedule.
+    // Job metadata can change even if activation fails. Only disable the schedules we bound.
     for (const action of disable) await action();
-    for (const { target, job, schedule } of bound) {
-      await ctx.nex.jobs.update({
-        id: asString(job.id),
-        config_json: JSON.stringify({ family: target.family, connection_id: connectionId }),
-      });
-      await ctx.nex.schedules.update({
-        id: asString(schedule.id),
+    for (const { target, jobId, scheduleId, config } of bound) {
+      unwrapPayload(await ctx.nex.jobs.update({ id: jobId, config_json: config }));
+      unwrapPayload(await ctx.nex.schedules.update({
+        id: scheduleId,
         expression: target.expression,
         timezone: target.timezone,
         enabled: false,
-      });
+      }));
     }
-    for (const { target, schedule } of bound) {
+    for (const { target, scheduleId } of bound) {
       if (!target.enabled) continue;
-      await ctx.nex.schedules.update({ id: asString(schedule.id), enabled: true });
+      unwrapPayload(await ctx.nex.schedules.update({ id: scheduleId, enabled: true }));
+    }
+
+    const jobRows = await listJobs(ctx);
+    const scheduleRows = await listSchedules(ctx);
+    for (const { target, jobId, scheduleId, config } of bound) {
+      const job = uniqueNamedRow(jobRows, target.job_name, `Shopify source job ${target.family}`);
+      const schedule = uniqueNamedRow(
+        scheduleRows, target.schedule_name, `Shopify source schedule ${target.family}`,
+      );
+      if (
+        job.id !== jobId ||
+        job.status !== "active" ||
+        job.config_json !== config ||
+        schedule.id !== scheduleId ||
+        schedule.job_definition_id !== jobId ||
+        schedule.expression !== target.expression ||
+        schedule.timezone !== target.timezone ||
+        schedule.enabled !== target.enabled
+      ) {
+        throw new Error(`Shopify source schedule ${target.family} failed exact readback`);
+      }
     }
   } catch (error) {
     return rollback(disable, "source schedule", error);
-  }
-
-  const jobRows = await listJobs(ctx);
-  const scheduleRows = await listSchedules(ctx);
-  for (const target of plan.schedules) {
-    const job = jobRows.find((entry) => asString(entry.name) === target.job_name);
-    const schedule = scheduleRows.find((entry) => asString(entry.name) === target.schedule_name);
-    if (
-      !job ||
-      asString(job.config_json) !==
-        JSON.stringify({ family: target.family, connection_id: connectionId }) ||
-      !schedule ||
-      asString(schedule.expression) !== target.expression ||
-      asString(schedule.timezone) !== target.timezone ||
-      (schedule.enabled === true || schedule.enabled === 1) !== target.enabled
-    ) {
-      throw new Error(`Shopify source schedule ${target.family} failed exact readback`);
-    }
   }
   return { state: "applied", ...plan };
 };
@@ -717,68 +727,79 @@ export const configureShopifyProjections: NexAppMethodHandler = async (ctx) => {
   }
 
   const jobs = await listJobs(ctx);
-  const bound: Array<{
-    projection: ShopifyProjection;
-    job: RuntimeRow;
-    subscriptions: RuntimeRow[];
-  }> = [];
+  const bound = [];
   for (const target of plan.projections) {
-    const job = uniqueJob(jobs, target.job_name, `Shopify projection ${target.projection} job`);
-    const jobId = asString(job.id);
-    if (!jobId) {
-      throw new Error(`Shopify projection ${target.projection} job is missing its id`);
-    }
+    const label = `Shopify projection ${target.projection}`;
+    const job = uniqueNamedRow(jobs, target.job_name, `${label} job`);
+    const jobId = configurationId(job, `${label} job`);
     const subscriptions = await projectionSubscriptions(ctx, jobId);
-    const expectedMatches = target.matches.map((match) => JSON.stringify(match)).sort();
-    const actualMatches = subscriptions.map((row) => asString(row.match_json)).sort();
-    if (
-      subscriptions.length !== expectedMatches.length ||
-      actualMatches.some((value, index) => value !== expectedMatches[index])
-    ) {
-      throw new Error(`Shopify projection ${target.projection} subscription contract drifted`);
+    // Bind each expected rule to its own ID before any updates can mutate the listed rows.
+    const remaining = new Set(target.matches.map((match) => JSON.stringify(match)));
+    const matches = new Map<string, string>();
+    for (const row of subscriptions) {
+      const id = configurationId(row, `${label} subscription`);
+      if (
+        matches.has(id) ||
+        row.job_definition_id !== jobId ||
+        row.event_type !== "record.ingested" ||
+        typeof row.match_json !== "string" ||
+        !remaining.has(row.match_json)
+      ) {
+        throw new Error(`${label} subscription contract drifted`);
+      }
+      requireBooleanEnabled(row, `${label} subscription`);
+      matches.set(id, row.match_json);
+      remaining.delete(row.match_json);
     }
-    bound.push({ projection: target.projection, job, subscriptions });
+    if (remaining.size) {
+      throw new Error(`${label} subscription contract drifted`);
+    }
+    bound.push({ target, jobId, matches });
   }
 
-  const disable = bound.flatMap(({ job, subscriptions }) => [
-    ...subscriptions.map((subscription) => () =>
-      ctx.nex.events.subscriptions.update({ id: asString(subscription.id), enabled: false }),
+  const disable = bound.flatMap(({ jobId, matches }) => [
+    ...Array.from(matches.keys(), (id) => async () =>
+      unwrapPayload(await ctx.nex.events.subscriptions.update({ id, enabled: false })),
     ),
-    () => ctx.nex.jobs.update({ id: asString(job.id), status: "inactive" }),
+    async () => unwrapPayload(await ctx.nex.jobs.update({ id: jobId, status: "inactive" })),
   ]);
   try {
     for (const action of disable) await action();
-    for (const target of bound.filter((entry) => enabledProjections.includes(entry.projection))) {
-      await ctx.nex.jobs.update({ id: asString(target.job.id), status: "active" });
-      for (const subscription of target.subscriptions) {
-        await ctx.nex.events.subscriptions.update({
-          id: asString(subscription.id),
-          enabled: true,
-        });
+    for (const { target, jobId, matches } of bound) {
+      if (!target.enabled) continue;
+      unwrapPayload(await ctx.nex.jobs.update({ id: jobId, status: "active" }));
+      for (const id of matches.keys()) {
+        unwrapPayload(await ctx.nex.events.subscriptions.update({ id, enabled: true }));
+      }
+    }
+
+    const jobRows = await listJobs(ctx);
+    for (const { target, jobId, matches } of bound) {
+      const label = `Shopify projection ${target.projection}`;
+      const job = uniqueNamedRow(jobRows, target.job_name, `${label} job`);
+      if (job.id !== jobId || job.status !== (target.enabled ? "active" : "inactive")) {
+        throw new Error(`${label} job failed exact readback`);
+      }
+      const subscriptions = await projectionSubscriptions(ctx, jobId);
+      const byId = new Map(subscriptions.map((row) => [row.id, row]));
+      if (subscriptions.length !== matches.size) {
+        throw new Error(`${label} subscriptions failed exact readback`);
+      }
+      for (const [id, match] of matches) {
+        const row = byId.get(id);
+        if (
+          !row ||
+          row.job_definition_id !== jobId ||
+          row.event_type !== "record.ingested" ||
+          row.match_json !== match ||
+          row.enabled !== target.enabled
+        ) {
+          throw new Error(`${label} subscriptions failed exact readback`);
+        }
       }
     }
   } catch (error) {
     return rollback(disable, "projection", error);
-  }
-
-  const jobRows = await listJobs(ctx);
-  for (const target of plan.projections) {
-    const enabled = target.enabled;
-    const job = jobRows.find((row) => asString(row.name) === target.job_name);
-    if (!job || (asString(job.status) === "active") !== enabled) {
-      throw new Error(`Shopify projection ${target.projection} job failed exact readback`);
-    }
-    const subscriptions = await projectionSubscriptions(ctx, asString(job.id));
-    if (
-      subscriptions.length !== target.matches.length ||
-      subscriptions.some(
-        (subscription) => (subscription.enabled === true || subscription.enabled === 1) !== enabled,
-      )
-    ) {
-      throw new Error(
-        `Shopify projection ${target.projection} subscriptions failed exact readback`,
-      );
-    }
   }
   return { state: "applied", ...plan };
 };
