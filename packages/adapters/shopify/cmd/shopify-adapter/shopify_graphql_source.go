@@ -111,17 +111,26 @@ func inSourceWindow(value string, since, through time.Time) bool {
 
 func sourceRecords[Edge, Node any](
 	state *shopifyState, request shopifySourceRequest, since, through time.Time,
-	edges []Edge, unpack func(Edge) (Node, string, string),
+	edges []Edge, pageInfo shopifyGraphQLPageInfo, unpack func(Edge) (Node, string, string),
 	build func(*shopifyState, Node, shopifySourceRequest) nexadapter.AdapterInboundRecord,
-) []nexadapter.AdapterInboundRecord {
+) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
 	records := make([]nexadapter.AdapterInboundRecord, 0, len(edges))
-	for _, edge := range edges {
+	for i, edge := range edges {
 		node, id, updatedAt := unpack(edge)
-		if strings.TrimSpace(id) != "" && inSourceWindow(updatedAt, since, through) {
-			records = append(records, build(state, node, request))
+		// A null edge or missing node also decodes to a zero-value node.
+		if strings.TrimSpace(id) == "" {
+			return nil, "", false, fmt.Errorf("Shopify %s edges[%d].node.id is missing or blank", request.Request["operation"], i)
 		}
+		updated := parseShopifyUpdatedAt(updatedAt)
+		if updated.IsZero() {
+			return nil, "", false, fmt.Errorf("Shopify %s edges[%d].node.updatedAt is missing or invalid", request.Request["operation"], i)
+		}
+		if !updated.After(since) || updated.After(through) {
+			continue
+		}
+		records = append(records, build(state, node, request))
 	}
-	return records
+	return sourcePageResult(records, pageInfo)
 }
 
 func captureShopifyProductsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
@@ -132,11 +141,10 @@ func captureShopifyProductsPage(ctx context.Context, state *shopifyState, since,
 		return nil, "", false, err
 	}
 	request := sourceGraphQLRequest(state, "SourceProducts", since, through, after, true)
-	records := sourceRecords(state, request, since, through, connection.Edges,
+	return sourceRecords(state, request, since, through, connection.Edges, connection.PageInfo,
 		func(edge shopifyProductEdge) (shopifyGraphQLProduct, string, string) {
 			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
 		}, buildProductRecord)
-	return sourcePageResult(records, connection.PageInfo)
 }
 
 func captureShopifyCollectionsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
@@ -146,11 +154,10 @@ func captureShopifyCollectionsPage(ctx context.Context, state *shopifyState, sin
 		return nil, "", false, err
 	}
 	request := sourceGraphQLRequest(state, "SourceCollections", since, through, after, true)
-	records := sourceRecords(state, request, since, through, connection.Edges,
+	return sourceRecords(state, request, since, through, connection.Edges, connection.PageInfo,
 		func(edge shopifyCollectionEdge) (shopifyGraphQLCollection, string, string) {
 			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
 		}, buildCollectionRecord)
-	return sourcePageResult(records, connection.PageInfo)
 }
 
 func captureShopifyFulfillmentsPage(ctx context.Context, state *shopifyState, since, through time.Time, after string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
@@ -162,11 +169,10 @@ func captureShopifyFulfillmentsPage(ctx context.Context, state *shopifyState, si
 	}
 	request := sourceGraphQLRequest(state, "SourceFulfillments", since, through, after, false)
 	request.Request["query"] = query
-	records := sourceRecords(state, request, since, through, connection.Edges,
+	return sourceRecords(state, request, since, through, connection.Edges, connection.PageInfo,
 		func(edge shopifyFulfillmentOrderEdge) (shopifyGraphQLFulfillmentOrder, string, string) {
 			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
 		}, buildFulfillmentRecord)
-	return sourcePageResult(records, connection.PageInfo)
 }
 
 type discountSourceCursor struct {
@@ -267,9 +273,8 @@ func captureShopifyMarketingPage(ctx context.Context, state *shopifyState, since
 	}
 	request := sourceGraphQLRequest(state, "SourceMarketing", since, through, after, false)
 	request.Request["query"] = query
-	records := sourceRecords(state, request, since, through, connection.Edges,
+	return sourceRecords(state, request, since, through, connection.Edges, connection.PageInfo,
 		func(edge shopifyMarketingActivityEdge) (shopifyGraphQLMarketingActivity, string, string) {
 			return edge.Node, edge.Node.ID, edge.Node.UpdatedAt
 		}, buildMarketingRecord)
-	return sourcePageResult(records, connection.PageInfo)
 }

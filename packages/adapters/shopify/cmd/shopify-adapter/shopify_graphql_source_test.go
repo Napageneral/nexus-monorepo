@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,6 +73,73 @@ func TestGraphQLSourceFamiliesCaptureExactlyOneProviderPage(t *testing.T) {
 			if asStringForTest(records[0].Payload.Payload["provider_object_json"]) == "" {
 				t.Fatal("exact provider object is missing from record payload")
 			}
+		})
+	}
+}
+
+func TestGraphQLSourceWindow(t *testing.T) {
+	since := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	through := since.Add(2 * time.Hour)
+	for _, family := range []struct {
+		field, resource string
+		capture         func(context.Context, *shopifyState, time.Time, time.Time, string) ([]nexadapter.AdapterInboundRecord, string, bool, error)
+	}{
+		{"products", "Product", captureShopifyProductsPage},
+		{"collections", "Collection", captureShopifyCollectionsPage},
+		{"fulfillmentOrders", "FulfillmentOrder", captureShopifyFulfillmentsPage},
+		{"marketingActivities", "MarketingActivity", captureShopifyMarketingPage},
+	} {
+		t.Run(family.field, func(t *testing.T) {
+			edge := func(id int, updated time.Time) string {
+				return fmt.Sprintf(`{"node":{"id":"gid://shopify/%s/%d","updatedAt":%q}}`, family.resource, id, updated.Format(time.RFC3339Nano))
+			}
+			capture := func(t *testing.T, hasNext bool, edges ...string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
+				t.Helper()
+				body := fmt.Sprintf(`{"data":{%q:{"edges":[%s],"pageInfo":{"hasNextPage":%t,"endCursor":"next"}}}}`, family.field, strings.Join(edges, ","), hasNext)
+				state := projectionFixture(t, func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})
+				state.ConnectionID = "shopify-primary"
+				return family.capture(context.Background(), state, since, through, "previous")
+			}
+
+			valid := edge(1, since.Add(time.Hour))
+			for _, malformed := range []struct{ name, edge string }{
+				{"null edge", `null`},
+				{"missing node", `{}`},
+				{"null node", `{"node":null}`},
+				{"empty node", `{"node":{}}`},
+				{"missing id", `{"node":{"updatedAt":"2026-07-22T11:00:00Z"}}`},
+				{"blank id outside window", `{"node":{"id":"  ","updatedAt":"2026-07-22T09:00:00Z"}}`},
+				{"missing updatedAt", fmt.Sprintf(`{"node":{"id":"gid://shopify/%s/2"}}`, family.resource)},
+				{"invalid updatedAt", fmt.Sprintf(`{"node":{"id":"gid://shopify/%s/2","updatedAt":"bad"}}`, family.resource)},
+			} {
+				for _, hasNext := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/hasNextPage=%t", malformed.name, hasNext), func(t *testing.T) {
+						records, next, complete, err := capture(t, hasNext, valid, malformed.edge)
+						if err == nil || len(records) != 0 || next != "" || complete {
+							t.Fatalf("malformed page returned records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+						}
+					})
+				}
+			}
+
+			atSince, atThrough, afterThrough := edge(1, since), edge(2, through), edge(3, through.Add(time.Millisecond))
+			t.Run("boundaries", func(t *testing.T) {
+				records, next, complete, err := capture(t, false, atSince, atThrough, afterThrough)
+				if err != nil || len(records) != 1 || next != "" || !complete {
+					t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+				}
+				if got := records[0].Payload.Timestamp; got != through.UnixMilli() {
+					t.Fatalf("timestamp=%d, want through=%d", got, through.UnixMilli())
+				}
+			})
+			t.Run("all filtered", func(t *testing.T) {
+				records, next, complete, err := capture(t, true, atSince, afterThrough)
+				if err != nil || len(records) != 0 || next != "next" || complete {
+					t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+				}
+			})
 		})
 	}
 }
