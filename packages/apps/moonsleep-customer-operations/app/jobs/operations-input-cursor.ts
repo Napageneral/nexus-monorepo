@@ -79,6 +79,28 @@ export async function readPollAttachment<T>(
   }
 }
 
+function parseCursorField(
+  values: Record<string, unknown>,
+  field: "cursor_json" | "summary_json",
+): Record<string, unknown> {
+  const raw = values[field];
+  if (raw === undefined || raw === null || raw === "") return {};
+
+  // A parser error can include private cursor data. Report only the field.
+  const message = `Invalid ${field} in saved input cursor`;
+  if (typeof raw !== "string") throw new Error(message);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(message);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(message);
+  }
+  return parsed as Record<string, unknown>;
+}
+
 export async function readInputCursor(
   invoke: Invoke,
   inputs: OperationsInputsProfile,
@@ -86,18 +108,11 @@ export async function readInputCursor(
   input: string,
 ): Promise<InputCursor | null> {
   return readPollAttachment(invoke, () => inputs.cursorAttachmentId(actorEntityId, input), (values) => {
-    const parse = (text: string): Record<string, unknown> => {
-      try {
-        return asObject(JSON.parse(text || "{}"));
-      } catch {
-        return {};
-      }
-    };
     return {
       input: asString(values.input) || input,
-      cursor: parse(asString(values.cursor_json)),
+      cursor: parseCursorField(values, "cursor_json"),
       digest: asString(values.digest) || null,
-      summary: parse(asString(values.summary_json)),
+      summary: parseCursorField(values, "summary_json"),
       updated_at: asNumber(values.updated_at) ?? 0,
     };
   });

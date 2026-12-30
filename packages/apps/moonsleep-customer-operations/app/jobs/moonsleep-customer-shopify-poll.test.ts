@@ -2,6 +2,7 @@ import { mockInvoke } from "./test-runtime.js";
 import { describe, expect, it, vi } from "vitest";
 import type { JobScriptContext } from "./runtime.js";
 import { shopifyOrderEvents, shopifyOrderRow } from "./moonsleep-customer-shopify-poll.js";
+import { readMoonSleepInputCursor } from "./moonsleep-customer-input-cursor.js";
 import execute from "./index.js";
 
 const ACTOR = `entity_observed_${"b".repeat(40)}`;
@@ -193,7 +194,80 @@ function context(
   } as JobScriptContext;
 }
 
+describe("Shopify input cursor", () => {
+  function read(values: Record<string, unknown>) {
+    const invoke = mockInvoke(async () => ({ attachment: { values } }));
+    return readMoonSleepInputCursor(invoke, ACTOR, "shopify");
+  }
+
+  it.each([
+    ["missing", {}],
+    ["null", { cursor_json: null, summary_json: null }],
+    ["empty strings", { cursor_json: "", summary_json: "" }],
+    ["empty objects", { cursor_json: "{}", summary_json: "{}" }],
+  ] as const)("reads %s fields as empty objects", async (_, values) => {
+    const row = await read(values);
+    expect(row?.cursor).toEqual({});
+    expect(row?.summary).toEqual({});
+  });
+
+  it("preserves both saved objects", async () => {
+    const cursor = { after_scan_sequence: 10 };
+    const summary = { seen_keys: ["cancellation:2"], pending: [] };
+    const row = await read({
+      cursor_json: JSON.stringify(cursor),
+      summary_json: JSON.stringify(summary),
+    });
+    expect(row).toMatchObject({ cursor, summary });
+  });
+
+  it("returns null for a missing attachment", async () => {
+    const fake = shopifyFake({ records: () => [] });
+    expect(await readMoonSleepInputCursor(fake.invoke, ACTOR, "shopify")).toBeNull();
+  });
+});
+
 describe("MoonSleep customer Shopify poll", () => {
+  describe.each(["cursor_json", "summary_json"])("saved %s", (field) => {
+    it.each([
+      ["malformed JSON", "{broken"],
+      ["private malformed JSON", "{PRIVATE_not_found"],
+      ["whitespace", "   "],
+      ["JSON array", "[]"],
+      ["JSON null", "null"],
+      ["JSON number", "42"],
+      ["JSON string", '"hi"'],
+      ["JSON boolean", "false"],
+      ["raw number", 123],
+      ["raw boolean", false],
+      ["raw array", []],
+      ["raw object", { secret: "PRIVATE" }],
+    ] as const)("rejects %s before processing a cancellation", async (_, value) => {
+      const fake = shopifyFake({ records: () => [CANCELLED] });
+      const id = `${ACTOR}:input_cursor:shopify`;
+      const cursor = {
+        id,
+        revision: 7,
+        values: {
+          cursor_json: JSON.stringify({ after_scan_sequence: 10 }),
+          summary_json: JSON.stringify({ seen_keys: ["cancellation:2"] }),
+          [field]: value,
+        },
+      };
+      fake.attachments.set(id, structuredClone(cursor));
+
+      await expect(execute(context(fake.invoke))).rejects.toMatchObject({
+        message: `Invalid ${field} in saved input cursor`,
+      });
+      expect(fake.invoke.mock.calls.map(([method]) => method)).toEqual([
+        "graph.configurations.register",
+        "facets.definitions.get",
+        "facets.attachments.get",
+      ]);
+      expect(fake.attachments.get(id)).toEqual(cursor);
+    });
+  });
+
   it("keeps the original order row and accepts only finite timestamps, including zero", () => {
     const row = { ...INVOICE_PAID.metadata.row, order_id: " 3 ", name: 42, customer_email: null };
     const record = {
