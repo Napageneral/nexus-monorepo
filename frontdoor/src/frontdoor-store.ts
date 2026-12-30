@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { randomToken, tokenHash, verifyPasswordHash } from "./crypto.js";
 import type { FrontdoorConfig, Principal, TenantConfig } from "./types.js";
 
@@ -595,6 +596,14 @@ export type CreditTransactionRecord = {
   description: string;
   referenceId: string | null;
   createdAtMs: number;
+};
+
+type CreditPosting = {
+  accountId: string;
+  amountCents: number;
+  type: Exclude<CreditTransactionRecord["type"], "usage">;
+  description: string;
+  referenceId?: string;
 };
 
 export type ProductRecord = {
@@ -1268,6 +1277,9 @@ export class FrontdoorStore {
       );
       CREATE INDEX IF NOT EXISTS idx_frontdoor_billing_events_account
         ON frontdoor_billing_events(account_id);
+      CREATE INDEX IF NOT EXISTS idx_frontdoor_stripe_deposit_session
+        ON frontdoor_billing_events(json_extract(payload_json, '$.data.object.id'))
+        WHERE provider = 'stripe' AND status = 'credit_deposited';
 
       -- Server Limits
       CREATE TABLE IF NOT EXISTS frontdoor_server_limits (
@@ -1340,6 +1352,9 @@ export class FrontdoorStore {
         ON frontdoor_credit_transactions(account_id);
       CREATE INDEX IF NOT EXISTS idx_frontdoor_credit_transactions_created
         ON frontdoor_credit_transactions(created_at_ms);
+      CREATE INDEX IF NOT EXISTS idx_frontdoor_deposit_reference
+        ON frontdoor_credit_transactions(reference_id)
+        WHERE type = 'deposit';
       -- Legacy usage references can repeat. Serialize new debits in deductCredits.
       CREATE INDEX IF NOT EXISTS idx_frontdoor_usage_reference
         ON frontdoor_credit_transactions(account_id, reference_id)
@@ -4324,50 +4339,104 @@ export class FrontdoorStore {
       .run(accountId, initialBalanceCents, freeTierExpiresAtMs ?? null, now);
   }
 
-  addCredits(params: {
-    accountId: string;
-    amountCents: number;
-    type: "deposit" | "refund" | "trial_grant" | "adjustment";
-    description: string;
-    referenceId?: string;
-  }): { transactionId: string; balanceAfterCents: number } {
-    const now = nowMs();
-    const txId = `ctx-${now}-${Math.random().toString(36).slice(2, 8)}`;
-
-    this.db.exec("BEGIN");
+  #creditTransaction<T>(post: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
     try {
-      // Ensure credit record exists
-      this.initializeCredits(params.accountId);
-
-      // Update balance
-      this.db
-        .prepare(
-          `UPDATE frontdoor_account_credits SET balance_cents = balance_cents + ?, updated_at_ms = ? WHERE account_id = ?`,
-        )
-        .run(params.amountCents, now, params.accountId);
-
-      // Read new balance
-      const row = this.db
-        .prepare(`SELECT balance_cents FROM frontdoor_account_credits WHERE account_id = ?`)
-        .get(params.accountId) as { balance_cents: number };
-
-      // Insert transaction
-      this.db
-        .prepare(
-          `
-          INSERT INTO frontdoor_credit_transactions
-            (transaction_id, account_id, amount_cents, balance_after_cents, type, description, reference_id, created_at_ms)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `,
-        )
-        .run(txId, params.accountId, params.amountCents, row.balance_cents, params.type, params.description, params.referenceId ?? null, now);
-
+      const result = post();
       this.db.exec("COMMIT");
-      return { transactionId: txId, balanceAfterCents: row.balance_cents };
+      return result;
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  #postCredits(params: CreditPosting): { transactionId: string; balanceAfterCents: number } {
+    const now = nowMs();
+    const txId = `ctx-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    this.initializeCredits(params.accountId);
+    const row = this.db.prepare(`
+      UPDATE frontdoor_account_credits SET balance_cents = balance_cents + ?, updated_at_ms = ?
+      WHERE account_id = ? RETURNING balance_cents
+    `).get(params.amountCents, now, params.accountId) as { balance_cents: number };
+
+    this.db.prepare(`
+      INSERT INTO frontdoor_credit_transactions
+        (transaction_id, account_id, amount_cents, balance_after_cents, type, description, reference_id, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(txId, params.accountId, params.amountCents, row.balance_cents, params.type, params.description, params.referenceId ?? null, now);
+    return { transactionId: txId, balanceAfterCents: row.balance_cents };
+  }
+
+  addCredits(params: CreditPosting): { transactionId: string; balanceAfterCents: number } {
+    return this.#creditTransaction(() => this.#postCredits(params));
+  }
+
+  applyStripeDeposit(params: {
+    eventId: string;
+    payload: Record<string, unknown>;
+    accountId: string;
+    amountCents: number;
+    referenceId: string;
+    sessionId?: string;
+  }) {
+    const { eventId, payload, accountId, amountCents, referenceId, sessionId } = params;
+    return this.#creditTransaction(() => {
+      if (!this.getAccount(accountId)) return { error: "invalid_deposit_account" } as const;
+
+      // A signed retry may have been acknowledged as ignored_server_missing by the old handler.
+      const event = this.db.prepare(`
+        SELECT payload_json FROM frontdoor_billing_events WHERE provider = 'stripe' AND event_id = ?
+      `).get(eventId);
+      if (event && !isDeepStrictEqual(JSON.parse(String(event.payload_json)), payload)) {
+        return { error: "deposit_conflict" } as const;
+      }
+
+      // A checkout cannot switch from an intent to a session reference (or vice versa) on replay.
+      const session = sessionId && this.db.prepare(`
+        SELECT payload_json FROM frontdoor_billing_events
+        WHERE provider = 'stripe' AND status = 'credit_deposited'
+          AND json_extract(payload_json, '$.data.object.id') = ?
+        LIMIT 1
+      `).get(sessionId);
+      if (session) {
+        const priorIntent = JSON.parse(String(session.payload_json)).data.object.payment_intent;
+        const priorReference = typeof priorIntent === "string" ? priorIntent : priorIntent?.id;
+        if ((priorReference || sessionId) !== referenceId) return { error: "deposit_conflict" } as const;
+      }
+
+      // Payment references are global, even when Stripe delivers more than one event ID.
+      const prior = this.db.prepare(`
+        SELECT account_id, amount_cents, transaction_id, balance_after_cents
+        FROM frontdoor_credit_transactions WHERE type = 'deposit' AND reference_id = ?
+        ORDER BY created_at_ms, rowid LIMIT 1
+      `).get(referenceId);
+      if (prior && (prior.account_id !== accountId || prior.amount_cents !== amountCents)) {
+        return { error: "deposit_conflict" } as const;
+      }
+      const result = prior
+        ? { transactionId: prior.transaction_id, balanceAfterCents: prior.balance_after_cents }
+        : this.#postCredits({
+            accountId, amountCents, referenceId, type: "deposit",
+            description: `Stripe deposit: $${(amountCents / 100).toFixed(2)}`,
+          });
+      if (!prior) {
+        for (const server of this.getServersForAccount(accountId)) {
+          if (server.status === "suspended") this.updateServer(server.serverId, { status: "running" });
+        }
+      }
+      const now = nowMs();
+      this.db.prepare(`
+        INSERT INTO frontdoor_billing_events
+          (provider, event_id, account_id, event_type, payload_json, status, received_at_ms, processed_at_ms)
+        VALUES ('stripe', ?, ?, 'checkout.session.completed', ?, 'credit_deposited', ?, ?)
+        ON CONFLICT(provider, event_id) DO UPDATE SET
+          account_id = excluded.account_id, status = excluded.status, error_text = NULL,
+          processed_at_ms = excluded.processed_at_ms
+        WHERE frontdoor_billing_events.status != 'credit_deposited'
+      `).run(eventId, accountId, JSON.stringify(payload), now, now);
+      return { ...result, duplicate: !!prior } as const;
+    });
   }
 
   deductCredits(params: {

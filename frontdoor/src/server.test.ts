@@ -10,7 +10,7 @@ import { AddressInfo } from "node:net";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { AutoProvisionStore } from "./autoprovision-store.js";
 import type { CloudProvider } from "./cloud-provider.js";
@@ -1374,6 +1374,147 @@ describe("bounded runtime responses", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("image/png");
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  });
+});
+
+describe("Stripe credit deposits", () => {
+  async function fixture() {
+    const config = baseConfig("http://127.0.0.1");
+    config.billing.provider = "stripe";
+    const { origin } = await listen(createFrontdoorServer({ config }).server);
+    const store = new FrontdoorStore(config.frontdoorStorePath!);
+    const db = new DatabaseSync(config.frontdoorStorePath!);
+    onTestFinished(() => {
+      db.close();
+      store.close();
+    });
+    const { accountId } = store.createAccount("No servers", "u-owner");
+    const metadata = { type: "credit_deposit", account_id: accountId, amount_cents: "2500" };
+    const checkout = {
+      id: "cs_deposit", payment_intent: "pi_deposit", mode: "payment", payment_status: "paid",
+      amount_total: 2500, currency: "usd", metadata,
+    };
+    function event(id: string, object: Record<string, unknown>) {
+      return { id, type: "checkout.session.completed", data: { object } };
+    }
+    async function post(id: string, object: Record<string, unknown> = checkout, secret = config.billing.webhookSecret!) {
+      const body = JSON.stringify(event(id, object));
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
+      return fetch(`${origin}/api/billing/webhook`, {
+        method: "POST", body,
+        headers: { "content-type": "application/json", "stripe-signature": `t=${timestamp},v1=${signature}` },
+      });
+    }
+    return { store, db, accountId, metadata, checkout, event, post };
+  }
+
+  it("credits a serverless account once across event and payment replays and audits both events", async () => {
+    const { store, db, accountId, checkout, post } = await fixture();
+    expect(store.getServersForAccount(accountId)).toEqual([]);
+    const first = await post("evt_first");
+    expect(first.status).toBe(200);
+    const [entry] = store.getCreditTransactions(accountId);
+    expect(entry).toMatchObject({ type: "deposit", referenceId: "pi_deposit", amountCents: 2500, balanceAfterCents: 2500 });
+    const result = {
+      status: "credit_deposited", account_id: accountId, server_id: null,
+      transaction_id: entry.transactionId, balance_after_cents: 2500,
+    };
+    expect(await first.json()).toMatchObject({ ...result, duplicate: false });
+    for (const [id, object] of [
+      ["evt_first", checkout],
+      ["evt_second", { ...checkout, id: "cs_second", payment_intent: { id: "pi_deposit" } }],
+    ] as const) {
+      const replay = await post(id, object);
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({ ...result, duplicate: true });
+    }
+    expect(store.getCreditBalance(accountId)?.balanceCents).toBe(2500);
+    expect(store.getCreditTransactions(accountId)).toEqual([entry]);
+    expect(db.prepare(`
+      SELECT event_id, account_id, status, processed_at_ms FROM frontdoor_billing_events
+      WHERE provider = 'stripe' ORDER BY event_id
+    `).all()).toEqual(["evt_first", "evt_second"].map(event_id => ({
+      event_id, account_id: accountId, status: "credit_deposited", processed_at_ms: expect.any(Number),
+    })));
+    expect(db.prepare("SELECT * FROM frontdoor_server_subscriptions").all()).toEqual([]);
+  });
+
+  it("rejects a changed account, amount, or payment binding without replacing a receipt", async () => {
+    const { store, db, accountId, metadata, checkout, post } = await fixture();
+    expect((await post("evt_first")).status).toBe(200);
+    const changedAmount = { ...checkout, amount_total: 3000, metadata: { ...metadata, amount_cents: "3000" } };
+    expect((await post("evt_amount", changedAmount)).status).toBe(409);
+    expect((await post("evt_account", { ...checkout, metadata: { ...metadata, account_id: SEEDED_ACCOUNT_ID } })).status).toBe(409);
+    expect((await post("evt_first", { ...checkout, id: "cs_other", payment_intent: "pi_other" })).status).toBe(409);
+    expect((await post("evt_fallback", { ...checkout, payment_intent: null })).status).toBe(409);
+    expect(store.getCreditBalance(accountId)?.balanceCents).toBe(2500);
+    expect(store.getCreditBalance(SEEDED_ACCOUNT_ID)?.balanceCents).toBe(0);
+    expect(db.prepare("SELECT event_id, status FROM frontdoor_billing_events").all())
+      .toEqual([{ event_id: "evt_first", status: "credit_deposited" }]);
+  });
+
+  it.each(["frontdoor_credit_transactions", "frontdoor_billing_events"])(
+    "rolls back all effects on a failed %s insert and accepts the same event after recovery",
+    async (table) => {
+      const { store, db, accountId, post } = await fixture();
+      db.exec(`CREATE TRIGGER reject_insert BEFORE INSERT ON ${table}
+        BEGIN SELECT RAISE(ABORT, 'injected insert failure'); END;`);
+      expect((await post("evt_retry")).status).toBe(500);
+      expect(store.getCreditBalance(accountId)?.balanceCents).toBe(0);
+      expect(store.getCreditTransactions(accountId)).toEqual([]);
+      expect(db.prepare("SELECT * FROM frontdoor_billing_events").all()).toEqual([]);
+      db.exec("DROP TRIGGER reject_insert");
+      expect(await (await post("evt_retry")).json()).toMatchObject({ status: "credit_deposited", duplicate: false });
+      expect(await (await post("evt_retry")).json()).toMatchObject({ status: "credit_deposited", duplicate: true });
+      expect(store.getCreditBalance(accountId)?.balanceCents).toBe(2500);
+      expect(store.getCreditTransactions(accountId)).toHaveLength(1);
+    },
+  );
+
+  it("recovers an ignored checkout and uses its session ID when no intent is present", async () => {
+    const { store, db, accountId, checkout, event, post } = await fixture();
+    const object = { ...checkout, currency: "USD", payment_intent: null };
+    store.recordBillingEvent({
+      provider: "stripe", eventId: "evt_old", eventType: "checkout.session.completed",
+      payloadJson: JSON.stringify(event("evt_old", object)), status: "ignored_server_missing",
+    });
+    expect((await post("evt_old", object)).status).toBe(200);
+    expect((await post("evt_new", object)).status).toBe(200);
+    expect(store.getCreditTransactions(accountId)).toMatchObject([{ referenceId: "cs_deposit", amountCents: 2500 }]);
+    expect(db.prepare("SELECT account_id, status FROM frontdoor_billing_events WHERE event_id = 'evt_old'").get())
+      .toEqual({ account_id: accountId, status: "credit_deposited" });
+  });
+
+  it("rejects invalid signatures, unpaid or malformed deposits, and unknown accounts before posting", async () => {
+    const { store, db, accountId, metadata, checkout, post } = await fixture();
+    expect((await post("evt_bad_sig", checkout, "wrong-secret")).status).toBe(400);
+    const invalid = [
+      { mode: "subscription" }, { payment_status: "unpaid" }, { currency: "eur" },
+      { metadata: { ...metadata, account_id: "" } }, { metadata: { ...metadata, account_id: "unknown" } },
+      { id: "", payment_intent: null }, { amount_total: "2500" }, { amount_total: 2400 },
+      { metadata: { ...metadata, amount_cents: "25e2" } },
+      ...[499, 100001, 2500.5].map(amount_total => ({
+        amount_total, metadata: { ...metadata, amount_cents: String(amount_total) },
+      })),
+    ];
+    for (const [index, overrides] of invalid.entries()) {
+      expect((await post(`evt_invalid_${index}`, { ...checkout, ...overrides })).status).toBe(400);
+    }
+    expect(store.getCreditBalance(accountId)?.balanceCents).toBe(0);
+    expect(db.prepare("SELECT * FROM frontdoor_credit_transactions").all()).toEqual([]);
+    expect(db.prepare("SELECT * FROM frontdoor_billing_events").all()).toEqual([]);
+  });
+
+  it("still processes Stripe server checkouts as subscriptions", async () => {
+    const { store, accountId, post } = await fixture();
+    const response = await post("evt_subscription", {
+      id: "cs_subscription", mode: "subscription", customer: "cus_test", subscription: "sub_test",
+      metadata: { server_id: "tenant-dev", plan_id: "pro" },
+    });
+    expect(await response.json()).toMatchObject({ status: "processed", server_id: "tenant-dev" });
+    expect(store.getServerSubscription("tenant-dev")).toMatchObject({ tier: "pro", subscriptionId: "sub_test" });
+    expect(store.getCreditBalance(accountId)?.balanceCents).toBe(0);
   });
 });
 
