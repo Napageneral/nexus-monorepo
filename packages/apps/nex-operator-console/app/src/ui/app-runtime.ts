@@ -1,4 +1,5 @@
 import type { EventLogEntry } from "./app-events.ts";
+import type { AclRequestsState } from "./controllers/acl-requests.ts";
 import type { IngressCredential } from "./controllers/ingress-credentials.ts";
 import type { Tab } from "./navigation.ts";
 import type { RuntimeEventFrame, RuntimeHelloOk } from "./runtime.ts";
@@ -9,7 +10,6 @@ import type {
   StatusSummary,
 } from "./types.ts";
 import { refreshActiveTab } from "./app-settings.ts";
-import { loadAclRequests, type AclRequestsState } from "./controllers/acl-requests.ts";
 import { loadScheduleJobs } from "./controllers/schedules.ts";
 import { RuntimeBrowserClient } from "./runtime.ts";
 
@@ -115,12 +115,6 @@ function handleRuntimeEventUnsafe(host: RuntimeHost, evt: RuntimeEventFrame) {
 
   if (evt.event === "schedule" && host.tab === "operations") {
     void loadScheduleJobs(host as unknown as Parameters<typeof loadScheduleJobs>[0]);
-  }
-
-  if (evt.event === "acl.approval.requested" || evt.event === "acl.approval.resolved") {
-    if (host.tab === "identity") {
-      void loadAclRequests(host as unknown as Parameters<typeof loadAclRequests>[0]);
-    }
   }
 
   // ─── New event listeners for v2 UI reactivity ───────────────────────
