@@ -1218,6 +1218,13 @@ export async function executeMoonSleepSupplySituation(
   const loopId = asString(input.loop_id) || null;
   const loopEvidence = asObject(input.loop_evidence);
   const counterpartyClass = asString(input.counterparty_class);
+  const [threadRecords, affectedLoops, inputs] = await Promise.all([
+    readThreadRecords(ctx, situationThread, record),
+    loopId
+      ? readAffectedLoops(ctx, loopId)
+      : unavailable("No loop was recorded for this admission."),
+    readMoonSleepSupplyInputs(ctx),
+  ]);
   const situation: MoonSleepSupplySituation = {
     supplier,
     counterparty_class:
@@ -1250,12 +1257,10 @@ export async function executeMoonSleepSupplySituation(
       ),
     triggering_record_id: triggeringRecordId,
     thread: situationThread,
-    thread_records: await readThreadRecords(ctx, situationThread, record),
-    affected_loops: loopId
-      ? await readAffectedLoops(ctx, loopId)
-      : unavailable("No loop was recorded for this admission."),
+    thread_records: threadRecords,
+    affected_loops: affectedLoops,
     loop_evidence: Object.keys(loopEvidence).length > 0 ? loopEvidence : null,
-    inputs: await readMoonSleepSupplyInputs(ctx),
+    inputs,
     evidence_cutoff: ctx.now.toISOString(),
   };
   const situationDigest = canonicalJsonSha256({ ...situation, evidence_cutoff: null });

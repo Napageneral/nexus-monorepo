@@ -1,6 +1,10 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { moonSleepCommunicationProjectionIds } from "./communication-identity.js";
-import type { JobScriptContext } from "./runtime.js";
+import {
+  MOONSLEEP_SUPPLY_OPERATIONS_INSPECT_OPERATION_ID as inspect,
+  type JobScriptContext,
+} from "./runtime.js";
 import { finalAdmissionRefusal } from "./job-admission-refusal.test-fixture.js";
 import {
   INTERNAL_MOONSLEEP_SUPPLY_INTAKE_JOB_NAME,
@@ -413,6 +417,138 @@ describe("MoonSleep supply intake", () => {
       change: "alibaba_our_send",
     });
     expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
+  describe("Situation evidence", () => {
+    function deferred() {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => {
+        resolve = done;
+      });
+      return { promise, resolve };
+    }
+
+    async function situationFixture() {
+      const record = alibabaRecord("rebecca", "SWRC26013 deposit is due.");
+      const { ctx, invoke } = intakeContext(
+        record,
+        "alibaba",
+        {},
+        { inputsAnswer: { status: "ok", inputs_stalled: ["gmail"], note: "Gmail down" } },
+      );
+      await executeMoonSleepSupplyIntake(ctx);
+      const admission = invoke.mock.calls.find(([method]) => method === "jobs.invoke")![1];
+      ctx.input = admission.input as JobScriptContext["input"];
+      ctx.job.config = { turn_job_id: "jobdef-supply-turn" };
+      invoke.mockClear();
+      return { ctx, invoke, record };
+    }
+
+    it("rejects invalid input before reading and a mismatched trigger before gathering evidence", async () => {
+      const { ctx, invoke } = await situationFixture();
+      await expect(executeMoonSleepSupplySituation({ ...ctx, input: {} })).rejects.toMatchObject({
+        retryable: false,
+      });
+      ctx.input.reread = "invalid token";
+      await expect(executeMoonSleepSupplySituation(ctx)).rejects.toThrow("supply Situation reread");
+      expect(invoke).not.toHaveBeenCalled();
+
+      delete ctx.input.reread;
+      invoke.mockResolvedValueOnce({ record: { id: "other" } });
+      await expect(executeMoonSleepSupplySituation(ctx)).rejects.toThrow("record is unavailable");
+      expect(invoke.mock.calls).toEqual([["records.get", { id: recordId }]]);
+    });
+
+    it("starts all reads together after validation and admits one turn only after the last read", async () => {
+      const { ctx, invoke, record } = await situationFixture();
+      const trigger = deferred();
+      const thread = deferred();
+      const loop = deferred();
+      const health = deferred();
+      const dispatch = vi.fn(async (method: string, params: Record<string, unknown>) => {
+        if (method === "records.get") await trigger.promise;
+        if (method === "records.list") await thread.promise;
+        if (method === "facets.attachments.get") await loop.promise;
+        if (method === inspect) await health.promise;
+        return invoke(method, params);
+      });
+      const result = executeMoonSleepSupplySituation({
+        ...ctx,
+        invoke: dispatch as JobScriptContext["invoke"],
+      });
+      await nextTurn();
+      expect(dispatch.mock.calls).toEqual([["records.get", { id: recordId }]]);
+      trigger.resolve();
+      await nextTurn();
+      expect(dispatch.mock.calls.slice(1).map(([method]) => method).sort()).toEqual(
+        ["records.list", "facets.attachments.get", inspect].sort(),
+      );
+      health.resolve();
+      loop.resolve();
+      await nextTurn();
+      expect(dispatch).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+      thread.resolve();
+
+      // Pinned from the sequential builder, including the stalled input and excluding the clock.
+      const digest = "580a0527f4145af5a1bd1983d123f1f9a2b03afdc8a6d0a9e7ed5ea9c7cac28c";
+      await expect(result).resolves.toMatchObject({ queued: true, situation_digest: digest });
+      const turns = dispatch.mock.calls.filter(([method]) => method === "jobs.invoke");
+      expect(turns).toHaveLength(1);
+      expect(turns[0][1]).toMatchObject({
+        serialization_key: `moonsleep:supply-turn:loop:${ctx.input.loop_id}`,
+        idempotency_key: `moonsleep:supply-turn:2026-09-17.1:${recordId}:${digest.slice(0, 16)}`,
+        input: {
+          situation_digest: digest,
+          situation: {
+            thread_records: [{ record_id: recordId, excerpt: record.content, speaker: "Rebecca Liu" }],
+            affected_loops: [{ loop_id: ctx.input.loop_id, state: "open", inbound_count: 1 }],
+            loop_evidence: ctx.input.loop_evidence,
+            inputs: { read: "ok", stalled: ["gmail"], note: "Gmail down" },
+            evidence_cutoff: null,
+          },
+        },
+      });
+    });
+
+    it("skips the loop read when admission recorded no loop", async () => {
+      const { ctx, invoke } = await situationFixture();
+      ctx.input.loop_id = null;
+      ctx.job.config = {};
+      const { situation } = await executeMoonSleepSupplySituation(ctx);
+      expect(invoke).not.toHaveBeenCalledWith("facets.attachments.get", expect.anything());
+      expect(situation).toMatchObject({
+        affected_loops: [{ status: "unavailable", reason: "No loop was recorded for this admission." }],
+        thread_records: [{ record_id: recordId }],
+        inputs: { read: "ok" },
+      });
+    });
+
+    it.each(["records.list", "facets.attachments.get", inspect, "all"])(
+      "degrades only the failed evidence when %s rejects",
+      async (failure) => {
+        const { ctx, invoke, record } = await situationFixture();
+        const fails = (method: string) => failure === "all" || method === failure;
+        const dispatch = vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method !== "records.get" && fails(method)) throw new Error(`${method} failed`);
+          return invoke(method, params);
+        });
+        ctx.job.config = {};
+        ctx.invoke = dispatch as JobScriptContext["invoke"];
+        const { situation } = await executeMoonSleepSupplySituation(ctx);
+        expect(situation).toMatchObject({
+          thread_records: fails("records.list")
+            ? [{ record_id: recordId, timestamp: null, excerpt: "", attachments: [] }]
+            : [{ record_id: recordId, timestamp: record.timestamp, excerpt: record.content }],
+          affected_loops: fails("facets.attachments.get")
+            ? [{ status: "unavailable", reason: "loop state failed: facets.attachments.get failed" }]
+            : [{ loop_id: ctx.input.loop_id, state: "open" }],
+          inputs: fails(inspect)
+            ? { read: "unavailable", stalled: [], note: "" }
+            : { read: "ok", stalled: ["gmail"], note: "Gmail down" },
+          evidence_cutoff: ctx.now.toISOString(),
+        });
+      },
+    );
   });
 
   it("seals an older message in its own context: the window ending at it, with its files, beside the latest", async () => {
