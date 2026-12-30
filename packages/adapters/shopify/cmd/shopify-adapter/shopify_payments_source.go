@@ -82,12 +82,12 @@ func captureShopifyPaymentsPage(
 		return nil, "", false, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, "", false, fmt.Errorf("Shopify %s request failed (%d)", spec.Family, response.StatusCode)
+	}
 	body, err := readShopifyLimited(response.Body, maxResponseBodyBytes)
 	if err != nil {
 		return nil, "", false, err
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, "", false, fmt.Errorf("Shopify %s request failed (%d): %s", spec.Family, response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
