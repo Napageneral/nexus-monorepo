@@ -1101,11 +1101,17 @@ export function createFlexportClient(options: FlexportClientOptions) {
       if (!Array.isArray(data.data)) {
         throw new FlexportError(`Flexport ${path} is not a paginated collection`, { unreadable: true });
       }
+      if (!data.data.every(isRecord)) {
+        throw new FlexportError(`Flexport ${path} page ${page} contains a non-object row`, { unreadable: true });
+      }
+      if (data.data.length === 0 && data.next) {
+        throw new FlexportError(`Flexport ${path} page ${page} is empty but has a next page`, { unreadable: true });
+      }
       for (const row of data.data) {
-        if (isRecord(row)) rows.push(row);
+        rows.push(row);
         if (limit !== undefined && rows.length >= limit) return rows;
       }
-      if (!data.next || data.data.length === 0) return rows;
+      if (!data.next) return rows;
     }
     throw new FlexportError(`Flexport ${path} has more than ${MAX_PAGES} pages`, { unreadable: true });
   }
