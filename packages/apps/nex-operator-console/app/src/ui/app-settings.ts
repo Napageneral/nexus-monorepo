@@ -6,8 +6,6 @@ import {
   stopDebugPolling,
 } from "./app-polling.ts";
 import { scheduleLogsScroll } from "./app-scroll.ts";
-import { loadAclRequests } from "./controllers/acl-requests.ts";
-import { loadInstalledApps } from "./controllers/apps.ts";
 import { loadConfig, loadConfigSchema } from "./controllers/config.ts";
 import { loadDebug } from "./controllers/debug.ts";
 import { loadIdentitySurface } from "./controllers/identity.ts";
@@ -194,7 +192,6 @@ export async function refreshActiveTab(host: SettingsHost) {
   if (host.tab === "home") {
     await Promise.all([
       loadOverview(host),
-      loadAclRequests(host as unknown as Parameters<typeof loadAclRequests>[0]),
       loadIdentitySurface(host as unknown as Parameters<typeof loadIdentitySurface>[0]),
     ]);
   }
@@ -211,7 +208,6 @@ export async function refreshActiveTab(host: SettingsHost) {
     }
     await loadIntegrations(host as unknown as Parameters<typeof loadIntegrations>[0]);
     await loadIngressCredentials(host as unknown as Parameters<typeof loadIngressCredentials>[0]);
-    await loadInstalledApps(host as unknown as Parameters<typeof loadInstalledApps>[0]);
   }
   if (host.tab === "operations") {
     await loadScheduleJobs(host as unknown as NexusApp);
