@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	nexadapter "github.com/nexus-project/adapter-sdk-go"
 )
@@ -259,17 +262,74 @@ func TestShopifyGenericGraphQLQueryMethodUsesDocumentAndVariables(t *testing.T) 
 	if err != nil {
 		t.Fatalf("shopify.graphql.query: %v", err)
 	}
-	response, ok := result.(map[string]any)
-	if !ok {
-		t.Fatalf("unexpected response type: %T", result)
+	want := map[string]any{
+		"data":       map[string]any{"shop": map[string]any{"name": "MoonSleep"}},
+		"extensions": map[string]any{"cost": map[string]any{"requestedQueryCost": float64(1)}},
 	}
-	data, ok := response["data"].(map[string]any)
-	if !ok {
-		t.Fatalf("data = %#v", response["data"])
+	if !reflect.DeepEqual(result, want) {
+		t.Fatalf("shopify.graphql.query = %#v, want %#v", result, want)
 	}
-	shop, ok := data["shop"].(map[string]any)
-	if !ok || shop["name"] != "MoonSleep" {
-		t.Fatalf("shop = %#v", data["shop"])
+}
+
+func TestShopifyGraphQLRejectsUpstreamErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{
+			name:    "forbidden text",
+			status:  http.StatusForbidden,
+			body:    "sentinel-private-body",
+			wantErr: "Shopify graphql request failed (403)",
+		},
+		{
+			name:    "server error JSON",
+			status:  http.StatusInternalServerError,
+			body:    `{"errors":[{"message":"sentinel-server-error"}]}`,
+			wantErr: "Shopify graphql request failed (500)",
+		},
+		{
+			name:    "redirect without location",
+			status:  http.StatusFound,
+			body:    `{"data":{"shop":{"name":"sentinel-redirect"}}}`,
+			wantErr: "Shopify graphql request failed (302)",
+		},
+		{
+			name:    "partial data with errors",
+			status:  http.StatusOK,
+			body:    `{"data":{"shop":{"name":"sentinel-partial"}},"errors":[{"message":"sentinel-first"},{"message":"sentinel-second"}]}`,
+			wantErr: "Shopify graphql query failed (errors: 2)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(resetShopifyGlobals)
+			var calls atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/admin/api/2026-01/graphql.json" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			shopifyHTTPClient = server.Client()
+			state := &shopifyState{ShopDomain: strings.TrimPrefix(server.URL, "https://"), APIVersion: "2026-01"}
+			tokenCache = &shopifyTokenCache{ShopDomain: state.ShopDomain, AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}
+
+			result, err := executeShopifyGraphQL(context.Background(), state, "query { shop { name } }", nil, "")
+			if result != nil {
+				t.Errorf("expected no result, got %#v", result)
+			}
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("error = %v, want %q", err, tc.wantErr)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Errorf("HTTP calls = %d, want 1", got)
+			}
+		})
 	}
 }
 
