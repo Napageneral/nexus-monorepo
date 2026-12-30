@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { FrontdoorStore } from "./frontdoor-store.js";
+import { FrontdoorStore, type ProductPlanRecord } from "./frontdoor-store.js";
 
 // ── Manifest Types (inline — we don't import from nex package) ─────
 
@@ -95,6 +95,83 @@ function tryReadSvg(packageDir: string, relativePath: string | undefined): strin
   }
 }
 
+function isJsonObject(value: unknown): boolean {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonblank(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.includes("\0")) return undefined;
+  return value.trim() || undefined;
+}
+
+function preparePlans(productId: string, plans: ManifestPlan[] = []): Map<string, ProductPlanRecord> {
+  if (!Array.isArray(plans)) {
+    throw new Error("product.plans must be an array");
+  }
+
+  // Only a fully validated set of plans can determine which existing plans to archive.
+  const records = new Map<string, ProductPlanRecord>();
+  for (const [index, plan] of plans.entries()) {
+    const field = `product.plans[${index}]`;
+    if (!isJsonObject(plan)) {
+      throw new Error(`${field} must be an object`);
+    }
+    const planId = nonblank(plan.id);
+    if (!planId) {
+      throw new Error(`${field}.id must be a nonblank string without null bytes`);
+    }
+    if (records.has(planId)) {
+      throw new Error(`${field}.id must be unique`);
+    }
+    const displayName = nonblank(plan.displayName) ?? nonblank(plan.name);
+    if (!displayName) {
+      throw new Error(`${field} requires a nonblank displayName or name`);
+    }
+
+    const { price, features } = plan;
+    for (const [key, value] of Object.entries({ price, limits: plan.limits, entitlements: plan.entitlements })) {
+      if (value !== undefined && !isJsonObject(value)) {
+        throw new Error(`${field}.${key} must be an object`);
+      }
+    }
+    if (price?.interval !== undefined && typeof price.interval !== "string") {
+      throw new Error(`${field}.price.interval must be a string`);
+    }
+    if (features !== undefined && (!Array.isArray(features) || features.some((item) => typeof item !== "string"))) {
+      throw new Error(`${field}.features must be an array of strings`);
+    }
+    // SQLite reads integer columns back as JS numbers and throws outside the safe range.
+    for (const [key, value] of Object.entries({
+      priceMonthly: plan.priceMonthly,
+      priceYearly: plan.priceYearly,
+      "price.amount": price?.amount,
+      sortOrder: plan.sortOrder,
+    })) {
+      if (value !== undefined && (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER)) {
+        throw new Error(`${field}.${key} must be a finite number in the safe range`);
+      }
+    }
+    if (plan.isDefault !== undefined && typeof plan.isDefault !== "boolean") {
+      throw new Error(`${field}.isDefault must be a boolean`);
+    }
+
+    const limits = plan.limits ?? plan.entitlements;
+    records.set(planId, {
+      planId,
+      productId,
+      displayName,
+      priceMonthly: (price?.interval === "month" ? price.amount : undefined) ?? plan.priceMonthly ?? 0,
+      priceYearly: (price?.interval === "year" ? price.amount : undefined) ?? plan.priceYearly,
+      isDefault: plan.isDefault ?? false,
+      sortOrder: plan.sortOrder ?? 0,
+      featuresJson: JSON.stringify(features),
+      limitsJson: JSON.stringify(limits),
+      // Stripe price IDs are operator-managed and preserved by the store.
+    });
+  }
+  return records;
+}
+
 // ── Core Sync Function ─────────────────────────────────────────────
 
 export async function syncProductFromManifest(
@@ -134,6 +211,7 @@ export async function syncProductFromManifest(
   }
 
   const product = manifest.product;
+  const plans = preparePlans(manifest.id, product.plans);
 
   // 3. Read SVG files
   const logoSvg = tryReadSvg(packageDir, product.logoSvg || product.icon);
@@ -163,54 +241,16 @@ export async function syncProductFromManifest(
   result.changes.push(`${manifest.id}: upserted product "${manifest.displayName}" (v${manifest.version})`);
 
   // 5. Upsert plans
-  const manifestPlanIds = new Set<string>();
-  const plans = product.plans ?? [];
-
-  for (const plan of plans) {
-    if (!plan.id || typeof plan.id !== "string") {
-      result.changes.push(`${manifest.id}: skipping plan with missing 'id'`);
-      continue;
-    }
-    const planDisplayName = plan.displayName || plan.name;
-    if (!planDisplayName || typeof planDisplayName !== "string") {
-      result.changes.push(`${manifest.id}: skipping plan "${plan.id}" with missing 'displayName' or 'name'`);
-      continue;
-    }
-
-    manifestPlanIds.add(plan.id);
-
-    // Support both flat priceMonthly and nested price.amount formats
-    let priceMonthly = plan.priceMonthly ?? 0;
-    let priceYearly = plan.priceYearly;
-    if (plan.price && typeof plan.price.amount === "number") {
-      if (plan.price.interval === "month") {
-        priceMonthly = plan.price.amount;
-      } else if (plan.price.interval === "year") {
-        priceYearly = plan.price.amount;
-      }
-    }
-
-    store.upsertProductPlan({
-      planId: plan.id,
-      productId: manifest.id,
-      displayName: planDisplayName,
-      priceMonthly,
-      priceYearly,
-      isDefault: plan.isDefault ?? false,
-      sortOrder: plan.sortOrder ?? 0,
-      featuresJson: plan.features ? JSON.stringify(plan.features) : undefined,
-      limitsJson: plan.limits || plan.entitlements ? JSON.stringify(plan.limits || plan.entitlements) : undefined,
-      // NOTE: stripePriceIdMonthly and stripePriceIdYearly are NOT set here.
-      // They are operator config and are preserved by the upsert's COALESCE logic.
-    });
+  for (const plan of plans.values()) {
+    store.upsertProductPlan(plan);
     result.plansUpserted++;
-    result.changes.push(`${manifest.id}: upserted plan "${plan.id}" (${plan.displayName})`);
+    result.changes.push(`${manifest.id}: upserted plan "${plan.planId}" (${plan.displayName})`);
   }
 
   // 6. Archive plans that are in the database but NOT in the manifest
   const existingPlanIds = store.getProductPlanIds(manifest.id);
   for (const existingPlanId of existingPlanIds) {
-    if (!manifestPlanIds.has(existingPlanId)) {
+    if (!plans.has(existingPlanId)) {
       // Check if it's already archived
       const existingPlan = store.getProductPlan(existingPlanId);
       if (existingPlan && existingPlan.status !== "archived") {
