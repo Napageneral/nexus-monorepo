@@ -295,35 +295,102 @@ describe("MoonSleep supply intake", () => {
     });
   });
 
-  it("inherits the conversation's last reference when a message carries none", async () => {
+  describe("supplier reference inheritance", () => {
+    const trigger = alibabaRecord("rebecca", "Any update on the wire?");
     const earlier = {
       ...alibabaRecord("rebecca", "SWRC26013 deposit is due this week, please arrange the wire."),
       id: `record_${"e".repeat(64)}`,
-      timestamp: 1_758_000_000_000,
+      received_at: trigger.received_at - 1,
     };
-    const { ctx } = intakeContext(
-      alibabaRecord("rebecca", "Any update on the wire?"),
-      "alibaba",
-      {},
-      {
-        threadRecords: [earlier],
-      },
-    );
-    const output = await executeMoonSleepSupplyIntake(ctx);
-    expect(output).toMatchObject({
-      admitted: true,
-      canonical_subject_id: "pi:swrc26013",
-      subject_inherited: true,
-      subject_inherited_from: earlier.id,
-      refs: [],
+    const older = {
+      ...earlier,
+      id: `record_${"f".repeat(64)}`,
+      received_at: trigger.received_at - 2,
+      content: "SWRC26012",
+    };
+    const later = {
+      ...earlier,
+      id: `record_${"0".repeat(64)}`,
+      received_at: trigger.received_at + 1,
+      content: "SWRC26014",
+    };
+
+    it.each([
+      ["earlier timestamp", [{ ...earlier, timestamp: trigger.timestamp - 1 }]],
+      ["same millisecond, newest first", [later, earlier, older]],
+      ["same millisecond, oldest first", [older, earlier, later]],
+    ] as const)("uses the newest strictly earlier reference for the loop (%s)", async (_, rows) => {
+      const { ctx, invoke } = intakeContext(trigger, "alibaba", {}, { threadRecords: [...rows] });
+      const output = await executeMoonSleepSupplyIntake(ctx);
+      expect(output).toMatchObject({
+        admitted: true,
+        canonical_subject_id: "pi:swrc26013",
+        subject_inherited: true,
+        subject_inherited_from: earlier.id,
+        refs: [],
+      });
+      expect((output.loop as Record<string, unknown>).loop_id).toBe(
+        MOONSLEEP_SUPPLY_LOOP_PROFILE.loopId({
+          participantEmail: `alibaba:${trigger.thread_id}`,
+          subject: "x",
+          identity: { supplier: "surewal", canonical_subject_id: "pi:swrc26013", topic: "payment" },
+        }),
+      );
+      expect(invoke.mock.calls.filter(([method]) => method.startsWith("records."))).toEqual([
+        ["records.get", { id: trigger.id }],
+        ["records.list", { platform: "alibaba", thread_id: trigger.thread_id, limit: 20 }],
+      ]);
     });
-    expect((output.loop as Record<string, unknown>).loop_id).toBe(
-      MOONSLEEP_SUPPLY_LOOP_PROFILE.loopId({
-        participantEmail: "alibaba:$2$41442601924$PNM@icbu",
-        subject: "x",
-        identity: { supplier: "surewal", canonical_subject_id: "pi:swrc26013", topic: "payment" },
-      }),
-    );
+
+    it("breaks equal receipt times by ID for both eligibility and newest-first selection", async () => {
+      const tied = { ...trigger, id: `record_${"d".repeat(64)}` };
+      const priorId = `record_${"c".repeat(64)}`;
+      const { ctx } = intakeContext(tied, "alibaba", {}, {
+        threadRecords: [
+          { ...tied, id: earlier.id, content: later.content },
+          { ...tied, id: trigger.id, content: older.content },
+          { ...tied, id: priorId, content: earlier.content },
+        ],
+      });
+      expect(await executeMoonSleepSupplyIntake(ctx)).toMatchObject({
+        canonical_subject_id: "pi:swrc26013",
+        subject_inherited_from: priorId,
+      });
+    });
+
+    it.each([
+      ["later timestamp", trigger, { ...earlier, timestamp: trigger.timestamp + 1 }],
+      ["later receipt", trigger, later],
+      ["same record", trigger, { ...earlier, id: trigger.id }],
+      ["missing ID", trigger, { ...earlier, id: undefined }],
+      ["missing receipt", trigger, { ...earlier, received_at: undefined }],
+      ["missing trigger receipt", { ...trigger, received_at: undefined }, earlier],
+      ["invalid receipt", trigger, { ...earlier, received_at: -1 }],
+      ["fractional receipt", trigger, { ...earlier, received_at: 1.5 }],
+      ["malformed time", trigger, { ...earlier, timestamp: "bad" }],
+      ["numeric string", trigger, { ...earlier, timestamp: "123" }],
+      ["zero time", trigger, { ...earlier, timestamp: 0 }],
+      ["missing trigger time", { ...trigger, timestamp: undefined }, earlier],
+      ["malformed trigger time", { ...trigger, timestamp: "bad" }, earlier],
+    ] as const)("keeps the thread reference for %s", async (_, record, candidate) => {
+      const { ctx } = intakeContext(record, "alibaba", {}, { threadRecords: [candidate] });
+      expect(await executeMoonSleepSupplyIntake(ctx)).toMatchObject({
+        canonical_subject_id: `thread:${trigger.thread_id}`,
+        subject_inherited: false,
+        subject_inherited_from: null,
+      });
+    });
+
+    it("uses a direct reference without reading the thread", async () => {
+      const record = { ...trigger, content: "SWRC26014 wire sent." };
+      const { ctx, invoke } = intakeContext(record, "alibaba", {}, { threadRecords: [earlier] });
+      expect(await executeMoonSleepSupplyIntake(ctx)).toMatchObject({
+        canonical_subject_id: "pi:swrc26014",
+        subject_inherited: false,
+        subject_inherited_from: null,
+      });
+      expect(invoke).not.toHaveBeenCalledWith("records.list", expect.anything());
+    });
   });
 
   it("carries no loop into the Situation when bookkeeping failed", async () => {
