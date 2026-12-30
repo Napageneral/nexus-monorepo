@@ -6,7 +6,8 @@ import { PassThrough, Writable } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { newRecord } from "./event.js";
-import { AdapterInboundRecordSchema } from "./protocol.js";
+import { createAdapterLogger } from "./logger.js";
+import { AdapterInboundRecordSchema, AdapterStreamStatusSchema } from "./protocol.js";
 import { handleStream } from "./stream.js";
 import { runAdapter, type AdapterDefinition, type AdapterMethodInvokeRequest } from "./run.js";
 
@@ -23,13 +24,57 @@ function captureStream() {
 }
 
 describe("handleStream", () => {
+  it("reports only the original dispatch category or parse failure and continues after each error", async () => {
+    const stdin = new PassThrough();
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const log = createAdapterLogger({ verbose: true, stderr: stderr.stream });
+    const tokens: string[] = [];
+    stdin.end([
+      { type: "token", text: "reject" },
+      { type: "token", text: "string" },
+      { type: "token", text: "object" },
+      { type: "SECRET-EVENT", text: "SECRET-PAYLOAD" },
+      { type: "token", text: "next" },
+    ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+
+    await handleStream({
+      ctx: { signal: new AbortController().signal, runtime: null, log, stdout: stdout.stream, stderr: stderr.stream },
+      stdin,
+      stdout: stdout.stream,
+      handlers: {
+        onToken: (_, event) => {
+          if (event.text === "reject") return Promise.reject(new Error("SECRET-RESPONSE"));
+          if (event.text === "string") {
+            Object.assign(event, { type: "SECRET-MUTATION" });
+            throw "SECRET-STRING";
+          }
+          if (event.text === "object") throw Object.create(null);
+          tokens.push(event.text);
+        },
+      },
+    });
+
+    const handlerError = "stream handler error for token";
+    const errors = [handlerError, handlerError, handlerError, "stream: failed to parse event"];
+    for (const output of [stdout.read(), stderr.read()]) {
+      expect(output).not.toContain("SECRET-");
+      expect(output).not.toMatch(/(?:\n|\\n)\s*at\s/);
+    }
+    const statuses = stdout.read().trim().split("\n").map((line) => JSON.parse(line));
+    expect(statuses).toEqual(errors.map((error) => ({ type: "error", error })));
+    for (const status of statuses) AdapterStreamStatusSchema.parse(status);
+    expect(stderr.read()).toBe(errors.map((error) => `[ERROR] ${error}\n`).join(""));
+    expect(tokens).toEqual(["next"]);
+  });
+
   it("reports malformed events and continues with the next token when validation is disabled", async () => {
     const stdin = new PassThrough();
     const stdout = captureStream();
     const stderr = captureStream();
     const tokens: string[] = [];
-    const log = { error: () => {}, info: () => {}, debug: () => {} };
-    stdin.end('null\n[]\n{"type":42}\n{"type":"token","text":"next"}\n');
+    const log = createAdapterLogger({ verbose: true, stderr: stderr.stream });
+    stdin.end('null\n[]\n{"type":42}\n{"type":"SECRET-UNKNOWN"}\n{"type":"token","text":"next"}\n');
 
     await handleStream({
       ctx: { signal: new AbortController().signal, runtime: null, log, stdout: stdout.stream, stderr: stderr.stream },
@@ -42,8 +87,9 @@ describe("handleStream", () => {
     const statuses = stdout.read().trim().split("\n").map((line) => JSON.parse(line));
     expect(statuses).toHaveLength(3);
     for (const status of statuses) {
-      expect(status).toMatchObject({ type: "error", error: expect.stringContaining("failed to parse event") });
+      expect(AdapterStreamStatusSchema.parse(status)).toEqual({ type: "error", error: "stream: failed to parse event" });
     }
+    expect(stderr.read()).not.toContain("SECRET-UNKNOWN");
     expect(tokens).toEqual(["next"]);
   });
 });
