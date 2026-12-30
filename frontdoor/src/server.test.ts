@@ -8,6 +8,7 @@ import fs from "node:fs";
 import { createHash, createHmac, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { AddressInfo } from "node:net";
 import path from "node:path";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
@@ -938,6 +939,118 @@ describe("product control plane gateway", () => {
       server_id: "tenant-dev",
       tenant_id: "tenant-dev",
       runtime_public_base_url: "https://tenant-aix.example",
+    });
+  });
+});
+
+describe("server inventory", () => {
+  it("keeps account and install ordering with bounded SQLite reads across inventory routes", async () => {
+    const config = baseConfig("http://127.0.0.1:18789");
+    seedProducts(config, [
+      { productId: "app-a", displayName: "Alpha" },
+      { productId: "app_b", displayName: "Beta" },
+      { productId: "private", displayName: "Private" },
+    ]);
+    const { origin } = await listen(createFrontdoorServer({ config }).server);
+    const cookie = await login(origin);
+    // Retire the session's account so the list falls back to all current memberships.
+    const db = new DatabaseSync(config.frontdoorStorePath!);
+    try {
+      db.prepare("UPDATE frontdoor_accounts SET status = 'inactive' WHERE account_id = ?")
+        .run(SEEDED_ACCOUNT_ID);
+    } finally {
+      db.close();
+    }
+    const { shared, sameName, last } = withStore(config, (store) => {
+      store.upsertUser({ userId: "other", entityId: "other", disabled: false });
+      const foreign = store.createAccount("Foreign", "other").accountId;
+      const last = store.createAccount("Zulu", "u-owner").accountId;
+      const shared = store.createAccount("Alpha", "other").accountId;
+      store.addAccountMember(shared, "u-owner", "member");
+      const sameName = store.createAccount("Alpha", "u-owner").accountId;
+      for (const [accountId, serverId] of [
+        [last, "aardvark"], [shared, "zulu"], [shared, "delta"], [shared, "destroyed"],
+        [sameName, "bravo"], [foreign, "foreign"],
+      ]) {
+        store.createServer({ accountId, serverId, tenantId: serverId, displayName: serverId, generatedName: serverId });
+      }
+      store.updateServer("destroyed", { status: "destroyed" });
+      for (const serverId of ["aardvark", "bravo", "delta", "destroyed", "foreign", "tenant-dev"]) {
+        store.upsertServerAppInstall({ serverId, appId: "app-a", status: "installed" });
+      }
+      store.upsertServerAppInstall({ serverId: "delta", appId: "app_b", status: "installed" });
+      store.upsertServerAppInstall({ serverId: "delta", appId: "failed", status: "failed" });
+      store.upsertServerAppInstall({ serverId: "bravo", appId: "app_b", status: "installing" });
+      store.createAppSubscription({ accountId: shared, appId: "app-a", planId: "p", status: "cancelled" });
+      store.createAppSubscription({ accountId: shared, appId: "app_b", planId: "p" });
+      store.createAppSubscription({ accountId: last, appId: "app-a", planId: "p" });
+      for (const accountId of [foreign, SEEDED_ACCOUNT_ID]) {
+        store.createAppSubscription({ accountId, appId: "private", planId: "p" });
+      }
+      return { shared, sameName, last };
+    });
+    const scopedCookie = await login(origin);
+    const all = vi.spyOn(StatementSync.prototype, "all");
+    const get = vi.spyOn(StatementSync.prototype, "get");
+    async function inventory(path: string, reads: number, session = cookie) {
+      all.mockClear();
+      get.mockClear();
+      const response = await fetch(origin + path, { headers: { cookie: session } });
+      expect(response.status).toBe(200);
+      expect(all.mock.calls.length + get.mock.calls.length, path).toBe(reads);
+      return response.json();
+    }
+
+    const server = (account_id: string, server_id: string, app_count: number, installed_app_ids: string[]) => ({
+      account_id, server_id, display_name: server_id, generated_name: server_id,
+      status: "provisioning", server_class: "standard", deployment_class: "customer_server",
+      plan: "cax11", app_count, installed_app_ids,
+    });
+    const sharedServers = [server(shared, "delta", 3, ["app_b", "app-a"]), server(shared, "zulu", 0, [])];
+    // Account resolution, one server list and one install batch.
+    expect(await inventory("/api/servers", 3)).toEqual({
+      ok: true, active_account_id: null,
+      items: [...sharedServers, server(sameName, "bravo", 2, ["app-a"]), server(last, "aardvark", 1, ["app-a"])],
+    });
+    expect(await inventory("/api/servers", 3, scopedCookie)).toEqual({
+      ok: true, active_account_id: shared, items: sharedServers,
+    });
+    const installed = ["delta", "bravo", "aardvark"];
+    // Both app lists also read products and one hosting policy per returned product.
+    expect(await inventory("/api/apps/catalog", 6)).toMatchObject({
+      ok: true,
+      items: [
+        { app_id: "app-a", installed_on: installed },
+        { app_id: "app_b", installed_on: ["delta"] },
+        { app_id: "private", installed_on: [] },
+      ],
+    });
+    expect(await inventory("/api/apps/owned", 6)).toMatchObject({
+      ok: true,
+      items: [
+        { app_id: "app-a", status: "cancelled", server_ids: installed, install_count: 3 },
+        { app_id: "app_b", status: "active", server_ids: ["delta"], install_count: 1 },
+      ],
+    });
+    expect(await inventory("/api/entry/resolve?app_id=app-a", 4)).toMatchObject({
+      ok: true, server_count: 4, has_active_entitlement: true,
+      installed_server_ids: installed, recommended_server_id: "delta",
+    });
+  });
+
+  it("skips empty install reads and batches distinct server IDs in groups of 500", () => {
+    const config = baseConfig("http://127.0.0.1:18789");
+    withStore(config, (store) => {
+      store.seedFromConfig(config);
+      store.upsertServerAppInstall({ serverId: "tenant-dev", appId: "app-a", status: "installed" });
+      const all = vi.spyOn(StatementSync.prototype, "all");
+      expect(store.getEffectiveAppInstallsForServers([]).size).toBe(0);
+      expect(all).not.toHaveBeenCalled();
+      const ids = Array.from({ length: 500 }, (_, index) => `empty-${index}`);
+      const installs = store.getEffectiveAppInstallsForServers([...ids, "tenant-dev", "tenant-dev"]);
+      expect(all).toHaveBeenCalledTimes(2);
+      expect(installs.size).toBe(501);
+      expect(installs.get("tenant-dev")).toMatchObject([{ appId: "app-a", status: "installed" }]);
     });
   });
 });
