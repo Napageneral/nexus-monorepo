@@ -8,7 +8,6 @@ import {
 } from "@nexus-project/adapter-sdk-ts";
 
 type UnknownRecord = Record<string, unknown>;
-type UnknownArray = unknown[];
 type FetchLike = typeof fetch;
 
 type LinkedInClient = {
@@ -43,10 +42,6 @@ function asRecord(value: unknown): UnknownRecord | undefined {
     return undefined;
   }
   return value as UnknownRecord;
-}
-
-function asArray(value: unknown): UnknownArray {
-  return Array.isArray(value) ? value : [];
 }
 
 function asString(value: unknown): string | undefined {
@@ -361,14 +356,23 @@ function normalizeOrganizationSummary(
   };
 }
 
-function recordElements(value: unknown): UnknownRecord[] {
-  return asArray(value).map(asRecord).filter((entry): entry is UnknownRecord => Boolean(entry));
+function recordElements(elements: unknown): UnknownRecord[] {
+  if (!Array.isArray(elements)) {
+    throw new Error("LinkedIn response elements must be an array");
+  }
+  return elements.map((value, index) => {
+    const record = asRecord(value);
+    if (!record) {
+      throw new Error(`LinkedIn response elements[${index}] must be an object`);
+    }
+    return record;
+  });
 }
 
 function summarizePage(data: unknown, summarize: (entry: UnknownRecord) => UnknownRecord) {
-  const record = asRecord(data) ?? {};
-  const elements = recordElements(record.elements).map(summarize);
-  return { paging: asRecord(record.paging) ?? null, elements, raw: data };
+  const record = asRecord(data);
+  const elements = recordElements(record?.elements).map(summarize);
+  return { paging: asRecord(record?.paging) ?? null, elements, raw: data };
 }
 
 async function listAdministeredOrganizations(client: LinkedInClient): Promise<LinkedInOrganizationSummary[]> {

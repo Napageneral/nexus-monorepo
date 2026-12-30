@@ -8,8 +8,8 @@ const apiLimit = 4 * 1024 * 1024;
 const errorLimit = 8 * 1024;
 const imageLimit = 16 * 1024 * 1024;
 
-function createPost(image: { imagePath?: string; imageUrn?: string } = { imagePath: "package.json" }) {
-  return linkedinAdapter.operations.methods!["linkedin.posts.create"]!(
+function invoke(method: string, payload: Record<string, unknown>) {
+  return linkedinAdapter.operations.methods![method]!(
     {
       runtime: null,
       signal: new AbortController().signal,
@@ -17,8 +17,12 @@ function createPost(image: { imagePath?: string; imageUrn?: string } = { imagePa
       stdout: process.stdout,
       stderr: process.stderr,
     },
-    { payload: { organizationUrn: "123", commentary: "test", ...image } },
+    { payload },
   );
+}
+
+function createPost(image: { imagePath?: string; imageUrn?: string } = { imagePath: "package.json" }) {
+  return invoke("linkedin.posts.create", { organizationUrn: "123", commentary: "test", ...image });
 }
 
 function initialization() {
@@ -47,7 +51,7 @@ function stalledResponse(signal: AbortSignal, status: number) {
   }), { status });
 }
 
-describe("LinkedIn image post transport", () => {
+describe("LinkedIn transport", () => {
   const fetchMock = vi.fn<typeof fetch>();
   const timeout = AbortSignal.timeout;
 
@@ -79,6 +83,94 @@ describe("LinkedIn image post transport", () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     fetchMock.mockReset();
+  });
+
+  const organizationUrn = "urn:li:organization:123";
+  const postUrn = "urn:li:share:123";
+  const paging = { start: 5, count: 2, total: 10 };
+  const pages = [
+    {
+      method: "linkedin.posts.list",
+      payload: { organizationUrn },
+      request: "GET /rest/posts",
+      idField: "postUrn",
+    },
+    {
+      method: "linkedin.comments.list",
+      payload: { postUrn },
+      request: "GET /rest/socialActions/urn%3Ali%3Ashare%3A123/comments",
+      idField: "commentUrn",
+    },
+  ];
+  const organizations = {
+    method: "linkedin.organizations.list",
+    payload: {},
+    request: "GET /rest/organizationAcls",
+  };
+
+  describe.each([...pages, organizations])("$method", ({ method, payload, request }) => {
+    it.each([{}, { elements: null }, { elements: {} }, { elements: "invalid" }])(
+      "rejects a missing or non-array elements field in %j",
+      async (data) => {
+        fetchMock.mockResolvedValueOnce(Response.json(data));
+        await expect(invoke(method, payload)).rejects.toThrow("elements must be an array");
+        expect(requests()).toEqual([request]);
+      },
+    );
+
+    it.for([null, "invalid", 42, false, []])("rejects a mixed page containing %j before enrichment", async (bad) => {
+      const first = { id: "ok", organizationTarget: organizationUrn };
+      fetchMock.mockResolvedValueOnce(Response.json({ elements: [first, bad] }));
+      await expect(invoke(method, payload)).rejects.toThrow("elements[1] must be an object");
+      expect(requests()).toEqual([request]);
+    });
+
+    it("accepts an explicit empty array without further requests", async () => {
+      const raw = { elements: [], paging };
+      fetchMock.mockResolvedValueOnce(Response.json(raw));
+      await expect(invoke(method, payload)).resolves.toEqual(
+        method === organizations.method ? { organizations: [] } : { ...payload, elements: [], paging, raw },
+      );
+      expect(requests()).toEqual([request]);
+    });
+  });
+
+  it.each(pages)("preserves $method order, optional fields, paging and raw data", async ({
+    method, payload, request, idField,
+  }) => {
+    const elements = [{ id: "z", extra: true }, {}, { id: "a" }];
+    const raw = { elements, paging, extra: "page" };
+    fetchMock.mockResolvedValueOnce(Response.json(raw));
+    await expect(invoke(method, payload)).resolves.toMatchObject({
+      ...payload,
+      paging,
+      raw,
+      elements: elements.map((row) => ({ [idField]: row.id ?? null, raw: row })),
+    });
+    expect(requests()).toEqual([request]);
+  });
+
+  it("enriches valid ACLs in their original order and preserves both raw records", async () => {
+    const first = { organizationTarget: organizationUrn };
+    const second = { organization: "urn:li:organization:42", role: "ADMINISTRATOR" };
+    const results = { "42": { localizedName: "A" }, "123": { localizedName: "Z" } };
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ elements: [first, second] }))
+      .mockResolvedValueOnce(Response.json({ results }));
+    await expect(invoke(organizations.method, {})).resolves.toMatchObject({
+      organizations: [
+        { organizationId: "123", localizedName: "Z", raw: { acl: first, organization: results["123"] } },
+        { organizationId: "42", localizedName: "A", raw: { acl: second, organization: results["42"] } },
+      ],
+    });
+    expect(requests()).toEqual([organizations.request, "GET /rest/organizations"]);
+  });
+
+  it("reads a single post without an elements field", async () => {
+    const raw = { id: postUrn };
+    fetchMock.mockResolvedValueOnce(Response.json(raw));
+    await expect(invoke("linkedin.posts.get", { postUrn })).resolves.toMatchObject({ postUrn, post: { postUrn }, raw });
+    expect(requests()).toEqual(["GET /rest/posts/urn%3Ali%3Ashare%3A123"]);
   });
 
   describe("local images", () => {
