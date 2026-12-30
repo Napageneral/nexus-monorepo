@@ -22,8 +22,8 @@ type RetryOptions struct {
 }
 
 func SleepContext(ctx context.Context, delay time.Duration) error {
-	if delay <= 0 {
-		return nil
+	if err := ctx.Err(); err != nil || delay <= 0 {
+		return err
 	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -91,17 +91,28 @@ func WithRetry[T any](ctx context.Context, work func() (T, error), options Retry
 		factor = 2
 	}
 
-	for attempt := 1; attempt <= attempts; attempt++ {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
 		result, err := work()
 		if err == nil {
 			return result, nil
 		}
-
-		shouldRetry := attempt < attempts
-		if options.ShouldRetry != nil {
-			shouldRetry = options.ShouldRetry(err, attempt)
+		if err := ctx.Err(); err != nil {
+			return zero, err
 		}
-		if !shouldRetry || attempt >= attempts {
+
+		if options.ShouldRetry != nil {
+			shouldRetry := options.ShouldRetry(err, attempt)
+			if err := ctx.Err(); err != nil {
+				return zero, err
+			}
+			if !shouldRetry {
+				return zero, err
+			}
+		}
+		if attempt >= attempts {
 			return zero, err
 		}
 		if options.OnRetry != nil {
@@ -119,6 +130,4 @@ func WithRetry[T any](ctx context.Context, work func() (T, error), options Retry
 			delay = time.Duration(next)
 		}
 	}
-
-	return zero, fmt.Errorf("retry exhausted")
 }
