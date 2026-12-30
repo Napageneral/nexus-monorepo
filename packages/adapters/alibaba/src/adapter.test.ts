@@ -1067,7 +1067,7 @@ test("capture-local attachment paths cannot change immutable message identity or
   assert.deepEqual(relocated.payload.payload, original.payload.payload);
 });
 
-test("backfill rejects undated messages before emitting and replays a corrected snapshot", async (t) => {
+function backfillFixture(t: TestContext) {
   const { root, snapshotPath } = fixture();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const ctx = {
@@ -1078,8 +1078,52 @@ test("backfill rejects undated messages before emitting and replays a corrected 
   const emitted: AdapterInboundRecord[] = [];
   const since = new Date("2026-07-17T14:53:19.000Z");
   const to = new Date("2026-07-17T14:58:20.000Z");
-  const backfill = (start = since) =>
-    __test__.backfill(ctx, { since: start, to }, (row) => emitted.push(row));
+  const backfill = (start = since, end = to) =>
+    __test__.backfill(ctx, { since: start, to: end }, (row) => emitted.push(row));
+  return { snapshotPath, emitted, since, to, backfill };
+}
+
+test("backfill rejects ambiguous message parents before window selection", async (t) => {
+  const { snapshotPath, emitted, since, to, backfill } = backfillFixture(t);
+  const firstTime = Date.parse("2026-07-17T14:53:20.000Z");
+  const duplicate = "Alibaba message identity is duplicated";
+  const blank = "Alibaba message identity requires nonblank messageId and cid";
+
+  // Reseal both rows at their original times and count, but request only the first.
+  for (const [messageId, cid, message] of [
+    ["m-1", "surewal-thread", duplicate],
+    [" m-1 ", "surewal-thread", duplicate],
+    ["m-1", "another-thread", duplicate],
+    ["  ", "surewal-thread", blank],
+    ["m-2", "  ", blank],
+  ] as const) {
+    reviseProjection(snapshotPath, "messages", 1, { messageId, cid });
+    await assert.rejects(backfill(since, new Date(firstTime)), { message });
+    assert.equal(emitted.length, 0);
+  }
+
+  // Padded keys must resolve to the captured parent even when the attachment hints disagree.
+  reviseProjection(snapshotPath, "messages", 1, { messageId: "m-2", cid: "surewal-thread" });
+  reviseProjection(snapshotPath, "messages", 0, { messageId: " m-1 " });
+  reviseProjection(snapshotPath, "attachments", 0, {
+    messageId: "m-1 ",
+    parentMessageTimestamp: to.getTime(),
+    parentMessageDirection: "outgoing",
+  });
+  await backfill();
+  assert.deepEqual(emitted.map(({ payload, routing }) => [
+    payload.source_record_type, payload.payload?.source_message_id, payload.timestamp, routing.sender_id,
+  ]), [
+    ["alibaba.attachment", "m-1", firstTime, "supplier-ali"],
+    ["alibaba.message", "m-1", firstTime, "supplier-ali"],
+    ["alibaba.message", "m-2", to.getTime(), "moonsleep-alibaba"],
+  ]);
+  const original = readFileSync(join(snapshotPath, "adapter", "messages.jsonl"), "utf8").split("\n")[0];
+  assert.equal(emitted[1]!.payload.payload?.provider_object_json, original);
+});
+
+test("backfill rejects undated messages before emitting and replays a corrected snapshot", async (t) => {
+  const { snapshotPath, emitted, since, to, backfill } = backfillFixture(t);
 
   // Even a valid first message and its attachment must wait for the entire snapshot.
   reviseProjection(snapshotPath, "messages", 1, { sendTime: undefined, sentAt: undefined });
