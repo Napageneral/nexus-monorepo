@@ -141,6 +141,44 @@ function mockSession(checkoutUrl: string, sessionId: string): CheckoutSessionRes
   };
 }
 
+const MAX_STRIPE_RESPONSE_BYTES = 1024 * 1024;
+
+async function readStripeResponse(response: Response, signal: AbortSignal): Promise<string> {
+  const reader = response.body?.getReader();
+  // Cleanup must not delay a timeout or replace the original failure.
+  const cancel = () => { void reader?.cancel().catch(() => {}); };
+  const checkSize = (bytes: number) => {
+    if (bytes > MAX_STRIPE_RESPONSE_BYTES) {
+      cancel();
+      throw new Error("Stripe response exceeds 1 MiB");
+    }
+  };
+
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal.aborted) cancel();
+    signal.throwIfAborted();
+    const length = response.headers?.get("content-length");
+    if (length && /^\d+$/.test(length)) checkSize(Number(length));
+    if (!reader) return "";
+
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let raw = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return raw + decoder.decode();
+      bytes += value.byteLength;
+      checkSize(bytes);
+      raw += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader?.releaseLock();
+  }
+}
+
 function stripeCheckout(config: FrontdoorConfig) {
   const stripeKey = config.billing.stripeSecretKey;
   if (!stripeKey) {
@@ -166,7 +204,7 @@ function stripeCheckout(config: FrontdoorConfig) {
         },
         body: body.toString(),
       });
-      raw = await response.text();
+      raw = await readStripeResponse(response, controller.signal);
     } catch (cause) {
       const reason = controller.signal.aborted ? "timeout" : "transport";
       throw new Error(`stripe_${operation}_${reason}_indeterminate`, { cause });
