@@ -39,7 +39,6 @@ const INCIDENT_STATUSES = new Set([
   "blocked",
 ]);
 const SEVERITIES = new Set(["info", "warning", "critical"]);
-const IMPACT_STATUSES = new Set(["none", "possible", "confirmed", "unknown"]);
 const SENSITIVE_METADATA_KEYS = /(^|[_-])(authorization|cookie|credential|password|secret|session|token)([_-]|$)/iu;
 
 
@@ -226,7 +225,7 @@ function asSlug(value: unknown, field: string): string {
 function asEnum<T extends string>(value: unknown, field: string, allowed: Set<string>): T {
   const normalized = asRequiredString(value, field, 64).toLowerCase();
   if (!allowed.has(normalized)) {
-    throw new Error(`${field} is not supported: ${normalized}`);
+    throw new Error(`${field} is not supported`);
   }
   return normalized as T;
 }
@@ -305,7 +304,14 @@ function normalizeEvidenceReferences(value: unknown): EvidenceReference[] {
 
 function normalizeCustomerImpact(value: unknown): CustomerImpact {
   const row = asRecord(value);
-  const status = asEnum<CustomerImpact["status"]>(row.status ?? "unknown", "customer_impact.status", IMPACT_STATUSES);
+  const prototype = Object.getPrototypeOf(row);
+  if (row !== value || (prototype !== Object.prototype && prototype !== null)) {
+    throw new Error("customer_impact must be a plain object");
+  }
+  const status = Object.hasOwn(row, "status") ? row.status : undefined;
+  if (status !== "none" && status !== "possible" && status !== "confirmed" && status !== "unknown") {
+    throw new Error("customer_impact.status is not supported");
+  }
   const summary = asOptionalString(row.summary, "customer_impact.summary", 2_048);
   return { status, ...(summary ? { summary } : {}) };
 }
@@ -316,13 +322,12 @@ export function normalizeIncidentTransition(value: unknown, expectedSourceId: st
     throw new Error(`incident payload exceeds ${MAX_PAYLOAD_BYTES} bytes`);
   }
   const row = asRecord(value);
-  const schemaVersion = Number(row.schema_version ?? INCIDENT_SCHEMA_VERSION);
-  if (schemaVersion !== INCIDENT_SCHEMA_VERSION) {
-    throw new Error(`unsupported schema_version: ${schemaVersion}`);
+  if (row.schema_version !== INCIDENT_SCHEMA_VERSION) {
+    throw new Error("unsupported schema_version");
   }
   const sourceId = asSlug(row.source_id ?? expectedSourceId, "source_id");
   if (sourceId !== expectedSourceId) {
-    throw new Error(`source_id does not match the bound connection: ${sourceId}`);
+    throw new Error("source_id does not match the bound connection");
   }
   const occurredAt = asTimestamp(row.occurred_at, "occurred_at");
   const observedAt = asTimestamp(row.observed_at ?? row.occurred_at, "observed_at");
