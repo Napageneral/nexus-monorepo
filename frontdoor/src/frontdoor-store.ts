@@ -957,6 +957,8 @@ export class FrontdoorStore {
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
     this.db = new DatabaseSync(resolved);
     this.db.exec(`
+      -- Let a competing usage debit finish before BEGIN IMMEDIATE retries.
+      PRAGMA busy_timeout = 1000;
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
 
@@ -1338,6 +1340,10 @@ export class FrontdoorStore {
         ON frontdoor_credit_transactions(account_id);
       CREATE INDEX IF NOT EXISTS idx_frontdoor_credit_transactions_created
         ON frontdoor_credit_transactions(created_at_ms);
+      -- Legacy usage references can repeat. Serialize new debits in deductCredits.
+      CREATE INDEX IF NOT EXISTS idx_frontdoor_usage_reference
+        ON frontdoor_credit_transactions(account_id, reference_id)
+        WHERE type = 'usage';
 
       -- Product Registry
       CREATE TABLE IF NOT EXISTS frontdoor_products (
@@ -4371,11 +4377,26 @@ export class FrontdoorStore {
     description: string;
     referenceId?: string;
   }): { ok: true; transactionId: string; balanceAfterCents: number } | { ok: false; error: "insufficient_balance"; currentBalanceCents: number } {
-    const now = nowMs();
-    const txId = `ctx-${now}-${Math.random().toString(36).slice(2, 8)}`;
-
-    this.db.exec("BEGIN");
+    this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (params.referenceId?.trim()) {
+        const prior = this.db
+          .prepare(`
+            SELECT transaction_id, balance_after_cents
+            FROM frontdoor_credit_transactions
+            WHERE account_id = ? AND type = 'usage' AND reference_id = ?
+            ORDER BY created_at_ms, rowid
+            LIMIT 1
+          `)
+          .get(params.accountId, params.referenceId) as
+          | { transaction_id: string; balance_after_cents: number }
+          | undefined;
+        if (prior) {
+          this.db.exec("COMMIT");
+          return { ok: true, transactionId: prior.transaction_id, balanceAfterCents: prior.balance_after_cents };
+        }
+      }
+
       const row = this.db
         .prepare(`SELECT balance_cents FROM frontdoor_account_credits WHERE account_id = ?`)
         .get(params.accountId) as { balance_cents: number } | undefined;
@@ -4391,6 +4412,8 @@ export class FrontdoorStore {
         return { ok: false, error: "insufficient_balance", currentBalanceCents: row.balance_cents };
       }
 
+      const now = nowMs();
+      const txId = `ctx-${now}-${Math.random().toString(36).slice(2, 8)}`;
       // Deduct
       const newBalance = row.balance_cents - params.amountCents;
       this.db
@@ -4413,7 +4436,7 @@ export class FrontdoorStore {
       this.db.exec("COMMIT");
       return { ok: true, transactionId: txId, balanceAfterCents: newBalance };
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
     }
   }
