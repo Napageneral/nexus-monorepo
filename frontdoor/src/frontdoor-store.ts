@@ -2110,12 +2110,15 @@ export class FrontdoorStore {
   }
 
   getServersForUser(userId: string): ServerRecord[] {
-    const accounts = this.getAccountsForUser(userId);
-    const servers: ServerRecord[] = [];
-    for (const account of accounts) {
-      servers.push(...this.getServersForAccount(account.accountId));
-    }
-    return servers;
+    // Keep equally named accounts together in membership order, as in the nested reads.
+    return this.#readMany(`
+        SELECT s.*
+        FROM frontdoor_account_memberships m
+        JOIN frontdoor_accounts a ON a.account_id = m.account_id
+        JOIN frontdoor_servers s ON s.account_id = a.account_id
+        WHERE m.user_id = ? AND a.status = 'active' AND s.status != 'destroyed'
+        ORDER BY a.display_name, m.rowid, s.display_name, s.rowid
+      `, [userId], (row: ServerRow) => this.mapServerRow(row));
   }
 
   updateServer(serverId: string, updates: Partial<{
@@ -2732,6 +2735,17 @@ export class FrontdoorStore {
         WHERE account_id = ?
         ORDER BY app_id ASC
       `, [accountId], appSubscriptionFromRow);
+  }
+
+  getAppSubscriptionsForUser(userId: string, appId?: string): AppSubscriptionRecord[] {
+    return this.#readMany(`
+        SELECT sub.*
+        FROM frontdoor_account_memberships m
+        JOIN frontdoor_accounts a ON a.account_id = m.account_id
+        JOIN frontdoor_app_subscriptions sub ON sub.account_id = a.account_id
+        WHERE m.user_id = ? AND a.status = 'active' ${appId === undefined ? "" : "AND sub.app_id = ?"}
+        ORDER BY a.display_name, m.rowid, sub.app_id
+      `, appId === undefined ? [userId] : [userId, normalizeAppId(appId)], appSubscriptionFromRow);
   }
 
   updateAppSubscription(accountId: string, appId: string, updates: {
@@ -3555,11 +3569,32 @@ export class FrontdoorStore {
     if (!server) {
       return [];
     }
-    const byApp = new Map<string, ServerAppInstallRecord>();
-    for (const install of this.getServerAppInstalls(serverId)) {
-      byApp.set(install.appId, install);
+    return this.getEffectiveAppInstallsForServers([serverId]).get(serverId) ?? [];
+  }
+
+  // Callers supply authorized servers in inventory order. Include servers with no apps.
+  getEffectiveAppInstallsForServers(serverIds: readonly string[]): Map<string, ServerAppInstallRecord[]> {
+    const byServer = new Map<string, ServerAppInstallRecord[]>();
+    for (const id of serverIds) {
+      byServer.set(id, []);
     }
-    return [...byApp.values()].sort((a, b) => a.appId.localeCompare(b.appId));
+    const ids = [...byServer.keys()];
+    const batchSize = 500;
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+      const batch = ids.slice(offset, offset + batchSize);
+      const rows = this.db.prepare(`
+          ${installSelect}
+          WHERE kind = 'app' AND server_id IN (${batch.map(() => "?").join(", ")})
+          ORDER BY server_id, package_id
+        `).all(...batch) as StoredInstallRow[];
+      for (const row of rows) {
+        byServer.get(row.server_id)!.push(this.mapPackageToAppInstall(this.mapServerPackageInstallRow(row)));
+      }
+    }
+    for (const installs of byServer.values()) {
+      installs.sort((a, b) => a.appId.localeCompare(b.appId));
+    }
+    return byServer;
   }
 
   private mapServerPackageInstallRow(row: StoredInstallRow): ServerPackageInstallRecord {

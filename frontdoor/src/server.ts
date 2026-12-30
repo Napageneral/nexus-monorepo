@@ -1687,6 +1687,20 @@ type EntryResolvePlan = {
   installedServerIds: string[];
 };
 
+function installedServerIdsByApp(store: FrontdoorStore, servers: ServerRecord[]): Map<string, string[]> {
+  const byApp = new Map<string, string[]>();
+  const byServer = store.getEffectiveAppInstallsForServers(servers.map((server) => server.serverId));
+  for (const [serverId, installs] of byServer) {
+    for (const install of installs) {
+      if (install.status !== "installed") continue;
+      const ids = byApp.get(install.appId) ?? [];
+      ids.push(serverId);
+      byApp.set(install.appId, ids);
+    }
+  }
+  return byApp;
+}
+
 function resolveEntryActionPlan(params: {
   store: FrontdoorStore;
   userId: string;
@@ -1715,25 +1729,10 @@ function resolveEntryActionPlan(params: {
   if (requestedServerId && !serverById.has(requestedServerId)) {
     return requestFailure(403, "server_not_authorized");
   }
-  // Check entitlement at account level - find first account with an active app subscription
-  const accounts = params.store.getAccountsForUser(params.userId);
-  let hasActiveEntitlement = false;
-  for (const account of accounts) {
-    const sub = params.store.getAppSubscription(account.accountId, appId);
-    if (sub && sub.status === "active") {
-      hasActiveEntitlement = true;
-      break;
-    }
-  }
-  const installedServerIds: string[] = [];
-  for (const server of servers) {
-    const installed = params.store
-      .getServerEffectiveAppInstalls(server.serverId)
-      .some((item) => item.appId === appId && item.status === "installed");
-    if (installed) {
-      installedServerIds.push(server.serverId);
-    }
-  }
+  const hasActiveEntitlement = params.store
+    .getAppSubscriptionsForUser(params.userId, appId)
+    .some((sub) => sub.status === "active");
+  const installedServerIds = installedServerIdsByApp(params.store, servers).get(appId) ?? [];
 
   let action: EntryResolveAction = "dashboard_only";
   if (servers.length === 0) {
@@ -6399,25 +6398,9 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const products = store
           .listProducts()
           .filter((product) => isProductVisibleToPrincipal(product, session?.principal ?? null));
-        // If authenticated, include per-user install info
-        let userServerIds: string[] = [];
-        const installsByApp = new Map<string, string[]>();
-        if (session) {
-          const allServers = store
-            .getServersForUser(session.principal.userId)
-            .filter((s) => s.status !== "destroyed");
-          userServerIds = allServers.map((s) => s.serverId);
-          for (const srv of allServers) {
-            const installs = store.getServerEffectiveAppInstalls(srv.serverId);
-            for (const inst of installs) {
-              if (inst.status === "installed") {
-                const arr = installsByApp.get(inst.appId) ?? [];
-                arr.push(srv.serverId);
-                installsByApp.set(inst.appId, arr);
-              }
-            }
-          }
-        }
+        const installsByApp = session
+          ? installedServerIdsByApp(store, store.getServersForUser(session.principal.userId))
+          : new Map<string, string[]>();
         sendJson(res, 200, {
           ok: true,
           items: products.map((product) => ({
@@ -6452,7 +6435,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
       if (method === "GET" && pathname === "/api/apps/owned") {
         const session = readSession({ req, config, sessions, store });
         if (!session) return sendJsonError(res, 401, "unauthorized");
-        const accounts = store.getAccountsForUser(session.principal.userId);
+        const userId = session.principal.userId;
         const productsById = new Map(
           store
             .listProducts()
@@ -6461,34 +6444,19 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         );
         // Collect app subscriptions across all user's accounts
         const subscriptionsByApp = new Map<string, { status: string; source: string }>();
-        for (const account of accounts) {
-          const subs = store.getAppSubscriptionsForAccount(account.accountId);
-          for (const sub of subs) {
-            if (!subscriptionsByApp.has(sub.appId)) {
-              subscriptionsByApp.set(sub.appId, { status: sub.status, source: sub.provider });
-            }
+        for (const sub of store.getAppSubscriptionsForUser(userId)) {
+          if (!subscriptionsByApp.has(sub.appId)) {
+            subscriptionsByApp.set(sub.appId, { status: sub.status, source: sub.provider });
           }
         }
-        const servers = store.getServersForUser(session.principal.userId);
-        const installedByApp = new Map<string, Set<string>>();
-        for (const server of servers) {
-          const effectiveInstalls = store.getServerEffectiveAppInstalls(server.serverId);
-          for (const install of effectiveInstalls) {
-            if (install.status !== "installed") {
-              continue;
-            }
-            const bucket = installedByApp.get(install.appId) ?? new Set<string>();
-            bucket.add(server.serverId);
-            installedByApp.set(install.appId, bucket);
-          }
-        }
+        const installedByApp = installedServerIdsByApp(store, store.getServersForUser(userId));
         sendJson(res, 200, {
           ok: true,
           items: [...subscriptionsByApp.entries()]
             .filter(([appId]) => productsById.has(appId))
             .map(([appId, sub]) => {
               const product = productsById.get(appId) ?? null;
-              const serverIds = [...(installedByApp.get(appId) ?? new Set<string>())];
+              const serverIds = installedByApp.get(appId) ?? [];
               return {
                 app_id: appId,
                 status: sub.status,
@@ -6603,15 +6571,15 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
         const session = readSession({ req, config, sessions, store });
         if (!session) return sendJsonError(res, 401, "unauthorized");
         const { activeAccount } = resolveAccessibleAccountsForSession(session);
-        const allServers = activeAccount
+        const servers = activeAccount
           ? store.getServersForAccount(activeAccount.accountId)
           : store.getServersForUser(session.principal.userId);
-        const servers = allServers.filter((s) => s.status !== "destroyed");
+        const installsByServer = store.getEffectiveAppInstallsForServers(servers.map((s) => s.serverId));
         sendJson(res, 200, {
           ok: true,
           active_account_id: activeAccount?.accountId ?? null,
           items: servers.map((server) => {
-            const appInstalls = store.getServerEffectiveAppInstalls(server.serverId);
+            const appInstalls = installsByServer.get(server.serverId) ?? [];
             return {
               ...serverSummary(server),
               plan: server.plan,
