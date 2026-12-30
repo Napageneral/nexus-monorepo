@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import type { FrontdoorStore, ServerRecord } from "./frontdoor-store.js";
-import type { CloudProvider, ServerPlan } from "./cloud-provider.js";
+import { getServerPlanMonthlyCostCents, type CloudProvider, type ServerPlan } from "./cloud-provider.js";
 import type { FrontdoorConfig, SessionRecord } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -785,17 +785,20 @@ export function createMcpServer(): McpServer {
 
       const servers = ctx.store
         .getServersForUser(ctx.session.principal.userId)
-        .filter((s) => s.status !== "destroyed");
+        .filter((s) => s.accountId === accountId && s.status !== "destroyed");
 
       const credits = ctx.store.getCreditBalance(accountId);
       const isFreeTier = !!(credits?.freeTierExpiresAtMs && credits.freeTierExpiresAtMs > Date.now());
       const runningServers = servers.filter((s) => s.status === "running");
 
-      // Estimate hourly burn rate
-      const HOURLY_RATES: Record<string, number> = { cax11: 1, cax21: 1, cax31: 2 };
+      // Match the hourly billing job in server.ts: round each server before summing.
       let hourlyBurnCents = 0;
-      for (const s of runningServers) {
-        hourlyBurnCents += HOURLY_RATES[s.plan] ?? 1;
+      for (const server of runningServers) {
+        const monthlyCostCents = getServerPlanMonthlyCostCents({
+          serverClass: server.serverClass,
+          planId: server.plan,
+        });
+        hourlyBurnCents += Math.max(1, Math.ceil(monthlyCostCents / 730));
       }
 
       return textResult({
