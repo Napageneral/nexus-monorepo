@@ -29,24 +29,28 @@ function fixture(
     failAt?: number;
     replayAt?: number;
     skippedAt?: number;
-    statusAt?: string;
+    invalidBatchCounts?: boolean;
+    family?: "orders.delta" | "discounts.delta";
     recordCount?: number;
   } = {},
 ) {
+  const family: string = params.family ?? "orders.delta";
   const capture = vi.fn(async (): Promise<{ payload: Record<string, unknown> }> => ({
     payload: {
       version: 1,
-      family: "orders.delta",
+      family,
       capture_id: "0123456789abcdef0123456789abcdef",
       records: Array.from({ length: params.recordCount ?? 2 }, (_value, index) =>
-        record(`record-${index + 1}`),
+        family === "discounts.delta"
+          ? record(`discount:${index + 1}`, "discount", "shopify.discount")
+          : record(`record-${index + 1}`),
       ),
       complete: true,
     },
   }));
   const ingestMany = vi.fn(async ({ records }: { records: unknown[] }) => {
     if (params.failAt) throw new Error("synthetic ingest failure");
-    if (params.statusAt) {
+    if (params.invalidBatchCounts) {
       return { payload: { records: records.length, inserted: 0, replayed: 0 } };
     }
     const replayed = params.replayAt || params.skippedAt ? 1 : 0;
@@ -61,7 +65,7 @@ function fixture(
       },
     };
   });
-  const ingest = vi.fn(async () => ({
+  const ingest = vi.fn(async (): Promise<unknown> => ({
     payload: { status: "completed", inserted: true, replayed: false },
   }));
   type CommitPage = {
@@ -75,7 +79,7 @@ function fixture(
   const commit = vi.fn(async (): Promise<{ payload: CommitPage }> => ({
     payload: {
       version: 1,
-      family: "orders.delta",
+      family,
       capture_id: "0123456789abcdef0123456789abcdef",
       cursor_iso: "2026-07-22T12:00:00Z",
       complete: true,
@@ -83,7 +87,7 @@ function fixture(
   }));
   const abort = vi.fn(async () => ({ payload: { aborted: true } }));
   const ctx = {
-    job: { config: { family: "orders.delta" } },
+    job: { config: { family } },
     input: { connection_id: "shopify-production" } as Record<string, unknown>,
     nex: {
       shopify: { source: { capture, commit, abort } },
@@ -255,6 +259,96 @@ describe("Shopify source observation job", () => {
     });
   });
 
+  it.each([
+    { receipt: { status: "completed" }, inserted: 1 },
+    { receipt: { result: { status: "skipped" } }, inserted: 0 },
+    { receipt: { payload: { result: { status: "completed" } } }, inserted: 1 },
+    { receipt: { payload: { status: "skipped", result: { status: "skipped" } } }, inserted: 0 },
+    { receipt: { inserted: true }, inserted: 1 },
+    { receipt: { inserted: false }, inserted: 0 },
+    { receipt: { payload: { replayed: true } }, inserted: 0 },
+    { receipt: { inserted: 1, replayed: 0 }, inserted: 1 },
+    { receipt: { inserted: 0, replayed: 1 }, inserted: 0 },
+  ])("counts an acknowledged discount with receipt $receipt", async ({ receipt, inserted }) => {
+    const test = fixture({ family: "discounts.delta", recordCount: 1 });
+    test.ingest.mockResolvedValueOnce(receipt);
+
+    await expect(shopifySourceObservationJob(test.ctx)).resolves.toMatchObject({
+      status: inserted ? "completed" : "replay",
+      records: 1,
+      inserted,
+      replayed: 1 - inserted,
+    });
+    expect(test.ingest).toHaveBeenCalledTimes(1);
+    expect(test.ingestMany).not.toHaveBeenCalled();
+    expect(test.commit).toHaveBeenCalledTimes(1);
+    expect(test.abort).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { receipt: undefined },
+    { receipt: null },
+    { receipt: {} },
+    { receipt: { payload: {} } },
+    { receipt: { ok: true } },
+    { receipt: { ok: false, payload: { status: "completed" } } },
+    { receipt: { status: "denied", inserted: true } },
+    { receipt: { payload: { result: { status: "pending" } } } },
+    { receipt: { status: "completed", result: { status: "skipped" } } },
+    { receipt: { status: "skipped", inserted: true } },
+    { receipt: { status: "completed", replayed: true } },
+    { receipt: { status: "skipped", payload: { status: "completed" } } },
+    { receipt: { inserted: true, replayed: true } },
+    { receipt: { inserted: 0, replayed: 0 } },
+    { receipt: { replayed: false } },
+    { receipt: { inserted: "yes" } },
+  ])("stops at the second discount on invalid receipt $receipt", async ({ receipt }) => {
+    const test = fixture({ family: "discounts.delta", recordCount: 3 });
+    test.ingest
+      .mockResolvedValueOnce({ payload: { status: "completed", inserted: true, replayed: false } })
+      .mockResolvedValueOnce(receipt);
+
+    await expect(shopifySourceObservationJob(test.ctx)).rejects.toThrow(
+      /^Shopify Record ingest returned an invalid receipt$/,
+    );
+    expect(test.ingest).toHaveBeenCalledTimes(2);
+    expect(test.ingestMany).not.toHaveBeenCalled();
+    expect(test.commit).not.toHaveBeenCalled();
+    expect(test.abort).toHaveBeenCalledTimes(1);
+    expect(test.abort).toHaveBeenCalledWith({
+      connection_id: "shopify-production",
+      family: "discounts.delta",
+      capture_id: "0123456789abcdef0123456789abcdef",
+    });
+  });
+
+  it("keeps the first page committed when a continued page lacks a single ingest receipt", async () => {
+    const test = fixture();
+    const first = { version: 1, family: "orders.delta", capture_id: "1".repeat(32), complete: false };
+    const second = { ...first, capture_id: "2".repeat(32), complete: true };
+    const records = [record("order:2"), record("order:3"), record("order:4")];
+    records[1]!.routing.sender_id = "another-store"; // Different routes require individual ingests.
+    test.capture
+      .mockResolvedValueOnce({ payload: { ...first, records: [record("order:1")] } })
+      .mockResolvedValueOnce({ payload: { ...second, records } });
+    test.commit.mockResolvedValueOnce({
+      payload: { ...first, cursor_iso: "2026-07-22T11:40:00Z", page_cursor: "next-page" },
+    });
+    test.ingest.mockResolvedValueOnce({ status: "skipped" }).mockResolvedValueOnce(null);
+
+    await expect(shopifySourceObservationJob(test.ctx)).rejects.toThrow("invalid receipt");
+    expect(test.ingestMany).toHaveBeenCalledTimes(1);
+    expect(test.ingest).toHaveBeenCalledTimes(2);
+    expect(test.commit).toHaveBeenCalledTimes(1);
+    expect(test.commit).toHaveBeenCalledWith(
+      expect.objectContaining({ capture_id: first.capture_id }),
+    );
+    expect(test.abort).toHaveBeenCalledTimes(1);
+    expect(test.abort).toHaveBeenCalledWith(
+      expect.objectContaining({ capture_id: second.capture_id }),
+    );
+  });
+
   it("commits an empty records array without ingesting anything", async () => {
     const test = fixture({ recordCount: 0 });
     await expect(shopifySourceObservationJob(test.ctx)).resolves.toMatchObject({
@@ -403,8 +497,8 @@ describe("Shopify source observation job", () => {
     expect(test.commit).toHaveBeenCalledTimes(1);
   });
 
-  it("aborts without advancing the cursor for an unexpected ingest status", async () => {
-    const test = fixture({ statusAt: "denied" });
+  it("aborts without advancing the cursor for invalid batch counts", async () => {
+    const test = fixture({ invalidBatchCounts: true });
     await expect(shopifySourceObservationJob(test.ctx)).rejects.toThrow(
       "Shopify Record batch ingest returned invalid counts",
     );

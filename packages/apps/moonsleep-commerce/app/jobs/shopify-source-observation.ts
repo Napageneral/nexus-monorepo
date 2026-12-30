@@ -80,6 +80,43 @@ function requireString(row: RuntimeRow, field: string): string {
   return value;
 }
 
+function matchesOptionalCount(value: unknown, expected: boolean): boolean {
+  return value === undefined || value === expected || value === Number(expected);
+}
+
+function requireIngestOutcome(value: unknown): "inserted" | "replayed" {
+  const envelope = asRecord(value);
+  const receipt = envelope.payload === undefined ? envelope : asRecord(envelope.payload);
+  const rows = [receipt, asRecord(receipt.result)];
+  const inserted = rows.some(
+    (row) => asString(row.status) === "completed" || row.inserted === true || row.inserted === 1,
+  );
+  const replayed = rows.some(
+    (row) =>
+      asString(row.status) === "skipped"
+      || row.inserted === false
+      || row.replayed === true
+      || row.replayed === 1,
+  );
+
+  // A wrapper cannot prove ingestion, but it must agree with the receipt.
+  if (receipt !== envelope) rows.push(envelope);
+  const status = inserted ? "completed" : "skipped";
+  if (
+    inserted === replayed
+    || rows.some(
+      (row) =>
+        row.ok === false
+        || (row.status !== undefined && asString(row.status) !== status)
+        || !matchesOptionalCount(row.inserted, inserted)
+        || !matchesOptionalCount(row.replayed, replayed),
+    )
+  ) {
+    throw new Error("Shopify Record ingest returned an invalid receipt");
+  }
+  return inserted ? "inserted" : "replayed";
+}
+
 function requireBatchRecordIds(value: unknown, expected: number): string[] {
   if (!Array.isArray(value) || value.length !== expected) {
     throw new Error("Shopify Record batch ingest returned incomplete Record ids");
@@ -268,12 +305,8 @@ export default async function shopifySourceObservationJob(
         pageRecordIds = requireBatchRecordIds(result.record_ids, ingestRecords.length);
       } else {
         for (const record of ingestRecords) {
-          const result = unwrap(await ctx.nex.record.ingest(record));
-          const status = asString(result.status) || asString(asRecord(result.result).status);
-          if (status && status !== "completed" && status !== "skipped") {
-            throw new Error(`Shopify Record ingest returned ${status}`);
-          }
-          if (status === "skipped" || result.inserted === false || result.replayed === true) {
+          const outcome = requireIngestOutcome(await ctx.nex.record.ingest(record));
+          if (outcome === "replayed") {
             pageReplayed += 1;
           } else {
             pageInserted += 1;
