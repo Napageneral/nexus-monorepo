@@ -20,27 +20,26 @@ function requestOf(params: unknown) {
   return asRecord(asRecord(params).request);
 }
 
-function fixture() {
+function fixture(editPayload?: (payload: Record<string, unknown>) => void) {
   const callMethod = vi.fn(
     async (_method: string, params: unknown): Promise<unknown> => {
       const effect = asRecord(requestOf(params).effect);
-      return {
-        ok: true,
-        payload: {
-          receipt: {
-            action: "reserve",
-            effectId: effect.effectId,
-            receiptId: `effectreceipt_${"4".repeat(32)}`,
-            readbackSha256: "5".repeat(64),
-            resultingEffect: {
-              ...effect,
-              revision: 1,
-              status: "reserved",
-            },
+      const payload = {
+        receipt: {
+          action: "reserve",
+          effectId: effect.effectId,
+          receiptId: `effectreceipt_${"4".repeat(32)}`,
+          readbackSha256: "5".repeat(64),
+          resultingEffect: {
+            ...effect,
+            revision: 1,
+            status: "reserved",
           },
-          provider_write_authorized: false,
         },
+        provider_write_authorized: false,
       };
+      editPayload?.(payload);
+      return { ok: true, payload };
     },
   );
   return {
@@ -113,7 +112,14 @@ describe("Shopify paid-order Effects Job", () => {
     const second = fixture();
 
     await shopifyPaidOrderEffectsJob(first.context);
-    await shopifyPaidOrderEffectsJob(second.context);
+    const replay = await shopifyPaidOrderEffectsJob(second.context);
+
+    expect(replay).toMatchObject({ provider_write_authority: false, provider_write_count: 0 });
+    expect(second.callMethod).toHaveBeenCalledTimes(4);
+    for (const [method, params] of second.callMethod.mock.calls) {
+      expect(method).toBe("jobs.effects.perform");
+      expect(requestOf(params).action).toBe("reserve");
+    }
 
     expect(second.callMethod.mock.calls).toEqual(first.callMethod.mock.calls);
   });
@@ -151,25 +157,48 @@ describe("Shopify paid-order Effects Job", () => {
     expect(test.callMethod).not.toHaveBeenCalled();
   });
 
-  it("fails closed when reservation readback lacks durable receipt evidence", async () => {
-    const test = fixture();
-    test.callMethod.mockImplementationOnce(async (_method, params) => {
-      const effectId = asRecord(requestOf(params).effect).effectId;
-      return {
-        ok: true,
-        payload: {
-          receipt: {
-            action: "reserve",
-            effectId,
-            resultingEffect: { effectId, status: "reserved" },
-          },
-          provider_write_authorized: false,
-        },
-      };
-    });
-
+  async function expectFirstReservationRejected(
+    editPayload: (payload: Record<string, unknown>) => void,
+  ) {
+    const test = fixture(editPayload);
     await expect(shopifyPaidOrderEffectsJob(test.context)).rejects.toThrow(
       "shopify_paid_order_effect_reservation_invalid",
     );
+    expect(test.callMethod).toHaveBeenCalledTimes(1);
+    expect(requestOf(test.callMethod.mock.calls[0][1]).action).toBe("reserve");
+  }
+
+  describe.each([
+    ["runId", "jobrun_other"],
+    ["effectKey", `shopify-paid-order:${"f".repeat(32)}:google_ads`],
+    ["providerId", "meta"],
+    ["requestDigestSha256", "f".repeat(64)],
+    ["providerIdempotencyKey", "shopify-paid-order:99002:google_ads"],
+    ["providerIdempotencySupport", "unsupported"],
+  ])("reserved Effect with the same ID but invalid %s", (field, mismatch) => {
+    it.each([
+      ["mismatched", mismatch],
+      ["missing", undefined],
+      ["blank", ""],
+      ["wrong type", 42],
+    ] as const)("stops at the first reservation when the field is %s", async (_, value) => {
+      await expectFirstReservationRejected((payload) => {
+        const effect = asRecord(asRecord(payload.receipt).resultingEffect);
+        if (value === undefined) delete effect[field];
+        else effect[field] = value;
+      });
+    });
+  });
+
+  it.each(["receiptId", "readbackSha256"])("rejects a receipt missing %s", async (field) => {
+    await expectFirstReservationRejected((payload) => {
+      delete asRecord(payload.receipt)[field];
+    });
+  });
+
+  it.each([true, undefined])("rejects provider_write_authorized = %s", async (authorized) => {
+    await expectFirstReservationRejected((payload) => {
+      payload.provider_write_authorized = authorized;
+    });
   });
 });
