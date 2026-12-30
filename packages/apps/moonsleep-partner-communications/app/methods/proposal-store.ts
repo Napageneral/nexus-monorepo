@@ -335,6 +335,21 @@ async function listAllProposalHistory(ctx: NexAppMethodContext) {
   return { history, rawCount: records.length };
 }
 
+function uniqueProposalForKey(
+  history: Array<{ proposal: StoredProposalBatch }>,
+  key: string,
+): StoredProposalBatch | undefined {
+  let match: StoredProposalBatch | undefined;
+  for (const { proposal } of history) {
+    if (proposal.proposal_idempotency_key !== key) continue;
+    if (match && match.proposal_batch_sha256 !== proposal.proposal_batch_sha256) {
+      throw new Error("proposal idempotency key conflict: multiple distinct batches");
+    }
+    match = proposal;
+  }
+  return match;
+}
+
 function publicProposal(proposal: StoredProposalBatch): Row {
   return {
     proposal_batch_sha256: proposal.proposal_batch_sha256,
@@ -428,17 +443,15 @@ export async function commitProposalBatch(params: {
     proposer_email: proposerEmail,
   });
   const { history, rawCount } = await listAllProposalHistory(ctx);
-  const replay = history.find(
-    ({ proposal }) => proposal.proposal_idempotency_key === params.proposalIdempotencyKey,
-  );
+  const replay = uniqueProposalForKey(history, params.proposalIdempotencyKey);
   if (replay) {
-    if (replay.proposal.request_body_sha256 !== requestBodySha256) {
+    if (replay.request_body_sha256 !== requestBodySha256) {
       throw new Error("proposal idempotency key was already used for different output");
     }
     return {
       state: "proposal_replayed",
       created: false,
-      proposal: publicProposal(replay.proposal),
+      proposal: publicProposal(replay),
       validation: {
         source_record_count: request.record_ids.length,
         open_loop_proposal_count: request.open_loop_proposals.length,
@@ -505,10 +518,8 @@ export async function commitProposalBatch(params: {
     throw new Error("proposal record ingest did not complete");
   }
   const { history: after } = await listAllProposalHistory(ctx);
-  const created = after.find(
-    ({ proposal }) => proposal.proposal_batch_sha256 === proposalBatchSha256,
-  );
-  if (!created || created.proposal.request_body_sha256 !== requestBodySha256) {
+  const created = uniqueProposalForKey(after, params.proposalIdempotencyKey);
+  if (created?.proposal_batch_sha256 !== proposalBatchSha256) {
     throw new Error("proposal commit readback did not match the committed batch");
   }
   return {
