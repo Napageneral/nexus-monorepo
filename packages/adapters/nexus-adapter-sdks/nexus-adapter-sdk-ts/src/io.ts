@@ -1,4 +1,5 @@
-import readline from "node:readline";
+import { on } from "node:events";
+import { Readable } from "node:stream";
 
 export function writeJSONLine(stdout: NodeJS.WriteStream, payload: unknown): void {
   stdout.write(`${JSON.stringify(payload)}\n`);
@@ -68,24 +69,80 @@ function waitForDrain(stdout: NodeJS.WriteStream, signal?: AbortSignal): Promise
   });
 }
 
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+
+function parseFrame(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    // V8's SyntaxError can include fragments of the input.
+    throw new SyntaxError("Invalid JSON in adapter input frame");
+  }
+}
+
 export async function* readJSONLines(
   stream: NodeJS.ReadableStream,
   signal?: AbortSignal,
 ): AsyncIterable<unknown> {
   if (signal?.aborted) return;
-  const rl = readline.createInterface({
-    input: stream,
-    crlfDelay: Number.POSITIVE_INFINITY,
-    signal,
-  });
+  let frame = Buffer.allocUnsafe(4096);
+  let size = 0;
+  let pendingCR = false;
 
-  try {
-    for await (const line of rl) {
-      if (signal?.aborted) return;
-      const trimmed = line.trim();
-      if (trimmed) yield JSON.parse(trimmed) as unknown;
+  function append(part: Buffer | string) {
+    const next = size + Buffer.byteLength(part);
+    if (next > MAX_FRAME_BYTES) throw new Error("Adapter input frame exceeds 4 MiB");
+    if (next > frame.length) {
+      const grown = Buffer.allocUnsafe(Math.min(MAX_FRAME_BYTES, Math.max(next, frame.length * 2)));
+      frame.copy(grown, 0, 0, size);
+      frame = grown;
     }
+    if (typeof part === "string") frame.write(part, size);
+    else frame.set(part, size);
+    size = next;
+  }
+
+  function takeLine() {
+    const line = frame.toString("utf8", 0, size).trim();
+    size = 0;
+    return line;
+  }
+
+  // Bound read-ahead while a handler runs. Unlike stream iteration, leaving
+  // this event iterator detaches the listeners without destroying stdin.
+  const chunks = on(stream, "data", { signal, close: ["end", "close"], highWaterMark: 1 });
+  try {
+    stream.resume();
+    for await (const [chunk] of chunks) {
+      let start = 0;
+      while (start < chunk.length) {
+        if (signal?.aborted) return;
+        // Look no further than the remaining payload and a possible CRLF.
+        const stop = start + MAX_FRAME_BYTES - size + 2;
+        const window: string | Buffer =
+          typeof chunk === "string" ? chunk.slice(start, stop) : chunk.subarray(start, stop);
+        const newline = window.indexOf("\n");
+        const end = newline < 0 ? window.length : newline;
+        // A trailing CR counts as payload unless the next byte is LF.
+        if (pendingCR && end > 0) append("\r");
+        const hasCR =
+          typeof window === "string" ? window[end - 1] === "\r" : window[end - 1] === 13;
+        const length = hasCR ? end - 1 : end;
+        append(typeof window === "string" ? window.slice(0, length) : window.subarray(0, length));
+        pendingCR = hasCR && newline < 0;
+        if (newline < 0) break;
+        start += newline + 1;
+        const line = takeLine();
+        if (line) yield parseFrame(line);
+      }
+    }
+    if (signal?.aborted || (stream instanceof Readable && !stream.readableEnded)) return;
+    if (pendingCR) append("\r");
+    const line = takeLine();
+    if (line) yield parseFrame(line);
+  } catch (error) {
+    if (!signal?.aborted) throw error;
   } finally {
-    rl.close();
+    stream.pause();
   }
 }

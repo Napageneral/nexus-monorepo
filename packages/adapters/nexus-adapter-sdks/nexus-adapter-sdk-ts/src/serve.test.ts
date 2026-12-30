@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import { AdapterServeSession } from "./serve.js";
 
 describe("adapter input lifetime", () => {
-  it("stops on abort without waiting for the next line or closing caller-owned stdin", async () => {
+  const limit = 4 * 1024 * 1024;
+  const cancel = (id: string) => JSON.stringify({ type: "invoke.cancel", request_id: id });
+
+  function startReader() {
     const stdin = new PassThrough();
     const controller = new AbortController();
     const session = new AdapterServeSession({
@@ -13,42 +16,114 @@ describe("adapter input lifetime", () => {
       stdout: process.stdout,
       signal: controller.signal,
     });
-    const running = session.serve({});
-    try {
-      expect(stdin.listenerCount("data")).toBe(1);
-      controller.abort();
-      expect(stdin.listenerCount("data")).toBe(0);
-      await running;
-      expect(stdin.destroyed).toBe(false);
+    const ids: string[] = [];
+    const running = session.serve({
+      onCancel({ request_id }) {
+        ids.push(request_id);
+      },
+    });
+    function expectCleanup() {
+      for (const event of ["data", "end", "error", "close"]) {
+        expect(stdin.listenerCount(event)).toBe(0);
+      }
       expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
-    } finally {
-      stdin.end();
-      await running;
     }
+    return { stdin, controller, running, ids, expectCleanup };
+  }
+
+  it("dispatches exactly 4 MiB split inside a UTF-8 character and across CRLF", async () => {
+    const { stdin, running, ids, expectCleanup } = startReader();
+    const id = "🌙";
+    const record = Buffer.from(cancel(id));
+    const split = record.indexOf(id) + 2;
+    stdin.write(Buffer.alloc(limit - record.length, 0x20));
+    stdin.write(record.subarray(0, split));
+    stdin.write(record.subarray(split));
+    stdin.write("\r");
+    stdin.end("\n" + cancel("next") + "\n");
+    await running;
+    expect(ids).toEqual([id, "next"]);
+    expectCleanup();
+  });
+
+  it("skips blank lines and preserves order across split CRLF, batched frames and EOF", async () => {
+    const { stdin, running, ids, expectCleanup } = startReader();
+    stdin.write(cancel("first") + "\r");
+    stdin.write("\n\n \t\r\n" + cancel("second") + "\n" + cancel("third") + "\n");
+    stdin.end(cancel("last"));
+    await running;
+    expect(ids).toEqual(["first", "second", "third", "last"]);
+    expectCleanup();
+  });
+
+  it("rejects the first excess byte without waiting for a delimiter or EOF", async () => {
+    const { stdin, running, ids, expectCleanup } = startReader();
+    const record = Buffer.from(cancel("private-🌙"));
+    stdin.write(record);
+    stdin.write(Buffer.alloc(limit - record.length, 0x20));
+    stdin.write(" ");
+    await expect(running).rejects.toMatchObject({ message: "Adapter input frame exceeds 4 MiB" });
+    expectCleanup();
+    expect(stdin.destroyed).toBe(false);
+    expect(stdin.writableEnded).toBe(false);
+    stdin.end("\n" + cancel("later") + "\n");
+    expect(ids).toEqual([]);
+  });
+
+  it("never dispatches an oversized frame or a later frame in the same chunk", async () => {
+    const { stdin, running, ids, expectCleanup } = startReader();
+    stdin.setEncoding("utf8");
+    const record = cancel("private-🌙");
+    const padding = " ".repeat(limit + 1 - Buffer.byteLength(record));
+    stdin.end(record + padding + "\n" + cancel("later") + "\n");
+    await expect(running).rejects.toThrow("exceeds 4 MiB");
+    expect(ids).toEqual([]);
+    expectCleanup();
+  });
+
+  it("counts a lone trailing CR as payload at EOF", async () => {
+    const { stdin, running, ids, expectCleanup } = startReader();
+    const record = cancel("private");
+    stdin.write(Buffer.alloc(limit - Buffer.byteLength(record), 0x20));
+    stdin.end(record + "\r");
+    await expect(running).rejects.toThrow("exceeds 4 MiB");
+    expect(ids).toEqual([]);
+    expectCleanup();
+  });
+
+  it("stops mid-frame on abort without closing caller-owned stdin", async () => {
+    const { stdin, controller, running, ids, expectCleanup } = startReader();
+    stdin.write('{"type":"invoke.cancel",');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(stdin.listenerCount("data")).toBe(1);
+    controller.abort();
+    expectCleanup();
+    await running;
+    expect(stdin.destroyed).toBe(false);
+    expect(stdin.writableEnded).toBe(false);
+    const next = new AdapterServeSession({ stdin, stdout: process.stdout });
+    const onCancel = vi.fn();
+    const restarted = next.serve({ onCancel });
+    stdin.end(cancel("later") + "\n");
+    await restarted;
+    expect(onCancel).toHaveBeenCalledWith({ type: "invoke.cancel", request_id: "later" });
+    expect(ids).toEqual([]);
+    expectCleanup();
   });
 
   it.each(["stream", "parse"])("releases the reader on %s failure", async (failure) => {
-    const stdin = new PassThrough();
-    const controller = new AbortController();
-    const session = new AdapterServeSession({
-      stdin,
-      stdout: process.stdout,
-      signal: controller.signal,
-    });
-    const running = session.serve({});
+    const { stdin, running, expectCleanup } = startReader();
     if (failure === "stream") {
       stdin.destroy(new Error("input failed"));
       await expect(running).rejects.toThrow("input failed");
     } else {
-      stdin.write("invalid\n");
+      stdin.write("private-invalid-input\n");
       await expect(running).rejects.toThrow(SyntaxError);
+      await expect(running).rejects.not.toThrow("private");
       expect(stdin.destroyed).toBe(false);
       stdin.end();
     }
-    expect(stdin.listenerCount("data")).toBe(0);
-    expect(stdin.listenerCount("end")).toBe(0);
-    expect(stdin.listenerCount("error")).toBe(0);
-    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    expectCleanup();
   });
 });
 
