@@ -1201,6 +1201,182 @@ describe("server inventory", () => {
   });
 });
 
+describe("bounded runtime responses", () => {
+  const jsonLimit = 1024 * 1024;
+  const embedLimit = 8 * jsonLimit;
+  const secret = "private-runtime-detail";
+  const platform = { os: "linux", arch: "test-🌙" };
+  const catalog = JSON.stringify({
+    items: [{ app_id: "console", display_name: "Console 🌙", entry_path: "/app/console" }],
+  });
+  const health = JSON.stringify({ ok: true, payload: { platform } });
+  const html = "<html><body>Console 🌙</body></html>";
+
+  async function exerciseRuntime(
+    scenario: "exact" | "chunked" | "understated" | "oversized" | "stalled" | "truncated" | "error" | "throws",
+  ) {
+    const cancelled: string[] = [];
+    const runtime = await listen(createHttpServer((req, res) => {
+      req.resume();
+      const route = req.url!;
+      const embedded = route === "/app/console";
+      res.setHeader("content-type", embedded ? "text/html" : "application/json");
+      if (route === "/health" && scenario !== "error") {
+        res.end(JSON.stringify({ ok: true, detail: secret }));
+        return;
+      }
+      res.on("close", () => {
+        if (!res.writableEnded) cancelled.push(route);
+      });
+      // A timeout at the five-second deadline must not masquerade as early cancellation.
+      if (scenario !== "stalled") res.setTimeout(3_000, () => res.end());
+      if (scenario === "error") {
+        res.writeHead(500);
+        res.write(JSON.stringify({ error: secret, detail: secret }));
+        return;
+      }
+      const limit = embedded ? embedLimit : jsonLimit;
+      if (scenario === "oversized") {
+        res.setHeader("content-length", limit + 1);
+        res.flushHeaders();
+        return;
+      }
+      const text = embedded ? html : route === "/api/apps" ? catalog : health;
+      const bytes = Buffer.alloc(limit, " ");
+      bytes.write(text);
+      if (scenario === "truncated") {
+        // The prefix alone is valid JSON, but the HTTP message is incomplete.
+        res.setHeader("content-length", limit);
+        res.write(text);
+        setImmediate(() => res.destroy());
+        return;
+      }
+      if (scenario === "exact") {
+        res.setHeader("content-length", limit);
+        const split = bytes.indexOf("🌙") + 2;
+        res.write(bytes.subarray(0, split));
+        setImmediate(() => res.end(bytes.subarray(split)));
+        return;
+      }
+      // Leave EOF pending so a rejection must cancel the upstream stream.
+      res.write(bytes);
+      if (scenario !== "stalled") res.write(" ");
+    }));
+    const config = baseConfig(runtime.origin);
+    seedProducts(config, [{ productId: "spike", displayName: "Spike" }]);
+    stageFakePackage(config, "spike", "1.2.3", "app", undefined, platform);
+    const install = vi.spyOn(sshHelper, "installPackageViaRuntimeHttp").mockResolvedValue({ ok: true });
+    vi.spyOn(sshHelper, "installPackageViaSSH").mockResolvedValue({ ok: true });
+    const frontdoor = await listen(createFrontdoorServer({ config }).server);
+    const cookie = await login(frontdoor.origin);
+    withStore(config, (store) => {
+      store.updateServer("tenant-dev", {
+        // Use the hosted platform lookup instead of local OS inference.
+        transportHost: "runtime.test",
+        runtimePort: Number(new URL(runtime.origin).port),
+        runtimeOs: null,
+        runtimeArch: null,
+      });
+    });
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname === "runtime.test") url.hostname = "127.0.0.1";
+      if (url.origin !== runtime.origin) return realFetch(input, init);
+      if (scenario === "throws") throw new Error(secret);
+      const response = await realFetch(url, init);
+      if (scenario !== "understated" || url.pathname === "/health") return response;
+      // HTTP framing would cut off the body at the advertised length. Override
+      // the metadata after framing and keep the real, cancellable network stream.
+      const headers = new Headers(response.headers);
+      headers.delete("transfer-encoding");
+      headers.set("content-length", "1");
+      return new Response(response.body, { headers });
+    });
+
+    const [diagnostics, purchase, embed] = await Promise.all([
+      fetch(`${frontdoor.origin}/api/servers/tenant-dev/launch-diagnostics`, { headers: { cookie } }),
+      fetch(`${frontdoor.origin}/api/apps/spike/purchase`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ server_id: "tenant-dev", install: true }),
+      }),
+      fetch(`${frontdoor.origin}/app/console?__nxf_embed=1`, { headers: { cookie, accept: "text/html" } }),
+    ]);
+    expect(diagnostics.status).toBe(200);
+    const diagnosticBody = await diagnostics.json();
+    const purchaseBody = await purchase.json();
+    const document = await embed.text();
+    expect(JSON.stringify([diagnosticBody, purchaseBody])).not.toContain(secret);
+    expect(document).not.toContain(secret);
+    const cached = withStore(config, (store) => store.getServer("tenant-dev"));
+    return { diagnosticBody, purchase, purchaseBody, embed, document, cached, install, cancelled, runtime };
+  }
+
+  it("accepts the exact byte limits and decodes split UTF-8 once at EOF", async () => {
+    const result = await exerciseRuntime("exact");
+    expect(result.diagnosticBody).toMatchObject({
+      launch_ready: true,
+      app_catalog: { ok: true, items: [{ display_name: "Console 🌙" }] },
+    });
+    expect(result.purchase.status).toBe(200);
+    expect(result.cached).toMatchObject({ runtimeOs: platform.os, runtimeArch: platform.arch });
+    expect(result.install).toHaveBeenCalledOnce();
+    expect(result.embed.status).toBe(200);
+    expect(result.document).toContain("Console 🌙");
+    expect(result.document.match(/id="nxf-embedded-app-bridge"/g)).toHaveLength(1);
+    expect(Buffer.byteLength(result.document)).toBeGreaterThan(embedLimit);
+  });
+
+  it.each(["chunked", "understated", "oversized", "stalled", "truncated", "error", "throws"] as const)(
+    "rejects %s responses without partial output, platform writes or leaked details",
+    async (scenario) => {
+      const result = await exerciseRuntime(scenario);
+      const upstreamError = scenario === "error";
+      const error = upstreamError ? "runtime_http_500" : "runtime_unreachable";
+      expect(result.diagnosticBody).toMatchObject({
+        launch_ready: false,
+        app_catalog: { ok: false, error, app_count: 0, items: [] },
+        ...(upstreamError || scenario === "throws"
+          ? { runtime_health: { ok: false, error, body: null } }
+          : {}),
+      });
+      expect(result.purchase.status).toBe(502);
+      expect(result.purchaseBody).toMatchObject({ error: "server_runtime_platform_unavailable" });
+      expect(result.cached).toMatchObject({ runtimeOs: null, runtimeArch: null });
+      expect(result.install).not.toHaveBeenCalled();
+      expect(result.embed.status).toBe(upstreamError ? 500 : 502);
+      expect(result.document).toContain("nxf:embed-error");
+      expect(result.document).not.toContain("Console 🌙");
+      expect(result.document.length).toBeLessThan(4096);
+      if (scenario !== "truncated" && scenario !== "throws") {
+        const routes = ["/api/apps", "/runtime/operations/runtime.health", "/app/console"];
+        if (upstreamError) routes.push("/health");
+        await vi.waitFor(() => expect(result.cancelled.sort()).toEqual(routes.sort()));
+        // Undici opens replacement sockets after cancellation. Close them only after proving cancellation.
+        result.runtime.server.closeAllConnections();
+      }
+    },
+    10_000,
+  );
+
+  it("forwards non-HTML embedded bytes without UTF-8 conversion", async () => {
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00]);
+    const runtime = await listen(createHttpServer((_req, res) => {
+      res.setHeader("content-type", "image/png");
+      res.end(bytes);
+    }));
+    const frontdoor = await listen(createFrontdoorServer({ config: baseConfig(runtime.origin) }).server);
+    const cookie = await login(frontdoor.origin);
+    const response = await fetch(`${frontdoor.origin}/app/console?__nxf_embed=1`, {
+      headers: { cookie, accept: "text/html" },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  });
+});
+
 describe("frontdoor scaffold", () => {
   it("serves shell actions for install-on-selected-server and explicit new-server install", async () => {
     const runtime = await listen(
