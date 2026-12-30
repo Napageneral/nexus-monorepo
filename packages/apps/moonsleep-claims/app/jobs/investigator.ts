@@ -161,15 +161,18 @@ export async function executeMoonSleepClaimsInvestigator(
   const classifierRead = await ctx.invoke<{ record?: RuntimeRecord }>("records.get", {
     id: classifierRecordId,
   });
-  const classifierRecord = classifierRead.record;
-  const classifierPayload = asObject(classifierRecord?.payload);
+  const classifierRecord = classifierRead?.record;
+  if (!classifierRecord || asString(classifierRecord.id) !== classifierRecordId) {
+    throw nonRetryable(`Claims classifier record is unavailable: ${classifierRecordId}`);
+  }
+  const classifierPayload = asObject(classifierRecord.payload);
   const derivation = asObject(classifierPayload.derivation);
   const assertion = asObject(classifierPayload.assertion);
   const decision = asObject(assertion.decision);
   const sourceRecordId = asString(derivation.source_record_id);
   const relevance = asString(decision.relevance) as MoonSleepClaimsRelevance;
   if (
-    asString(classifierRecord?.platform) !== "nex-derived" ||
+    asString(classifierRecord.platform) !== "nex-derived" ||
     asString(derivation.producer_id) !== MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_ID ||
     asString(derivation.producer_version) !== MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION ||
     !isMoonSleepGmailMessageSourceRecordId(sourceRecordId) ||
@@ -203,7 +206,10 @@ export async function executeMoonSleepClaimsInvestigator(
         offset: 0,
       })
     : { records: [sourceRecord] };
-  const threadRecords = Array.isArray(listed.records) ? listed.records : [];
+  const threadRecords = listed?.records;
+  if (!Array.isArray(threadRecords)) {
+    throw nonRetryable("Claims thread lookup requires a records array");
+  }
   if (!threadRecords.some((record) => asString(record.id) === sourceRecordId)) {
     threadRecords.push(sourceRecord);
   }
