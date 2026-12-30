@@ -561,11 +561,29 @@ func beginSourceCapture(connectionID string, spec shopifySourceFamilySpec, now t
 	})
 }
 
+func validateSourceContinuation(current, next string) error {
+	next = strings.TrimSpace(next)
+	if next == "" {
+		return errors.New("incomplete Shopify source capture is missing next cursor")
+	}
+	// Compare the full opaque page cursor. It includes the discount stream,
+	// and is independent of the finance since_id checkpoint.
+	if next == strings.TrimSpace(current) {
+		return errors.New("incomplete Shopify source capture cursor did not advance")
+	}
+	return nil
+}
+
 func finishSourceCapture(connectionID, family, captureID, nextCursor, nextProviderCursor string, complete bool) error {
 	_, err := withLockedSourceState(connectionID, func(state *shopifySourceState) (struct{}, error) {
 		familyState := state.Families[family]
 		if familyState.Lease == nil || familyState.Lease.CaptureID != captureID {
 			return struct{}{}, errors.New("Shopify source capture lease changed before result staging")
+		}
+		if !complete {
+			if err := validateSourceContinuation(familyState.Lease.PageCursor, nextCursor); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if family == "finance.transactions" {
 			var err error
@@ -614,8 +632,8 @@ func commitSourceCapture(connectionID, family, captureID string) (shopifySourceC
 			familyState.WindowThrough = ""
 			familyState.WindowProviderCursor = ""
 		} else {
-			if strings.TrimSpace(lease.NextCursor) == "" {
-				return shopifySourceCommitResult{}, errors.New("incomplete Shopify source capture is missing next cursor")
+			if err := validateSourceContinuation(lease.PageCursor, lease.NextCursor); err != nil {
+				return shopifySourceCommitResult{}, err
 			}
 			familyState.PageCursor = lease.NextCursor
 			familyState.WindowThrough = lease.WindowThrough
@@ -1019,6 +1037,7 @@ func handleShopifySourceCaptureLocked(ctx nexadapter.AdapterContext[struct{}], s
 		}
 	}
 	if err := finishSourceCapture(state.ConnectionID, spec.Name, lease.CaptureID, nextCursor, nextProviderCursor, complete); err != nil {
+		abandonSourceCapture(state.ConnectionID, spec.Name, lease.CaptureID)
 		return nil, err
 	}
 	result := lease.result(state, spec.Name, records, complete)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -367,6 +368,158 @@ func TestSourceCaptureCommitsPagesOnlyAfterExplicitReceipt(t *testing.T) {
 	row := state.Families[spec.Name]
 	if row.Lease != nil || row.CursorISO != first.WindowThrough || row.PageCursor != "" {
 		t.Fatalf("unexpected durable state: %#v", row)
+	}
+}
+
+func TestSourceCaptureRejectsRepeatedOrderPageBeforeReturningRecords(t *testing.T) {
+	sourceStateFixture(t)
+	const family = "orders.delta"
+	const pageURL = "https://shop.invalid/admin/api/2026-01/orders.json?page_info="
+	initial := shopifySourceFamilyState{
+		CursorISO:     "2026-07-22T11:00:00Z",
+		WindowSince:   "2026-07-22T10:50:00Z",
+		WindowThrough: "2026-07-22T12:00:00Z",
+		PageCursor:    pageURL + "two",
+	}
+	current, link := initial.PageCursor, initial.PageCursor
+	state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != current {
+			t.Fatalf("requested %q, want %q", req.URL, current)
+		}
+		header := http.Header{}
+		if link != "" {
+			header.Set("Link", "<"+link+">; rel=\"next\"")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     header,
+			Body:       io.NopCloser(strings.NewReader(`{"orders":[{"id":101,"updated_at":"2026-07-22T11:30:00Z"}]}`)),
+		}, nil
+	})
+	state.ConnectionID = "shopify-primary"
+	_, err := withLockedSourceState(state.ConnectionID, func(source *shopifySourceState) (struct{}, error) {
+		source.Families[family] = initial
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := nexadapter.AdapterContext[struct{}]{Context: context.Background(), ConnectionID: state.ConnectionID}
+	capture := func() (any, error) {
+		return handleShopifySourceCaptureLocked(ctx, state, map[string]any{"family": family})
+	}
+	result, err := capture()
+	if err == nil || !strings.Contains(err.Error(), "cursor did not advance") || result != nil {
+		t.Fatalf("stalled capture returned result=%T err=%v", result, err)
+	}
+	row, err := withLockedSourceState(state.ConnectionID, func(source *shopifySourceState) (shopifySourceFamilyState, error) {
+		return source.Families[family], nil
+	})
+	if err != nil || row != initial {
+		t.Fatalf("failed capture changed checkpoint or retained lease: row=%#v err=%v", row, err)
+	}
+
+	for _, next := range []string{pageURL + "three", ""} {
+		link = next
+		raw, err := capture()
+		if err != nil {
+			t.Fatalf("capture %q: %v", current, err)
+		}
+		page := raw.(shopifySourceCaptureResult)
+		if page.PageCursor != current || page.NextCursor != next || page.Complete != (next == "") ||
+			page.WindowThrough != initial.WindowThrough || page.RequestSince != initial.WindowSince || len(page.Records) != 1 {
+			t.Fatalf("unexpected resumed page: %#v", page)
+		}
+		commit, err := commitSourceCapture(state.ConnectionID, family, page.CaptureID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantISO := initial.CursorISO
+		if page.Complete {
+			wantISO = initial.WindowThrough
+		}
+		if commit.PageCursor != next || commit.CursorISO != wantISO || commit.Complete != page.Complete {
+			t.Fatalf("unexpected resumed checkpoint: %#v", commit)
+		}
+		current = next
+	}
+}
+
+func TestSourceCaptureRejectsRepeatedFinancePageEvenWithHigherTransactionID(t *testing.T) {
+	const connection = "shopify-primary"
+	const family = "finance.transactions"
+	t.Setenv(nexadapter.AdapterStateDirEnvVar, "")
+	t.Cleanup(func() { disableManagedSourceState(connection) })
+	initial := shopifySourceFamilyState{
+		ProviderCursor:       "100",
+		WindowProviderCursor: "200",
+		WindowSince:          "2026-07-22T10:00:00Z",
+		WindowThrough:        "2026-07-22T12:00:00Z",
+		PageCursor:           "https://shop.invalid/admin/api/2026-01/shopify_payments/balance/transactions.json?page_info=two",
+	}
+	if _, err := enableManagedSourceState(connection, managedShopifyRuntime(t, map[string]shopifySourceFamilyState{family: initial})); err != nil {
+		t.Fatal(err)
+	}
+	state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Link": {"<" + req.URL.String() + ">; rel=\"next\""}},
+			Body:       io.NopCloser(strings.NewReader(`{"transactions":[{"id":300,"processed_at":"2026-07-22T11:00:00Z"}]}`)),
+		}, nil
+	})
+	state.ConnectionID = connection
+	ctx := nexadapter.AdapterContext[struct{}]{Context: context.Background(), ConnectionID: connection}
+	result, err := handleShopifySourceCaptureLocked(ctx, state, map[string]any{"family": family})
+	if err == nil || !strings.Contains(err.Error(), "cursor did not advance") || result != nil {
+		t.Fatalf("stalled finance capture returned result=%T err=%v", result, err)
+	}
+	if changes := managedSourceStateFor(connection).changedCheckpoints(); len(changes) != 0 {
+		t.Fatalf("stalled finance capture changed checkpoint: %#v", changes)
+	}
+}
+
+func TestSourceCaptureDiscountStreamSwitchAdvancesWithEmptyInnerCursor(t *testing.T) {
+	sourceStateFixture(t)
+	const connection = "shopify-primary"
+	spec := shopifySourceFamilies["discounts.delta"]
+	for _, next := range []string{
+		formatDiscountSourceCursor("code", "end"),
+		formatDiscountSourceCursor("automatic", ""),
+		formatDiscountSourceCursor("automatic", "end"),
+		"",
+	} {
+		lease, err := beginSourceCapture(connection, spec, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := finishSourceCapture(connection, spec.Name, lease.CaptureID, next, "", next == ""); err != nil {
+			t.Fatalf("stage discount page %q -> %q: %v", lease.PageCursor, next, err)
+		}
+		commit, err := commitSourceCapture(connection, spec.Name, lease.CaptureID)
+		if err != nil || commit.PageCursor != next || commit.Complete != (next == "") {
+			t.Fatalf("discount checkpoint=%#v err=%v", commit, err)
+		}
+	}
+}
+
+func TestSourceCommitRejectsPreviouslyStagedStalledCursor(t *testing.T) {
+	const connection = "shopify-primary"
+	const family = "customers.delta"
+	t.Cleanup(func() { disableManagedSourceState(connection) })
+	initial := shopifySourceFamilyState{
+		PageCursor: "customer-page",
+		Lease: &shopifySourceLease{
+			CaptureID: "stalled", PageCursor: "customer-page", NextCursor: " customer-page ",
+		},
+	}
+	if _, err := enableManagedSourceState(connection, managedShopifyRuntime(t, map[string]shopifySourceFamilyState{family: initial})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitSourceCapture(connection, family, initial.Lease.CaptureID); err == nil || !strings.Contains(err.Error(), "cursor did not advance") {
+		t.Fatalf("stalled commit error = %v", err)
+	}
+	if changes := managedSourceStateFor(connection).changedCheckpoints(); len(changes) != 0 {
+		t.Fatalf("stalled commit changed checkpoint: %#v", changes)
 	}
 }
 
