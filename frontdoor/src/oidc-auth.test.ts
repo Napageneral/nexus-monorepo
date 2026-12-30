@@ -122,53 +122,158 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("OIDC JWK verification", () => {
-  it.each(["token", "jwks", "profile"])("aborts stalled %s reads and consumes state", async (phase) => {
-    const key = buildKeyPair("test");
+describe("OIDC response bodies", () => {
+  const limit = 1024 * 1024;
+  const issuer = "https://issuer.example.com";
+  const key = buildKeyPair("clé");
+  const endpoints = ["token", "jwks", "userinfo"] as const;
+
+  function start(
+    endpoint: (typeof endpoints)[number],
+    respond: (payload: object, init: RequestInit) => Response | Promise<Response>,
+    oidc = new OidcFlowManager(),
+  ) {
     const config = baseConfig();
-    const issuer = "https://issuer.example.com";
     config.oidcProviders.set("mock", {
       issuer, clientId: "test", authorizeUrl: issuer + "/auth", tokenUrl: issuer + "/token",
-      jwksUrl: issuer + "/jwks", userInfoUrl: issuer + "/profile", redirectUri: issuer + "/callback",
+      jwksUrl: issuer + "/jwks", userInfoUrl: issuer + "/userinfo", redirectUri: issuer + "/callback",
     });
-    const oidc = new OidcFlowManager();
     const started = oidc.begin({ config, provider: "mock" });
     const args = { config, provider: "mock", state: started.state, code: "once" };
     const idToken = signRs256Jwt({
-      privateKey: key.privateKey, kid: "test",
+      privateKey: key.privateKey, kid: "clé",
       claims: {
         iss: issuer, aud: "test", sub: "123", exp: Math.floor(Date.now() / 1000) + 300,
-        nonce: new URL(started.redirectUrl).searchParams.get("nonce"),
+        nonce: new URL(started.redirectUrl).searchParams.get("nonce"), email: "alice@example.com",
       },
     });
-    const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
-    let notify!: () => void;
-    const reached = new Promise<void>(resolve => { notify = resolve; });
+    const payloads = {
+      token: { id_token: idToken, access_token: "privé" },
+      jwks: { keys: [key.publicJwk] },
+      userinfo: { name: "René" },
+    };
     const request = vi.fn(async (url: string, init: RequestInit) => {
-      expect(init.signal).toBe(controller.signal);
-      if (url === issuer + "/" + phase) {
-        const stall = () => new Promise<never>((_, reject) => {
-          init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
-          notify();
-        });
-        if (phase === "token") return stall();
-        return Object.assign(new Response(), { json: stall });
-      }
-      return url === issuer + "/token"
-        ? Response.json({ id_token: idToken, access_token: "test" })
-        : Response.json({ keys: [key.publicJwk] });
+      const phase = endpoints.find((name) => url === issuer + "/" + name);
+      if (!phase) throw new Error("unexpected fetch");
+      if (phase === "userinfo") expect(init.headers).toMatchObject({ authorization: "Bearer privé" });
+      return phase === endpoint ? respond(payloads[phase], init) : Response.json(payloads[phase]);
     });
     vi.stubGlobal("fetch", request);
+    return { oidc, args, request };
+  }
+
+  function atLimit(payload: object) {
+    const json = Buffer.from(JSON.stringify(payload));
+    return Buffer.concat([Buffer.alloc(limit - json.length, 0x20), json]);
+  }
+
+  describe.each(endpoints)("%s", (endpoint) => {
+    it("accepts exactly 1 MiB with a split UTF-8 character and reuses the verified keys", async () => {
+      const { oidc, args } = start(endpoint, (payload) => {
+        const bytes = atLimit(payload);
+        const split = bytes.indexOf("é") + 1;
+        expect(split).toBeGreaterThan(limit - 100);
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, split));
+            controller.enqueue(bytes.subarray(split));
+            controller.close();
+          },
+        }), { headers: { "content-length": String(limit) } });
+      });
+      const result = await oidc.complete(args);
+      expect(result.principal.displayName).toBe("René");
+      const cached = start("jwks", () => { throw new Error("expected cached keys"); }, oidc);
+      await expect(oidc.complete(cached.args)).resolves.toMatchObject({ principal: { entityId: "oidc:123" } });
+    });
+
+    it.each([undefined, "1", String(limit + 1)])("rejects overflow with Content-Length %s", async (length) => {
+      const cancel = vi.fn();
+      const pull = vi.fn();
+      const { oidc, args } = start(endpoint, (payload) => {
+        // A complete valid document at the limit, then one more byte. Leave the stream open.
+        const chunks = [atLimit(payload), Buffer.from(" ")];
+        pull.mockImplementation((controller) => {
+          const chunk = chunks.shift();
+          if (chunk) controller.enqueue(chunk);
+          else controller.close();
+        });
+        return new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), {
+          headers: length ? { "content-length": length } : {},
+        });
+      });
+      const resolvePrincipal = vi.fn();
+      await expect(oidc.complete({ ...args, resolvePrincipal })).rejects.toThrow(
+        new Error(`oidc_${endpoint}_response_too_large`),
+      );
+      expect(pull).toHaveBeenCalledTimes(length === String(limit + 1) ? 0 : 2);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(resolvePrincipal).not.toHaveBeenCalled();
+      if (endpoint === "jwks") {
+        const retry = start("jwks", (payload) => Response.json(payload), oidc);
+        await oidc.complete(retry.args);
+        expect(retry.request).toHaveBeenCalledWith(issuer + "/jwks", expect.anything());
+      }
+    });
+
+    it("hides response text on malformed JSON", async () => {
+      const { oidc, args } = start(endpoint, () => new Response("private provider data"));
+      await expect(oidc.complete(args)).rejects.toThrow(new Error(`oidc_${endpoint}_invalid_response`));
+    });
+
+    it("hides stream errors and releases the reader", async () => {
+      const body = new ReadableStream({
+        pull(controller) { controller.error(new Error("private provider data")); },
+      });
+      const { oidc, args } = start(endpoint, () => new Response(body));
+      await expect(oidc.complete(args)).rejects.toThrow(new Error(`oidc_${endpoint}_invalid_response`));
+      expect(body.locked).toBe(false);
+    });
+
+    it("cancels stalled reads and consumes state on timeout", async () => {
+      const controller = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+      let notify!: () => void;
+      const reached = new Promise<void>((resolve) => { notify = resolve; });
+      const cancel = vi.fn();
+      const { oidc, args, request } = start(endpoint, () =>
+        new Response(new ReadableStream({ pull: () => notify(), cancel }, { highWaterMark: 0 })),
+      );
+      const pending = oidc.complete(args);
+      await Promise.race([reached, pending]);
+      await expect(oidc.complete(args)).rejects.toThrow("invalid_oidc_state");
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+      for (const [, init] of request.mock.calls) expect(init.signal).toBe(controller.signal);
+      controller.abort(new Error("deadline"));
+      await expect(pending).rejects.toThrow(new Error(`oidc_${endpoint}_invalid_response`));
+      expect(cancel).toHaveBeenCalledTimes(1);
+      await expect(oidc.complete(args)).rejects.toThrow("invalid_oidc_state");
+    });
+  });
+
+  it("aborts a stalled token fetch before headers arrive", async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    const { oidc, args } = start("token", (_, { signal }) => new Promise<never>((_, reject) => {
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    }));
     const pending = oidc.complete(args);
-    await Promise.race([reached, pending]);
-    await expect(oidc.complete(args)).rejects.toThrow("invalid_oidc_state");
-    expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
     controller.abort(new Error("deadline"));
     await expect(pending).rejects.toThrow("deadline");
     await expect(oidc.complete(args)).rejects.toThrow("invalid_oidc_state");
   });
 
+  it("cancels a non-OK optional profile and signs in with ID token claims", async () => {
+    const cancel = vi.fn();
+    const { oidc, args } = start("userinfo", () => new Response(new ReadableStream({ cancel }), { status: 503 }));
+    const result = await oidc.complete(args);
+    expect(result.principal.email).toBe("alice@example.com");
+    expect(result.principal.displayName).toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OIDC JWK verification", () => {
   it("verifies ID token signature + claims against provider JWKs", async () => {
     const key = buildKeyPair("kid-1");
     const config = baseConfig();
