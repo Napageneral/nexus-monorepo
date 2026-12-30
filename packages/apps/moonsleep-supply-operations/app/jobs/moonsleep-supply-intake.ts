@@ -443,6 +443,32 @@ function outboundCounterparty(record: SupplyRecord): string {
   return known ?? external[0] ?? recipients[0] ?? "";
 }
 
+type RecordCursor = { timestamp: number; received_at: number; id: string };
+
+function hasRecordCursor(row: SupplyRecord): row is SupplyRecord & RecordCursor {
+  const { timestamp, received_at, id } = row;
+  return (
+    typeof timestamp === "number" &&
+    Number.isSafeInteger(timestamp) &&
+    timestamp > 0 &&
+    typeof received_at === "number" &&
+    Number.isSafeInteger(received_at) &&
+    received_at >= 0 &&
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.trim() === id
+  );
+}
+
+/** Ascending provider order. A negative result proves a is strictly earlier than b. */
+function compareRecordCursors(a: RecordCursor, b: RecordCursor): number {
+  return (
+    a.timestamp - b.timestamp ||
+    a.received_at - b.received_at ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+}
+
 /** How many earlier Records of the thread a reference-less message may inherit its subject from. */
 const SUBJECT_INHERIT_WINDOW = 20;
 
@@ -455,9 +481,10 @@ const SUBJECT_INHERIT_WINDOW = 20;
 async function inheritSubjectRefs(
   ctx: JobScriptContext,
   message: SupplyMessage,
-  recordId: string,
+  trigger: SupplyRecord,
 ): Promise<{ refs: MoonSleepSupplySubjectRef[]; fromRecordId: string | null }> {
-  if (!message.providerThreadId) {
+  // occurredAt may be the wall clock when the original timestamp is unavailable.
+  if (!message.providerThreadId || !hasRecordCursor(trigger)) {
     return { refs: [], fromRecordId: null };
   }
   try {
@@ -468,23 +495,19 @@ async function inheritSubjectRefs(
     });
     const earlier = asArray(listed.records)
       .map((row) => asObject(row) as SupplyRecord)
-      .filter(
-        (row) =>
-          asString(row.id) &&
-          asString(row.id) !== recordId &&
-          (Number(row.timestamp) || 0) <= message.occurredAt,
-      )
-      .toSorted((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+      .filter(hasRecordCursor)
+      .filter((row) => row.id !== trigger.id && compareRecordCursors(row, trigger) < 0)
+      .toSorted((a, b) => compareRecordCursors(b, a));
     for (const row of earlier) {
       const subject = asString(metadataValue(row, "subject"));
       const refs = extractMoonSleepSupplySubjectRefs(`${subject}\n${asString(row.content)}`);
       if (refs.length > 0) {
-        return { refs, fromRecordId: asString(row.id) };
+        return { refs, fromRecordId: row.id };
       }
     }
   } catch (error) {
     ctx.log.warn(
-      `supply intake subject inheritance failed for ${recordId}: ${error instanceof Error ? error.message : String(error)}`,
+      `supply intake subject inheritance failed for ${trigger.id}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   return { refs: [], fromRecordId: null };
@@ -626,7 +649,7 @@ async function processIntakeEvent(
   const inherited =
     ownRefs.length > 0
       ? { refs: [], fromRecordId: null }
-      : await inheritSubjectRefs(ctx, message, recordId);
+      : await inheritSubjectRefs(ctx, message, record);
   const refs = ownRefs.length > 0 ? ownRefs : inherited.refs;
   const canonicalSubjectId = moonSleepSupplyCanonicalSubjectId({
     refs,
@@ -1150,16 +1173,15 @@ async function readAlibabaBoundary(
   // records.list orders by (timestamp, received_at, id) descending. Keep the repair
   // separate until a short page proves it complete. Overlap with the window is expected.
   const instant = new Map<string, SupplyRecord>();
-  let beforeReceivedAt = Number.MAX_SAFE_INTEGER;
-  let beforeId = "~";
+  let before = { timestamp: cutInstant, received_at: Number.MAX_SAFE_INTEGER, id: "~" };
   for (let page = 0; page < SITUATION_INSTANT_MAX_PAGES; page += 1) {
     const { records } = await ctx.invoke<{ records?: unknown }>("records.list", {
       platform: thread.platform,
       thread_id: thread.thread_id,
       after_timestamp: cutInstant,
       before_timestamp: cutInstant,
-      before_received_at: beforeReceivedAt,
-      before_id: beforeId,
+      before_received_at: before.received_at,
+      before_id: before.id,
       limit: SITUATION_INSTANT_ROWS,
     });
     if (!Array.isArray(records) || records.length > SITUATION_INSTANT_ROWS) {
@@ -1167,30 +1189,17 @@ async function readAlibabaBoundary(
     }
     for (const row of records) {
       const record = asObject(row);
-      const { id, received_at: receivedAt } = record;
       if (record.timestamp !== cutInstant) {
         throw new Error("Alibaba boundary row has the wrong timestamp");
       }
-      if (
-        typeof id !== "string" ||
-        !id ||
-        id.trim() !== id ||
-        typeof receivedAt !== "number" ||
-        !Number.isSafeInteger(receivedAt) ||
-        receivedAt < 0
-      ) {
+      if (!hasRecordCursor(record)) {
         throw new Error("Invalid Alibaba boundary cursor");
       }
-      if (
-        instant.has(id) ||
-        receivedAt > beforeReceivedAt ||
-        (receivedAt === beforeReceivedAt && id >= beforeId)
-      ) {
+      if (instant.has(record.id) || compareRecordCursors(record, before) >= 0) {
         throw new Error("Alibaba boundary cursor did not advance");
       }
-      instant.set(id, record);
-      beforeReceivedAt = receivedAt;
-      beforeId = id;
+      instant.set(record.id, record);
+      before = record;
     }
     if (records.length < SITUATION_INSTANT_ROWS) {
       const omitted = windowRecords.some(
