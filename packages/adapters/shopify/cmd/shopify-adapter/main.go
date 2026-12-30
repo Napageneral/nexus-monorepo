@@ -68,7 +68,8 @@ type shopifyAccessToken struct {
 }
 
 type shopifyOrdersResponse struct {
-	Orders []shopifyOrder `json:"orders"`
+	Orders []shopifyOrder  `json:"orders"`
+	Errors json.RawMessage `json:"errors,omitempty"`
 }
 
 type shopifyOrderPage struct {
@@ -970,14 +971,16 @@ func fetchOrderPage(ctx context.Context, state *shopifyState, accessToken string
 	if readErr != nil {
 		return shopifyOrderPage{}, fmt.Errorf("read Shopify orders response: %w", readErr)
 	}
-	bodyText := strings.TrimSpace(string(bodyBytes))
 	if res.StatusCode >= 400 {
-		return shopifyOrderPage{}, fmt.Errorf("Shopify orders request failed (%d): %s", res.StatusCode, bodyText)
+		return shopifyOrderPage{}, fmt.Errorf("Shopify orders request failed (%d)", res.StatusCode)
 	}
 
 	var payload shopifyOrdersResponse
 	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
 		return shopifyOrderPage{}, fmt.Errorf("parse Shopify orders response: %w", err)
+	}
+	if payload.Errors != nil || payload.Orders == nil {
+		return shopifyOrderPage{}, errors.New("invalid Shopify orders response: expected an orders array without errors")
 	}
 	nextCursor := parseLinkHeader(res.Header.Get("Link"))["next"]
 	return shopifyOrderPage{

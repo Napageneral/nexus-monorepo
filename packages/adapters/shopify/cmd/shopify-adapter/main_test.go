@@ -606,6 +606,77 @@ func projectionFixture(t *testing.T, transport projectionTransport) *shopifyStat
 	return state
 }
 
+func TestShopifyOrderPageEnvelope(t *testing.T) {
+	const requestURL = "https://shop.invalid/admin/api/2026-01/orders.json?limit=2"
+	const nextURL = requestURL + "&page_info=a%2Bb%2Fc%3D"
+	const privateBody = "private-shopify-response-nm64"
+	fetch := func(t *testing.T, status int, body, next string) (shopifyOrderPage, error) {
+		t.Helper()
+		calls := 0
+		state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+			calls++
+			if calls > 1 || req.Method != http.MethodGet || req.URL.String() != requestURL {
+				t.Fatalf("unexpected request #%d: %s %s", calls, req.Method, req.URL)
+			}
+			header := make(http.Header)
+			if next != "" {
+				header.Set("Link", "<"+next+`>; rel="next"`)
+			}
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		page, err := fetchOrderPage(context.Background(), state, "test", requestURL)
+		if calls != 1 {
+			t.Fatalf("got %d requests, want one", calls)
+		}
+		return page, err
+	}
+
+	for _, body := range []string{
+		`{}`, `null`, `{"orders":null}`, `{"errors":"denied"}`, `{"orders":[null]}`, `{"orders":{}}`,
+		`{"orders":[],"errors":"denied"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			page, err := fetch(t, http.StatusOK, body, "")
+			if err == nil || page.Complete {
+				t.Fatalf("invalid envelope returned complete=%t, err=%v", page.Complete, err)
+			}
+		})
+	}
+	for _, status := range []int{http.StatusForbidden, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			page, err := fetch(t, status, privateBody, "")
+			if err == nil || page.Complete || strings.Contains(err.Error(), privateBody) || !strings.Contains(err.Error(), strconv.Itoa(status)) {
+				t.Fatalf("expected safe HTTP %d failure, got complete=%t, err=%v", status, page.Complete, err)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name string
+		body string
+		next string
+		ids  []int64
+	}{
+		{"empty final", `{"orders":[]}`, "", nil},
+		{"empty continuing", `{"orders":[]}`, nextURL, nil},
+		{"populated", `{"orders":[{"id":42},{"id":17}]}`, nextURL, []int64{42, 17}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			page, err := fetch(t, http.StatusOK, test.body, test.next)
+			if err != nil || page.RequestCursor != requestURL || page.NextCursor != test.next || page.Complete != (test.next == "") {
+				t.Fatalf("unexpected page: %+v, err=%v", page, err)
+			}
+			if page.Orders == nil || len(page.Orders) != len(test.ids) {
+				t.Fatalf("unexpected orders: %+v", page.Orders)
+			}
+			for i, id := range test.ids {
+				if page.Orders[i].ID != id {
+					t.Fatalf("order %d: got ID %d, want %d", i, page.Orders[i].ID, id)
+				}
+			}
+		})
+	}
+}
+
 func TestProjectionDeadline(t *testing.T) {
 	for _, stall := range []string{"headers", "body"} {
 		t.Run(stall, func(t *testing.T) {
