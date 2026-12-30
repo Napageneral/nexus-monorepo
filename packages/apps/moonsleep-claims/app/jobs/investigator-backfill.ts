@@ -2,10 +2,12 @@ import type { JobScriptContext } from "./context.js";
 import {
   activeBackfillRuns,
   isIdempotencyPayloadMismatch,
+  listBackfillRows,
   readBackfillCursor,
   readBackfillPage,
+  type BackfillRow,
 } from "./admission.js";
-import { asInteger, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
+import { asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_MAX_OUTSTANDING,
   MOONSLEEP_CLAIMS_INVESTIGATOR_BACKFILL_MAX_PAGE_SIZE,
@@ -19,16 +21,6 @@ import {
   MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_ID,
   MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION,
 } from "./relevance-classifier-contract.js";
-
-type RuntimeRecord = {
-  id?: unknown;
-  platform?: unknown;
-  timestamp?: unknown;
-  received_at?: unknown;
-  payload?: unknown;
-};
-
-type ScanCursor = { timestamp: number; receivedAt: number; id: string };
 
 function investigatorInput(classifierRecordId: string): Record<string, unknown> {
   return {
@@ -77,50 +69,31 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
     maximum: 100_000,
     label: "remaining_enqueue_budget",
   });
-  const cursor: ScanCursor | null = readBackfillCursor(input, "scan cursor requires timestamp, received_at, and id");
+  const cursor = readBackfillCursor(input, "scan cursor requires timestamp, received_at, and id");
   const activeBefore = await activeBackfillRuns(ctx, investigatorJobId);
   let capacity = Math.max(0, maxOutstanding - activeBefore);
-  let nextCursor = cursor;
   let examined = 0;
   let unrelated = 0;
   let negative = 0;
   let alreadyAdmitted = 0;
   let enqueued = 0;
-  let records: RuntimeRecord[] = [];
+  let rows: BackfillRow[] = [];
 
   if (capacity > 0) {
-    const listed = await ctx.invoke<{ records?: RuntimeRecord[] }>("records.list", {
-      platform: "nex-derived",
-      limit: pageSize,
-      offset: 0,
-      ...(cursor
-        ? {
-            before_timestamp: cursor.timestamp,
-            before_received_at: cursor.receivedAt,
-            before_id: cursor.id,
-          }
-        : {}),
-    });
-    records = Array.isArray(listed.records) ? listed.records : [];
-    for (const record of records) {
+    rows = await listBackfillRows(ctx, "nex-derived", pageSize, cursor);
+    for (const { record, cursor: rowCursor } of rows) {
       if (capacity <= 0 || enqueued >= remainingBudget) {
         break;
       }
       examined += 1;
-      const recordId = asString(record.id);
-      const timestamp = asInteger(record.timestamp, Number.NaN);
-      const receivedAt = asInteger(record.received_at, Number.NaN);
-      if (recordId && Number.isFinite(timestamp) && Number.isFinite(receivedAt)) {
-        nextCursor = { timestamp, receivedAt, id: recordId };
-      }
+      const recordId = rowCursor.id;
       const payload = asObject(record.payload);
       const derivation = asObject(payload.derivation);
       const assertion = asObject(payload.assertion);
       if (
         asString(record.platform) !== "nex-derived" ||
         asString(derivation.producer_id) !== MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_ID ||
-        asString(derivation.producer_version) !== MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION ||
-        !recordId
+        asString(derivation.producer_version) !== MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION
       ) {
         unrelated += 1;
         continue;
@@ -152,10 +125,9 @@ export async function executeMoonSleepClaimsInvestigatorBackfill(
     }
   }
 
+  const nextCursor = examined === 0 ? cursor : rows[examined - 1].cursor;
   const remainingEnqueueBudget = remainingBudget - enqueued;
-  const exhaustedPage = records.length > 0 && examined >= records.length;
-  const corpusPassComplete =
-    capacity > 0 && (records.length === 0 || (exhaustedPage && records.length < pageSize));
+  const corpusPassComplete = capacity > 0 && examined === rows.length && rows.length < pageSize;
   const shouldContinue = remainingEnqueueBudget > 0 && !corpusPassComplete;
   let continuationRunId: string | null = null;
   let continuationAlreadyAdmitted = false;
