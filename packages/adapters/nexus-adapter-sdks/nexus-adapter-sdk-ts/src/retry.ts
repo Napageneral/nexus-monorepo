@@ -61,6 +61,7 @@ export async function withRetry<T>(work: () => Promise<T>, options: RetryOptions
   let attempt = 0;
 
   while (true) {
+    options.signal?.throwIfAborted();
     attempt += 1;
     try {
       return await work();

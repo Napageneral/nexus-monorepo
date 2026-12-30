@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createAdapterLogger } from "./logger.js";
 import { pollBackfill } from "./monitor.js";
 import { withRetry } from "./retry.js";
@@ -89,4 +89,71 @@ it("honors the attempt budget even if retry is always requested", async () => {
   const options = { attempts: 3, shouldRetry: () => true, maxDelayMs: 0, initialDelayMs: 0 };
   await expect(withRetry(work, options)).rejects.toThrow("unavailable");
   expect(calls).toBe(3);
+});
+
+it("rejects before starting or classifying work when already aborted", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const work = vi.fn(async () => "unexpected");
+  const shouldRetry = vi.fn(() => true);
+  const onRetry = vi.fn();
+
+  await expect(withRetry(work, { signal: controller.signal, shouldRetry, onRetry }))
+    .rejects.toBe(controller.signal.reason);
+  expect(work).not.toHaveBeenCalled();
+  expect(shouldRetry).not.toHaveBeenCalled();
+  expect(onRetry).not.toHaveBeenCalled();
+});
+
+it.each(["onRetry", "backoff"])("stops before another attempt when aborted during %s", async (phase) => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const work = vi.fn().mockRejectedValue(new Error("unavailable"));
+    const shouldRetry = vi.fn(() => true);
+    const onRetry = vi.fn(async () => {
+      await Promise.resolve();
+      if (phase === "onRetry") controller.abort(reason);
+    });
+    const result = withRetry(work, { signal: controller.signal, initialDelayMs: 100, shouldRetry, onRetry });
+    if (phase === "backoff") {
+      await vi.advanceTimersByTimeAsync(50);
+      expect(vi.getTimerCount()).toBe(1);
+      controller.abort(reason);
+    }
+
+    await expect(result).rejects.toBe(reason);
+    expect(work).toHaveBeenCalledTimes(1);
+    expect(shouldRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    await vi.runAllTimersAsync();
+    expect(work).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("returns the next successful attempt after backoff", async () => {
+  vi.useFakeTimers();
+  try {
+    const work = vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue("ready");
+    const result = withRetry(work, { signal: new AbortController().signal, initialDelayMs: 100 });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(work).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBe("ready");
+    expect(work).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("propagates the original failure when shouldRetry declines", async () => {
+  const error = new Error("permanent failure");
+  const work = vi.fn().mockRejectedValue(error);
+  const onRetry = vi.fn();
+  await expect(withRetry(work, { shouldRetry: () => false, onRetry })).rejects.toBe(error);
+  expect(work).toHaveBeenCalledTimes(1);
+  expect(onRetry).not.toHaveBeenCalled();
 });
