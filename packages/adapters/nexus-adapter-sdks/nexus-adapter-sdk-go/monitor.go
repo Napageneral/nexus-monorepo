@@ -136,20 +136,26 @@ func PollBackfill[T any](config PollBackfillConfig[T]) func(ctx context.Context,
 			cursor = since
 		}
 
-		seen := make(map[time.Time]struct{})
+		// Compare instants independently of location and monotonic clock metadata.
+		seen := map[time.Time]struct{}{cursor.UTC(): {}}
 		for ctx.Err() == nil {
-			if len(seen) >= maxBackfillPages {
+			// The set includes the cursor for the page about to be fetched.
+			if len(seen) > maxBackfillPages {
 				return fmt.Errorf("backfill page limit reached (%d) with more pages pending", maxBackfillPages)
 			}
-			// Compare instants independently of location and monotonic clock metadata.
-			key := cursor.UTC()
-			if _, repeated := seen[key]; repeated {
-				return fmt.Errorf("backfill cursor repeated")
-			}
-			seen[key] = struct{}{}
 			records, newCursor, done, err := config.Fetch(ctx, cursor, since)
 			if err != nil {
 				return err
+			}
+			if !done {
+				if newCursor.IsZero() {
+					return fmt.Errorf("backfill cursor missing")
+				}
+				key := newCursor.UTC()
+				if _, repeated := seen[key]; repeated {
+					return fmt.Errorf("backfill cursor repeated")
+				}
+				seen[key] = struct{}{}
 			}
 			emitPollBatch(emit, records, &cursor, newCursor)
 			if done {
