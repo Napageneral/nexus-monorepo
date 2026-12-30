@@ -94,9 +94,12 @@ func sourcePageResult(records []nexadapter.AdapterInboundRecord, pageInfo shopif
 	if len(records) > shopifySourceMaxRecords {
 		return nil, "", false, fmt.Errorf("Shopify source page expanded beyond %d records", shopifySourceMaxRecords)
 	}
-	next := strings.TrimSpace(pageInfo.EndCursor)
-	if !pageInfo.HasNextPage || next == "" {
+	if !pageInfo.HasNextPage {
 		return records, "", true, nil
+	}
+	next := strings.TrimSpace(pageInfo.EndCursor)
+	if next == "" {
+		return nil, "", false, errors.New("Shopify source page is missing next cursor")
 	}
 	return records, next, false, nil
 }
@@ -242,7 +245,11 @@ func captureShopifyDiscountsPage(ctx context.Context, state *shopifyState, since
 			add(node.ID, node.AutomaticDiscount, node.Events, node.rawProviderJSON, node.rawProviderPayload)
 		}
 	}
-	if next := strings.TrimSpace(info.EndCursor); info.HasNextPage && next != "" {
+	if info.HasNextPage {
+		next := strings.TrimSpace(info.EndCursor)
+		if next == "" {
+			return nil, "", false, errors.New("Shopify discounts missing next cursor")
+		}
 		return records, formatDiscountSourceCursor(cursor.Stream, next), false, nil
 	}
 	if cursor.Stream == "code" {

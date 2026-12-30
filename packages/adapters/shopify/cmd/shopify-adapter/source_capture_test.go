@@ -802,3 +802,117 @@ func TestSourceMethodCatalogIsBoundedAndRemoteReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceCaptureRejectsMissingNextCursorWhenGraphQLHasNextPage(t *testing.T) {
+	sourceStateFixture(t)
+	const family = "products.delta"
+	initial := shopifySourceFamilyState{
+		CursorISO:     "2026-07-22T10:00:00Z",
+		WindowSince:   "2026-07-22T10:00:00Z",
+		WindowThrough: "2026-07-22T12:00:00Z",
+		PageCursor:    "cursor-page-1",
+	}
+	state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{
+				"data": {
+					"products": {
+						"edges": [{
+							"cursor": "cursor-page-1",
+							"node": {
+								"id": "gid://shopify/Product/1",
+								"title": "Pillow",
+								"handle": "pillow",
+								"status": "ACTIVE",
+								"updatedAt": "2026-07-22T11:00:00Z"
+							}
+						}],
+						"pageInfo": {"hasNextPage": true, "endCursor": "   "}
+					}
+				}
+			}`)),
+		}, nil
+	})
+	state.ConnectionID = "shopify-primary"
+	_, err := withLockedSourceState(state.ConnectionID, func(source *shopifySourceState) (struct{}, error) {
+		source.Families[family] = initial
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := nexadapter.AdapterContext[struct{}]{Context: context.Background(), ConnectionID: state.ConnectionID}
+	result, err := handleShopifySourceCaptureLocked(ctx, state, map[string]any{"family": family})
+	if err == nil || !strings.Contains(err.Error(), "missing next cursor") || result != nil {
+		t.Fatalf("missing next cursor capture returned result=%T err=%v", result, err)
+	}
+	row, err := withLockedSourceState(state.ConnectionID, func(source *shopifySourceState) (shopifySourceFamilyState, error) {
+		return source.Families[family], nil
+	})
+	if err != nil || row != initial {
+		t.Fatalf("failed capture changed checkpoint or retained lease: row=%#v err=%v", row, err)
+	}
+}
+
+func TestSourceCaptureRejectsMissingNextCursorForDiscounts(t *testing.T) {
+	tests := []struct {
+		name      string
+		pageCur   string
+		fieldName string
+		nodeJSON  string
+	}{
+		{
+			name:      "code stream",
+			pageCur:   formatDiscountSourceCursor("code", "c1"),
+			fieldName: "codeDiscountNodes",
+			nodeJSON:  `{"id":"gid://shopify/DiscountCodeNode/1","codeDiscount":{"__typename":"DiscountCodeBasic","title":"SAVE10","status":"ACTIVE","updatedAt":"2026-07-22T11:00:00Z"}}`,
+		},
+		{
+			name:      "automatic stream",
+			pageCur:   formatDiscountSourceCursor("automatic", "a1"),
+			fieldName: "automaticDiscountNodes",
+			nodeJSON:  `{"id":"gid://shopify/DiscountAutomaticNode/1","automaticDiscount":{"__typename":"DiscountAutomaticBasic","title":"AUTO10","status":"ACTIVE","updatedAt":"2026-07-22T11:00:00Z"}}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sourceStateFixture(t)
+			const family = "discounts.delta"
+			initial := shopifySourceFamilyState{
+				CursorISO:     "2026-07-22T10:00:00Z",
+				WindowSince:   "2026-07-22T10:00:00Z",
+				WindowThrough: "2026-07-22T12:00:00Z",
+				PageCursor:    tc.pageCur,
+			}
+			body := fmt.Sprintf(`{"data":{%q:{"edges":[{"cursor":"x","node":%s}],"pageInfo":{"hasNextPage":true,"endCursor":""}}}}`, tc.fieldName, tc.nodeJSON)
+			state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})
+			state.ConnectionID = "shopify-primary"
+			_, err := withLockedSourceState(state.ConnectionID, func(source *shopifySourceState) (struct{}, error) {
+				source.Families[family] = initial
+				return struct{}{}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := nexadapter.AdapterContext[struct{}]{Context: context.Background(), ConnectionID: state.ConnectionID}
+			result, err := handleShopifySourceCaptureLocked(ctx, state, map[string]any{"family": family})
+			if err == nil || !strings.Contains(err.Error(), "missing next cursor") || result != nil {
+				t.Fatalf("missing discount cursor capture returned result=%T err=%v", result, err)
+			}
+			row, err := withLockedSourceState(state.ConnectionID, func(source *shopifySourceState) (shopifySourceFamilyState, error) {
+				return source.Families[family], nil
+			})
+			if err != nil || row != initial {
+				t.Fatalf("failed discount capture changed checkpoint or retained lease: row=%#v err=%v", row, err)
+			}
+		})
+	}
+}
