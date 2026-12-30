@@ -3,7 +3,6 @@ package nexadapter
 import (
 	"fmt"
 	"strings"
-	"unicode"
 )
 
 // SafeIDToken converts a raw string to a safe identifier token for use in
@@ -17,24 +16,15 @@ import (
 //   - Returns "na" for empty or whitespace-only input
 func SafeIDToken(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "na"
-	}
-
 	var b strings.Builder
 	b.Grow(len(trimmed))
 	for _, ch := range trimmed {
 		switch {
-		case ch >= 'a' && ch <= 'z':
+		case ch >= 'a' && ch <= 'z',
+			ch >= 'A' && ch <= 'Z',
+			ch >= '0' && ch <= '9',
+			ch == '-', ch == '_', ch == '.', ch == '@':
 			b.WriteRune(ch)
-		case ch >= 'A' && ch <= 'Z':
-			b.WriteRune(ch)
-		case ch >= '0' && ch <= '9':
-			b.WriteRune(ch)
-		case ch == '-', ch == '_', ch == '.', ch == '@':
-			b.WriteRune(ch)
-		case unicode.IsControl(ch):
-			b.WriteByte('-')
 		default:
 			// Replace spaces, colons, and other chars that break colon-delimited IDs
 			b.WriteByte('-')
@@ -62,9 +52,6 @@ func FirstNonBlank(values ...string) string {
 // FieldValue safely extracts a trimmed string value from a credential field map.
 // Returns "" if fields is nil or the key is missing.
 func FieldValue(fields map[string]string, key string) string {
-	if fields == nil {
-		return ""
-	}
 	return strings.TrimSpace(fields[key])
 }
 

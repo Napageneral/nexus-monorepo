@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -441,6 +442,65 @@ func TestPollPlaidSourceEmitsImmutablePacketsAndChanges(t *testing.T) {
 	change, ok := emitted[4].Payload.Payload["change"].(provider.TransactionChange)
 	if !ok || change.Amount == nil || change.Amount.MinorUnits != "1995" {
 		t.Fatalf("transaction change did not preserve exact money: %#v", emitted[4].Payload.Payload["change"])
+	}
+}
+
+func TestMonitorExitsBeforeCursorAdvanceOnStdoutFailure(t *testing.T) {
+	if os.Getenv("PLAID_TEST_CLOSED_STDOUT") == "1" {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/item/get":
+				fmt.Fprint(w, `{"item":{"item_id":"item-test"}}`)
+			case "/accounts/get":
+				fmt.Fprint(w, `{"accounts":[]}`)
+			case "/transactions/sync":
+				fmt.Fprint(w, `{"removed":[{"transaction_id":"txn"}],"next_cursor":"cursor-1","has_more":false}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		client, err := provider.NewClient(provider.Config{
+			BaseURL: server.URL, ClientID: "test", Secret: "test", AccessToken: "test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Run one real poll with the CLI emitter. Fail the last record, after
+		// Plaid has supplied a valid next cursor but before monitor can use it.
+		adapter := nexadapter.DefineAdapter(adapterConfig())
+		adapter.Operations.MonitorStart = func(ctx context.Context, connection string, emit nexadapter.EmitFunc) error {
+			next, err := pollPlaidSource(ctx, client, connection, "cursor-0", func(record any) {
+				if record.(nexadapter.AdapterInboundRecord).Payload.Metadata["family"] == "transaction_change" {
+					if err := os.Stdout.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				emit(record)
+			})
+			fmt.Fprintf(os.Stderr, "poll returned cursor %q\n", next)
+			return err
+		}
+		os.Args = []string{adapterName, "adapter.monitor.start", "--connection", "test"}
+		nexadapter.Run(adapter)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "PLAID_TEST_CLOSED_STDOUT=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 || !strings.Contains(stderr.String(), "emit error:") ||
+		!strings.Contains(stderr.String(), os.ErrClosed.Error()) || strings.Contains(stderr.String(), "poll returned cursor") {
+		t.Fatalf("expected terminal stdout failure before poll returned, got %v, stderr=%s", err, &stderr)
+	}
+	if bytes.Count(stdout, []byte("\n")) != 4 || !bytes.Contains(stdout, []byte(`"next_cursor":"cursor-1"`)) {
+		t.Fatalf("expected item, accounts, sync packet and page before failed change, got %s", stdout)
 	}
 }
 

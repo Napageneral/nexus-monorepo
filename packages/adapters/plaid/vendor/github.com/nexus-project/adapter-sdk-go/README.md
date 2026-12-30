@@ -34,8 +34,6 @@ Canonical references:
 Shared behavior such as:
 
 - `DefineAdapter(...)` and single-source method declaration
-- projection metadata on the same package declaration that owns provider-native
-  methods
 - CLI dispatch for adapter operations
 - runtime context parsing
 - canonical adapter state-root discovery via `NEXUS_ADAPTER_STATE_DIR`
@@ -43,7 +41,7 @@ Shared behavior such as:
 - `record.ingest` builders
 - target parsing and validation helpers for communication-shaped methods
 - reusable request/result envelopes for communication-shaped methods
-- declaration-first capability execution, with runtime reflection emitted from package declarations
+- adapter `methods` declaration on `adapter.info`
 
 It does not own:
 
@@ -51,15 +49,20 @@ It does not own:
 - provider API behavior
 - one adapter package's workplan or validation ladder
 
-The intended package model is:
+## Immutable Record ingestion
 
-1. one canonical adapter package per provider or provider family
-2. full provider-native methods exposed by default
-3. the same package declares projection metadata for:
-   - record families
-   - backfill and monitor strategy
-   - routing metadata
-   - record-id and normalization behavior
+`ExternalRecordID` is provider-native object or event identity. It is never a
+canonical Nex Record ID. Set `ProviderAccountRef`, `SourceRecordType`, and
+`ProviderVersionRef` when the provider supplies that provenance.
+
+Mutable sources must emit a complete snapshot whenever observed state changes.
+Call `CompleteProviderSnapshot(exactProviderJSON, additionalEvidence)`, handle its
+error, and pass the result through `CompleteProviderSnapshot` on
+`MessageRecordOptions`. Nex independently verifies the snapshot and owns canonical
+Record identity.
+
+Provider cursors, ETags, and fingerprints remain adapter checkpoint cache. Never
+use them as canonical identity or as a substitute for a complete snapshot.
 
 ## Validation
 
@@ -69,3 +72,18 @@ When changing this SDK:
 2. run SDK conformance
 3. update affected adapter packages
 4. rerun those adapter packages' local and hosted validation ladders
+
+### Retry delay checks
+
+From this directory, run the following checks with the Shopify consumer present.
+
+```sh
+go test -race -run 'Retry' ./...
+(cd ../../shopify && go test -race -run 'Governor|RetryAfter|PressureDelay' ./...)
+```
+
+Numeric SDK inputs use milliseconds. Text numbers use seconds. The result must
+fit both an int and a duration in milliseconds. The first and subsequent waits
+must respect MaxDelay. Shopify applies its own one-hour acceptance window to
+both forms of Retry-After and uses a 30-second fallback outside that window.
+The governor tests use temporary state and a loopback server.
