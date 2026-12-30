@@ -8,6 +8,101 @@ import (
 	"time"
 )
 
+func TestSleepContextCanceledWithoutDelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := SleepContext(ctx, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SleepContext error = %v, want context.Canceled", err)
+	}
+}
+
+func TestWithRetryStopsBeforeFirstAttempt(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer stop()
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"canceled", canceled, context.Canceled},
+		{"expired", expired, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts, predicates, notifications int
+			_, err := WithRetry(tc.ctx, func() (string, error) {
+				attempts++
+				return "unexpected success", nil
+			}, RetryOptions{
+				ShouldRetry: func(error, int) bool {
+					predicates++
+					return true
+				},
+				OnRetry: func(error, int, time.Duration) { notifications++ },
+			})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("WithRetry error = %v, want %v", err, tc.want)
+			}
+			if attempts != 0 || predicates != 0 || notifications != 0 {
+				t.Errorf("attempts = %d, predicates = %d, notifications = %d, want all zero", attempts, predicates, notifications)
+			}
+		})
+	}
+}
+
+func TestWithRetryStopsAfterCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		cancelInWork   bool
+		retry          bool
+		wantPredicates int
+	}{
+		{"failed attempt", true, true, 0},
+		{"predicate allows retry", false, true, 1},
+		{"predicate declines retry", false, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var attempts, predicates, notifications int
+			_, err := WithRetry(ctx, func() (int, error) {
+				attempts++
+				if tc.cancelInWork {
+					cancel()
+				}
+				return 0, errors.New("failed")
+			}, RetryOptions{
+				ShouldRetry: func(error, int) bool {
+					predicates++
+					cancel()
+					return tc.retry
+				},
+				OnRetry: func(error, int, time.Duration) { notifications++ },
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("WithRetry error = %v, want context.Canceled", err)
+			}
+			if attempts != 1 || predicates != tc.wantPredicates || notifications != 0 {
+				t.Errorf("attempts = %d, predicates = %d, notifications = %d, want 1, %d, 0", attempts, predicates, notifications, tc.wantPredicates)
+			}
+		})
+	}
+}
+
+func TestWithRetryPreservesSuccessDuringCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	value, err := WithRetry(ctx, func() (string, error) {
+		cancel()
+		return "done", nil
+	}, RetryOptions{})
+	if err != nil || value != "done" {
+		t.Fatalf("WithRetry = (%q, %v), want (done, nil)", value, err)
+	}
+}
+
 func TestWithRetryEventuallySucceeds(t *testing.T) {
 	attempts := 0
 	value, err := WithRetry(context.Background(), func() (string, error) {
