@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -85,6 +86,77 @@ func TestCaptureShopifyPaymentsPagePreservesExactRowsAndPagination(t *testing.T)
 	}
 	if queries[1] != "page_info=next-page&limit=250" {
 		t.Fatalf("pagination URL drifted: %q", queries[1])
+	}
+}
+
+type paymentsErrorBody struct {
+	reader io.Reader
+	read   bool
+	closed bool
+}
+
+func (b *paymentsErrorBody) Read(p []byte) (int, error) {
+	b.read = true
+	return b.reader.Read(p)
+}
+
+func (b *paymentsErrorBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestCaptureShopifyPaymentsPageSkipsHTTPErrorBodies(t *testing.T) {
+	const privateBody = "private-customer@example.invalid\nX-Shopify-Access-Token: private-token"
+	lease := shopifySourceLease{
+		RequestSince: "2026-07-20T00:00:00Z", WindowThrough: "2026-07-22T12:00:00Z",
+		ProviderCursor: "900719925474099300000",
+	}
+	for _, tc := range []struct {
+		family string
+		status int
+	}{
+		{"finance.transactions", http.StatusForbidden},
+		{"disputes.delta", http.StatusInternalServerError},
+		{"payouts.delta", http.StatusTooManyRequests},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			body := &paymentsErrorBody{reader: strings.NewReader(privateBody)}
+			state := projectionFixture(t, func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.status,
+					Header:     http.Header{"Link": {`<https://shop.invalid/next?page_info=private>; rel="next"`}},
+					Body:       body,
+				}, nil
+			})
+			records, next, complete, err := captureShopifySource(context.Background(), state, shopifySourceFamilySpec{Name: tc.family}, lease)
+			want := fmt.Sprintf("Shopify %s request failed (%d)", tc.family, tc.status)
+			if err == nil || err.Error() != want {
+				t.Errorf("got error %v, want %q", err, want)
+			}
+			if body.read || !body.closed {
+				t.Errorf("error body read=%v closed=%v, want unread and closed", body.read, body.closed)
+			}
+			if len(records) != 0 || next != "" || complete {
+				t.Errorf("failed page returned records=%d next=%q complete=%v", len(records), next, complete)
+			}
+		})
+	}
+}
+
+func TestCaptureShopifyPaymentsPageRejectsOversizedSuccessBody(t *testing.T) {
+	const page = `{"transactions":[]}`
+	body := page + strings.Repeat(" ", maxResponseBodyBytes+1-len(page))
+	state := projectionFixture(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	spec := shopifyPaymentsPageRequest{
+		Family: "finance.transactions", Path: "/shopify_payments/balance/transactions.json",
+		ResponseField: "transactions", ProviderCursorParam: "since_id",
+	}
+	records, next, complete, err := captureShopifyPaymentsPage(context.Background(), state, spec, time.Time{}, time.Time{}, "1", "")
+	want := fmt.Sprintf("Shopify input exceeds %d bytes", maxResponseBodyBytes)
+	if err == nil || err.Error() != want || len(records) != 0 || next != "" || complete {
+		t.Fatalf("oversized page returned records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
 	}
 }
 
