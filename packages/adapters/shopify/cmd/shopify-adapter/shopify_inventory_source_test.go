@@ -196,6 +196,58 @@ func inventoryItemWithLevels(count, changedLevel int) string {
 	return `{"id":"gid://shopify/InventoryItem/2", "updatedAt":"2020-01-01T00:00:00Z","variants":{"edges":[],"pageInfo":{"hasNextPage":false}},"inventoryLevels":{"edges":[` + strings.Join(levels, ",") + `]}}`
 }
 
+func TestCaptureShopifyInventoryRejectsMalformedItemAndLevelIDs(t *testing.T) {
+	valid := inventoryItemWithLevels(1, 1)
+	const more = `{"hasNextPage":true,"endCursor":"inventory-next"}`
+	const itemID = `"gid://shopify/InventoryItem/3"`
+	const level = `{"node":{"id":"gid://shopify/InventoryLevel/3"}}`
+	for name, tc := range map[string]struct{ id, edge string }{
+		"blank item id":      {`"  \t"`, level},
+		"empty item id":      {`""`, level},
+		"null item id":       {`null`, level},
+		"null level edge":    {itemID, `null`},
+		"missing level node": {itemID, `{}`},
+		"null level node":    {itemID, `{"node":null}`},
+		"missing level id":   {itemID, `{"node":{}}`},
+		"null level id":      {itemID, `{"node":{"id":null}}`},
+		"blank level id":     {itemID, `{"node":{"id":"  \t"}}`},
+	} {
+		for mode, includeAll := range map[string]bool{"hot": false, "reconcile": true} {
+			for window, updated := range map[string]string{"in": "2026-07-22T11:00:00Z", "out": "2020-01-01T00:00:00Z"} {
+				t.Run(name+"/"+mode+"/"+window, func(t *testing.T) {
+					item := fmt.Sprintf(`{"id":%s,"updatedAt":%q,"variants":{"edges":[],"pageInfo":{"hasNextPage":false}},"inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/2"}},%s]}}`, tc.id, updated, tc.edge)
+					records, next, complete, err := captureInventoryFixture(t, includeAll, more, valid, item)
+					if err == nil || len(records) != 0 || next != "" || complete {
+						t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCaptureShopifyInventoryLargeIDsAndItemTimeFallback(t *testing.T) {
+	const itemID = "gid://shopify/InventoryItem/900719925474099312345"
+	const levelID = "gid://shopify/InventoryLevel/900719925474099398765"
+	const item = `{"id":"` + itemID + `","updatedAt":"2026-07-22T11:00:00Z","variants":{"edges":[],"pageInfo":{"hasNextPage":false}},"inventoryLevels":{"edges":[{"node":{"id":"` + levelID + `"}}]}}`
+	for mode, includeAll := range map[string]bool{"hot": false, "reconcile": true} {
+		t.Run(mode, func(t *testing.T) {
+			records, next, complete, err := captureInventoryFixture(t, includeAll, inventoryFinalPage, inventoryItemWithLevels(0, 0), item)
+			if err != nil || len(records) != 1 || next != "" || !complete {
+				t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+			}
+			payload := records[0].Payload
+			ids, _ := payload.Metadata["provider_ids"].(map[string]any)
+			if ids["inventory_item_gid"] != itemID || ids["inventory_level_gid"] != levelID || payload.Payload["provider_object_json"] != item {
+				t.Fatalf("inventory identity or provider object changed: %#v", ids)
+			}
+			if want := time.Date(2026, 7, 22, 11, 0, 0, 0, time.UTC).UnixMilli(); payload.Timestamp != want {
+				t.Fatalf("timestamp=%d, want item timestamp %d", payload.Timestamp, want)
+			}
+		})
+	}
+}
+
 func TestCaptureShopifyInventoryLevelBounds(t *testing.T) {
 	for _, count := range []int{0, 20} {
 		item := inventoryItemWithLevels(count, count)
