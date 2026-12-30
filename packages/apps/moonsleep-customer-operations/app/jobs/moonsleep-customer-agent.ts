@@ -684,14 +684,14 @@ function roundupLine(atMs: number): string {
 
 /** The first pass looks back this far; later passes start where the previous one ended. */
 const EVENTS_FIRST_LOOKBACK_MS = 10 * 60_000;
-const EVENTS_INTAKE_SCAN = 400;
+const EVENTS_SCAN_LIMIT = 400;
 const EVENTS_WATCH_SCAN = 24;
 const TURN_BUSY_STATUSES = ["queued", "running"];
 
 function runCreatedMs(run: Record<string, unknown>): number {
   const value = run.created_at;
   const at = typeof value === "number" ? value : Date.parse(asString(value));
-  if (!Number.isSafeInteger(at)) {
+  if (!Number.isSafeInteger(at) || !Number.isFinite(new Date(at).getTime())) {
     throw new Error("customer agent source run requires a valid created_at");
   }
   return at;
@@ -819,46 +819,67 @@ export async function executeMoonSleepCustomerAgentEvents(
       };
     }
   }
+  async function readPage(jobId: string, limit: number) {
+    const runs = runsOf(
+      await ctx.invoke("jobs.runs.list", { job_definition_id: jobId, status: "completed", limit }),
+    );
+    if (runs.length > limit) {
+      throw new Error(`customer agent scan of ${jobId} exceeded ${limit} runs`);
+    }
+    let previousAt = Infinity;
+    return runs.map((run) => {
+      const at = runCreatedMs(run);
+      if (at > previousAt) {
+        throw new Error(`customer agent scan of ${jobId} requires newest-first runs`);
+      }
+      previousAt = at;
+      return { run, at };
+    });
+  }
+
   const groups = new Map<number, Set<string>>();
   async function scan(
     jobId: string,
     limit: number,
     collect: (run: Record<string, unknown>, lines: Set<string>) => void,
   ) {
-    const runs = runsOf(
-      await ctx.invoke("jobs.runs.list", { job_definition_id: jobId, status: "completed", limit }),
-    );
-    // Runs are newest first. A full page entirely after the cursor may hide older events or ties.
-    let reachedCursor = false;
-    for (const run of runs) {
-      const at = runCreatedMs(run);
-      if (at <= cursorMs) {
-        reachedCursor = true;
-        continue;
+    let page = await readPage(jobId, limit);
+    if (page.length === limit && page[limit - 1].at > cursorMs) {
+      // After a pause, replace the small watch page. A capped reply can look short,
+      // so only a row at or before the cursor proves the larger read covered the gap.
+      if (limit < EVENTS_SCAN_LIMIT) page = await readPage(jobId, EVENTS_SCAN_LIMIT);
+      if (!page.length || page[page.length - 1].at > cursorMs) {
+        throw new Error(
+          `customer agent scan of ${jobId} cannot prove coverage at ${EVENTS_SCAN_LIMIT} runs`,
+        );
       }
+    }
+    for (const { run, at } of page) {
+      if (at <= cursorMs) break;
       const lines = groups.get(at) ?? new Set<string>();
       collect(run, lines);
       groups.set(at, lines);
     }
-    if (runs.length > limit || (runs.length === limit && !reachedCursor)) {
-      throw new Error(`customer agent scan of ${jobId} cannot prove coverage at ${limit} runs`);
-    }
   }
 
-  await scan(intakeJobId, EVENTS_INTAKE_SCAN, (run, lines) => {
+  await scan(intakeJobId, EVENTS_SCAN_LIMIT, (run, lines) => {
     const line = moonSleepAgentEventFromIntake(run);
     if (line) lines.add(line);
   });
   await scan(watchJobId, EVENTS_WATCH_SCAN, (run, lines) => {
     const output = runJson(run, "output_json");
-    if (!Array.isArray(output.input_events) || output.input_events_truncated === true) {
+    if (
+      !Array.isArray(output.input_events) ||
+      (output.input_events_truncated !== undefined && output.input_events_truncated !== false)
+    ) {
       throw new Error("customer agent watch run requires a complete input_events array");
     }
     for (const change of output.input_events) {
       const event = asObject(change);
-      if (event.wake !== true) {
-        continue;
+      if (typeof event.wake !== "boolean") {
+        throw new Error("customer agent watch input_events require a boolean wake flag");
       }
+      if (!event.wake) continue;
       const order = asString(event.order_reference) || "An order";
       const loop = asString(event.loop_id);
       lines.add(
@@ -897,7 +918,11 @@ export async function executeMoonSleepCustomerAgentEvents(
         (roundupDue ? `:roundup-${dueRoundup}` : ""),
     }),
   );
-  const turnRunId = asString(asObject(invoked.run).id).trim();
+  const turn = asObject(invoked.run);
+  if (invoked.ok === false || turn.status === "failed" || turn.status === "cancelled") {
+    throw new Error("customer agent turn invocation failed");
+  }
+  const turnRunId = asString(turn.id).trim();
   if (!turnRunId) {
     throw new Error("customer agent turn invocation requires a nonblank run.id");
   }
