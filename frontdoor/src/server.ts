@@ -668,8 +668,14 @@ function resolveSecretReference(ref: string): string {
   throw new Error(`unsupported_client_secret_ref:${trimmed}`);
 }
 
-async function parseJsonOrFormResponse(response: Response): Promise<Record<string, unknown>> {
-  const text = (await response.text()).trim();
+async function fetchGatewayResponse(url: string, init: RequestInit) {
+  // Fetch keeps this one deadline active through response body consumption.
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(RUNTIME_READ_TIMEOUT_MS) });
+  const bytes = await readRuntimeBody(response, MAX_RUNTIME_JSON_BYTES);
+  return { status: response.status, ok: response.ok, text: bytes.toString("utf8").trim() };
+}
+
+function parseJsonOrFormResponse(text: string): Record<string, unknown> {
   if (!text) {
     return {};
   }
@@ -709,7 +715,7 @@ async function exchangeManagedOAuthCode(params: {
     }
     body.set(key, value);
   }
-  const response = await fetch(tokenUrl, {
+  const response = await fetchGatewayResponse(tokenUrl, {
     method: "POST",
     headers: {
       accept: "application/json",
@@ -717,11 +723,10 @@ async function exchangeManagedOAuthCode(params: {
     },
     body: body.toString(),
   });
-  const payload = await parseJsonOrFormResponse(response);
   if (!response.ok) {
     throw new Error(`managed_oauth_exchange_failed:${response.status}`);
   }
-  return payload;
+  return parseJsonOrFormResponse(response.text);
 }
 
 function joinUrlPath(baseUrl: string, path: string): string {
@@ -801,19 +806,13 @@ function buildProductControlPlaneHeaders(params: {
   return headers;
 }
 
-async function parseRelayJsonResponse(response: Response): Promise<Record<string, unknown>> {
-  const text = (await response.text()).trim();
-  if (!text) {
-    return {};
-  }
+async function fetchProductRelay(url: string, init: RequestInit) {
+  const { status, text } = await fetchGatewayResponse(url, init);
   try {
-    return JSON.parse(text) as Record<string, unknown>;
+    return { status, payload: text ? JSON.parse(text) as Record<string, unknown> : {} };
   } catch {
-    return {
-      ok: false,
-      error: "invalid_product_control_plane_response",
-      body: text,
-    };
+    // JSON.parse errors can include a fragment of the upstream body in the event log.
+    throw new Error("invalid_product_control_plane_response");
   }
 }
 
@@ -830,17 +829,13 @@ async function relayManagedConnectionMetadata(params: {
   if (params.context.managedProfileId) {
     query.set("managed_profile_id", params.context.managedProfileId);
   }
-  const response = await fetch(
+  return fetchProductRelay(
     `${joinUrlPath(params.route.baseUrl, "/api/internal/frontdoor/managed-connections/profile")}?${query.toString()}`,
     {
       method: "GET",
       headers: buildProductControlPlaneHeaders(params),
     },
   );
-  return {
-    status: response.status,
-    payload: await parseRelayJsonResponse(response),
-  };
 }
 
 async function relayManagedConnectionExchange(params: {
@@ -857,7 +852,7 @@ async function relayManagedConnectionExchange(params: {
     redirectUri: string;
   };
 }): Promise<{ status: number; payload: Record<string, unknown> }> {
-  const response = await fetch(
+  return fetchProductRelay(
     joinUrlPath(params.route.baseUrl, "/api/internal/frontdoor/managed-connections/profile/exchange"),
     {
       method: "POST",
@@ -868,10 +863,6 @@ async function relayManagedConnectionExchange(params: {
       body: JSON.stringify(params.body),
     },
   );
-  return {
-    status: response.status,
-    payload: await parseRelayJsonResponse(response),
-  };
 }
 
 async function relayProductControlPlaneOperation(params: {
@@ -883,7 +874,7 @@ async function relayProductControlPlaneOperation(params: {
     payload: Record<string, unknown>;
   };
 }): Promise<{ status: number; payload: Record<string, unknown> }> {
-  const response = await fetch(
+  return fetchProductRelay(
     joinUrlPath(params.route.baseUrl, "/api/internal/frontdoor/product-control-plane/call"),
     {
       method: "POST",
@@ -895,10 +886,6 @@ async function relayProductControlPlaneOperation(params: {
       body: JSON.stringify(params.body),
     },
   );
-  return {
-    status: response.status,
-    payload: await parseRelayJsonResponse(response),
-  };
 }
 
 function resolveRuntimeDescriptor(
@@ -8907,7 +8894,7 @@ export function createFrontdoorServer(options: CreateServerOptions = {}): {
               owner_kind: owner.ownerKind,
             });
           } catch (error) {
-            sendJsonError(res, 502, String(error));
+            sendJsonError(res, 502, "managed_oauth_exchange_failed");
             logFrontdoorEvent("managed_connection_profile_exchange_rejected", {
               ...managedEventFields(requestId, managedContext),
               managed_profile_id: profile.managedProfileId,
