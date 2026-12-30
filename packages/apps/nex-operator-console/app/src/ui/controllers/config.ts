@@ -146,11 +146,13 @@ export function applyConfigSchema(state: ConfigState, res: ConfigSchemaResponse)
 function matchesSubmission(snapshot: ConfigSnapshot, submitted: SubmittedConfig): boolean {
   if (snapshot.valid === false) return false;
   if (submitted.config !== undefined) {
-    const actual = isPlainObject(snapshot.config)
-      ? snapshot.config
-      : typeof snapshot.raw === "string"
-        ? parseJsonObject(snapshot.raw)
-        : null;
+    const actual = isPlainObject(snapshot.parsed)
+      ? snapshot.parsed
+      : isPlainObject(snapshot.config)
+        ? snapshot.config
+        : typeof snapshot.raw === "string"
+          ? parseJsonObject(snapshot.raw)
+          : null;
     return (
       actual !== null &&
       canonicalJson(stripWriteStamp(actual)) === canonicalJson(stripWriteStamp(submitted.config))
@@ -159,11 +161,13 @@ function matchesSubmission(snapshot: ConfigSnapshot, submitted: SubmittedConfig)
   if (snapshot.raw === submitted.raw) return true;
   try {
     // A form submission or server-stamped write may reformat JSON or add meta.lastTouched*.
-    const content = isPlainObject(snapshot.config)
-      ? snapshot.config
-      : snapshot.raw != null
-        ? JSON.parse(snapshot.raw)
-        : undefined;
+    const content = isPlainObject(snapshot.parsed)
+      ? snapshot.parsed
+      : isPlainObject(snapshot.config)
+        ? snapshot.config
+        : snapshot.raw != null
+          ? JSON.parse(snapshot.raw)
+          : undefined;
     if (content === undefined) return false;
     return (
       canonicalJson(stripWriteStamp(content)) ===

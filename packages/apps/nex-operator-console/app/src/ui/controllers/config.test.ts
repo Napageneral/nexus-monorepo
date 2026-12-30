@@ -312,6 +312,67 @@ describe("config write base", () => {
     },
   );
 
+  it.each([
+    ["config.set", "form"],
+    ["config.set", "raw"],
+    ["config.apply", "form"],
+    ["config.apply", "raw"],
+  ] as const)(
+    "uses snapshot.parsed so read-time defaults and path expansion do not block a second edit during %s (%s)",
+    async (method, mode) => {
+      const parsed = {
+        port: 2,
+        logging: { file: "~/nex.log" },
+        meta: { lastTouchedVersion: "1.0.0", lastTouchedAt: "2026-12-30T06:50:00.000Z" },
+      };
+      const withDefaults = {
+        ...parsed,
+        logging: { file: "/Users/operator/nex.log", level: "info" },
+        messages: { ackReactionScope: "group-mentions" },
+      };
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          path: "/tmp/nex.json",
+          config: { port: 2, logging: { file: "~/nex.log" } },
+        })
+        .mockResolvedValueOnce({
+          hash: "saved-defaults",
+          valid: true,
+          raw: `${JSON.stringify(parsed, null, 2)}\n`,
+          parsed,
+          config: withDefaults,
+        })
+        .mockResolvedValueOnce({ ok: true, path: "/tmp/nex.json", config: { port: 4, logging: { file: "~/nex.log" } } })
+        .mockResolvedValueOnce({ hash: "saved-second", valid: true, parsed: { port: 4, logging: { file: "~/nex.log" } }, config: withDefaults });
+      const state = connectedState(request);
+      state.configFormMode = mode;
+      const submit = method === "config.apply" ? applyConfig : saveConfig;
+      if (mode === "form") {
+        updateConfigFormValue(state, ["port"], 2);
+      } else {
+        state.configRaw = '{ port: 2, logging: { file: "~/nex.log" } }';
+        state.configFormDirty = true;
+      }
+      const pending = submit(state);
+      if (mode === "form") {
+        updateConfigFormValue(state, ["port"], 4);
+      } else {
+        state.configRaw = '{ port: 4, logging: { file: "~/nex.log" } }';
+      }
+      expect(await pending).toBe(true);
+      expect(state.configSnapshot?.hash).toBe("saved-defaults");
+      const secondRaw = state.configRaw;
+      expect(await submit(state)).toBe(true);
+      expect(request).toHaveBeenNthCalledWith(3, method, {
+        raw: secondRaw,
+        baseHash: "saved-defaults",
+        ...(method === "config.apply" ? { sessionId: "agent:main:session" } : {}),
+      });
+    },
+  );
+
   it("still refuses to advance the base hash when another writer changed a non-stamp field during save", async () => {
     const request = vi
       .fn()
