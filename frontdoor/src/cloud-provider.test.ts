@@ -416,29 +416,24 @@ describe("AwsEc2Provider", () => {
     vi.restoreAllMocks();
   });
 
-  it("creates arm64 instances, enables protection, and returns private addressing", async () => {
-    const send = vi
-      .fn()
-      .mockResolvedValueOnce({
-        Instances: [{ InstanceId: "i-aws-1" }],
-      })
-      .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({
-        Reservations: [
-          {
-            Instances: [
-              {
-                InstanceId: "i-aws-1",
-                State: { Name: "running" },
-                PrivateIpAddress: "10.42.0.10",
-                PublicIpAddress: undefined,
-              },
-            ],
-          },
-        ],
-      });
+  const createOptions = {
+    tenantId: "tenant-compliant",
+    planId: "cax11",
+    hostedBootstrap: {
+      tenantId: "tenant-compliant",
+      serverId: "srv-compliant",
+      runtimeAuthToken: "rt-compliant",
+      provisionToken: "prov-compliant",
+      frontdoorUrl: "https://frontdoor.test",
+      runtimeTokenIssuer: "https://frontdoor.test",
+      runtimeTokenSecret: "secret",
+    },
+    imageId: "ami-recovery-1",
+    serverName: "nex-tenant-compliant",
+  };
 
+  function mockCreation() {
+    const send = vi.fn().mockResolvedValue({});
     const provider = new AwsEc2Provider({
       region: "us-east-2",
       subnetId: "subnet-123",
@@ -449,21 +444,28 @@ describe("AwsEc2Provider", () => {
       client: { send },
     });
 
-    const created = await provider.createServer({
-      tenantId: "tenant-compliant",
-      planId: "cax11",
-      hostedBootstrap: {
-        tenantId: "tenant-compliant",
-        serverId: "srv-compliant",
-        runtimeAuthToken: "rt-compliant",
-        provisionToken: "prov-compliant",
-        frontdoorUrl: "https://frontdoor.test",
-        runtimeTokenIssuer: "https://frontdoor.test",
-        runtimeTokenSecret: "secret",
-      },
-      imageId: "ami-recovery-1",
-      serverName: "nex-tenant-compliant",
+    return { provider, send, destroy: vi.spyOn(provider, "destroyServer") };
+  }
+
+  const instanceId = "i-aws-1";
+  const running = { InstanceId: instanceId, State: { Name: "running" } };
+
+  function mockAllocation() {
+    const mock = mockCreation();
+    mock.send
+      .mockResolvedValueOnce({ Instances: [{ InstanceId: instanceId }] })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({});
+    return mock;
+  }
+
+  it("creates arm64 instances, enables protection, and returns private addressing", async () => {
+    const { provider, send, destroy } = mockAllocation();
+    send.mockResolvedValueOnce({
+      Reservations: [{ Instances: [{ ...running, PrivateIpAddress: "10.42.0.10" }] }],
     });
+
+    const created = await provider.createServer(createOptions);
 
     expect(created).toEqual({
       providerServerId: "i-aws-1",
@@ -484,6 +486,63 @@ describe("AwsEc2Provider", () => {
     });
     expect(send.mock.calls[1]?.[0]?.constructor?.name).toBe("ModifyInstanceAttributeCommand");
     expect(send.mock.calls[2]?.[0]?.constructor?.name).toBe("ModifyInstanceAttributeCommand");
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("does not attempt cleanup when allocation returns no instance ID", async () => {
+    const { provider, send, destroy } = mockCreation();
+    send.mockResolvedValueOnce({ Instances: [{}] });
+
+    await expect(provider.createServer(createOptions)).rejects.toThrow("aws_create_server_missing_instance_id");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the private IP is missing", { Reservations: [{ Instances: [running] }] }],
+    ["the instance is missing", { Reservations: [] }],
+    ["the final describe throws", new Error("describe failed")],
+  ] as const)("cleans up only the allocated instance when %s", async (_, result) => {
+    const { provider, send, destroy } = mockAllocation();
+    if (result instanceof Error) {
+      send.mockRejectedValueOnce(result);
+    } else {
+      send.mockResolvedValueOnce(result);
+    }
+    send.mockResolvedValueOnce({ Reservations: [{ Instances: [running] }] });
+
+    await expect(provider.createServer(createOptions)).rejects.toThrow(
+      result instanceof Error ? result : "aws_create_server_missing_private_ip",
+    );
+    expect(destroy).toHaveBeenCalledExactlyOnceWith(instanceId);
+    expect(send.mock.calls.map(([command]) => command.constructor.name)).toEqual([
+      "RunInstancesCommand",
+      "ModifyInstanceAttributeCommand",
+      "ModifyInstanceAttributeCommand",
+      "DescribeInstancesCommand",
+      "DescribeInstancesCommand",
+      "ModifyInstanceAttributeCommand",
+      "ModifyInstanceAttributeCommand",
+      "TerminateInstancesCommand",
+    ]);
+    expect(send.mock.calls.slice(3).map(([command]) => command.input)).toEqual([
+      { InstanceIds: [instanceId] },
+      { InstanceIds: [instanceId] },
+      { InstanceId: instanceId, DisableApiTermination: { Value: false } },
+      { InstanceId: instanceId, DisableApiStop: { Value: false } },
+      { InstanceIds: [instanceId] },
+    ]);
+  });
+
+  it("preserves the final describe error when cleanup also fails", async () => {
+    const { provider, send, destroy } = mockAllocation();
+    const original = new Error("final describe failed");
+    send.mockRejectedValueOnce(original).mockRejectedValueOnce(new Error("cleanup describe failed"));
+
+    await expect(provider.createServer(createOptions)).rejects.toBe(original);
+    expect(destroy).toHaveBeenCalledExactlyOnceWith(instanceId);
+    expect(send).toHaveBeenCalledTimes(5);
   });
 
   it("supports archive, restore, recovery points, protection changes, and destroy", async () => {

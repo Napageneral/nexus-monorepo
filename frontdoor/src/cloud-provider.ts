@@ -633,26 +633,26 @@ export class AwsEc2Provider implements CloudProvider {
         { client: this.client as EC2Client, maxWaitTime: 180 },
         { InstanceIds: [providerServerId] },
       );
+
+      const instance = await this.getInstance(providerServerId);
+      if (!instance?.PrivateIpAddress) {
+        throw new Error("aws_create_server_missing_private_ip");
+      }
+
+      return {
+        providerServerId,
+        publicIp: instance.PublicIpAddress ?? "",
+        privateIp: instance.PrivateIpAddress,
+        backupEnabled: false,
+        deleteProtectionEnabled: true,
+        rebuildProtectionEnabled: true,
+      };
     } catch (error) {
       await this.destroyServer(providerServerId).catch(() => {
-        // Best-effort cleanup after a failed durability setup step.
+        // Keep the original creation error if cleanup also fails.
       });
       throw error;
     }
-
-    const instance = await this.getInstance(providerServerId);
-    if (!instance?.PrivateIpAddress) {
-      throw new Error("aws_create_server_missing_private_ip");
-    }
-
-    return {
-      providerServerId,
-      publicIp: instance.PublicIpAddress ?? "",
-      privateIp: instance.PrivateIpAddress,
-      backupEnabled: false,
-      deleteProtectionEnabled: true,
-      rebuildProtectionEnabled: true,
-    };
   }
 
   async getServerStatus(providerServerId: string): Promise<ProviderServerStatus> {
