@@ -22,6 +22,129 @@ describe("HetznerProvider", () => {
     apiToken: "token", networkId: "7", firewallId: "9", sshKeyIds: ["11"], snapshotId: "13",
   });
 
+  const createOptions = {
+    tenantId: "tenant-durable",
+    planId: "cax11",
+    hostedBootstrap: {
+      tenantId: "tenant-durable",
+      serverId: "srv-durable",
+      runtimeAuthToken: "rt-durable",
+      provisionToken: "prov-durable",
+      frontdoorUrl: "https://frontdoor.test",
+      runtimeTokenIssuer: "https://frontdoor.test",
+      runtimeTokenSecret: "secret",
+    },
+    imageId: "snapshot-recovery-77",
+    serverName: "nex-tenant-durable-recover",
+  };
+
+  const limit = 1024 * 1024;
+  const marker = "private-hetzner-response-7a93";
+  const jsonOperations = [
+    { operation: "create_image", run: () => provider.createRecoveryPoint("123", "snapshot") },
+    { operation: "create_server", run: () => provider.createServer(createOptions) },
+    { operation: "get_server", run: () => provider.getServerStatus("123") },
+  ];
+
+  function stubResponse(chunks: Uint8Array[], init?: ResponseInit) {
+    const cancel = vi.fn();
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.close();
+    });
+    // Keep unread chunks observable, including the first pull and cancellation at the limit.
+    const body = new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(body, init));
+    vi.stubGlobal("fetch", fetchMock);
+    return { fetchMock, pull, cancel };
+  }
+
+  describe.each([
+    ...jsonOperations,
+    { operation: "destroy_server", run: () => provider.destroyServer("123") },
+  ])("$operation", ({ operation, run }) => {
+    it.each([
+      { status: 503, body: JSON.stringify({ error: { message: marker } }) },
+      { status: 502, body: marker },
+      { status: 307, body: marker },
+    ])("discards HTTP $status without reading or retrying", async ({ status, body }) => {
+      const { fetchMock, pull, cancel } = stubResponse([Buffer.from(body)], { status });
+      await expect(run()).rejects.toMatchObject({ message: `hetzner_${operation}_failed_${status}` });
+      expect(pull).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0]![1].redirect).toBe("manual");
+    });
+  });
+
+  describe.each(jsonOperations)("$operation JSON", ({ operation, run }) => {
+    it.each([undefined, "1"])("cancels one byte over the limit with Content-Length %s", async (length) => {
+      const prefix = Buffer.from(JSON.stringify({ marker, text: "🌙" }));
+      const { fetchMock, cancel, pull } = stubResponse([
+        prefix, Buffer.alloc(limit - prefix.length, 32), Buffer.from(" "),
+      ], { headers: length ? { "content-length": length } : {} });
+      await expect(run()).rejects.toMatchObject({ message: `hetzner_${operation}_response_too_large` });
+      expect(pull).toHaveBeenCalledTimes(3);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it("rejects an oversized declared length before reading", async () => {
+      const { fetchMock, cancel, pull } = stubResponse([Buffer.from(marker)], {
+        headers: { "content-length": String(limit + 1) },
+      });
+      await expect(run()).rejects.toMatchObject({ message: `hetzner_${operation}_response_too_large` });
+      expect(pull).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it("never includes malformed JSON in errors", async () => {
+      const { fetchMock } = stubResponse([Buffer.from(`{"message":"${marker}"`)]);
+      await expect(run()).rejects.toMatchObject({ message: `hetzner_${operation}_invalid_response` });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("decodes split UTF-8 at exactly 1 MiB", async () => {
+    const json = Buffer.from(JSON.stringify({
+      server: { status: "running", public_net: { ipv4: { ip: "test-🌙" } } },
+    }));
+    const split = json.indexOf("🌙") + 1;
+    const { cancel } = stubResponse([
+      json.subarray(0, split), json.subarray(split), Buffer.alloc(limit - json.length, 32),
+    ], { headers: { "content-length": String(limit) } });
+    await expect(provider.getServerStatus("123")).resolves.toMatchObject({ state: "running", publicIp: "test-🌙" });
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("accepts create and action responses at the limit without replaying mutations", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('{"server":{"id":123}}'.padEnd(limit)))
+      .mockResolvedValueOnce(new Response('{"action":{"id":1}}'.padEnd(limit)))
+      .mockResolvedValueOnce(Response.json({ action: { id: 2 } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(provider.createServer(createOptions)).resolves.toMatchObject({ providerServerId: "123" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps stream errors out of status failures", async () => {
+    const body = new ReadableStream({ start(controller) { controller.error(new Error(marker)); } });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(body)));
+    await expect(provider.getServerStatus("123")).rejects.toMatchObject({
+      message: "hetzner_get_server_invalid_response",
+    });
+  });
+
+  it.each([200, 404])("discards unused delete responses on HTTP %i", async (status) => {
+    const { fetchMock, pull, cancel } = stubResponse([Buffer.from(marker)], { status });
+    await expect(provider.destroyServer("123")).resolves.toBeUndefined();
+    expect(pull).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it.each(["headers", "body", "sleep"])("bounds stalled status %s by the original wait", async (stall) => {
     vi.useFakeTimers();
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
@@ -36,11 +159,16 @@ describe("HetznerProvider", () => {
         await new Promise(resolve => setTimeout(resolve, 119_500));
         return Response.json({ server: { status: "running" } });
       }
-      const stalled = new Promise<never>((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-      if (stall === "headers") return stalled;
-      return Object.assign(new Response(), { text: () => stalled });
+      if (stall === "headers") {
+        return new Promise<never>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+        },
+      }));
     });
     vi.stubGlobal("fetch", fetchMock);
     const result = expect(provider.archiveServer("123")).rejects.toThrow("hetzner_wait_for_stopped_timeout");
@@ -53,10 +181,11 @@ describe("HetznerProvider", () => {
   });
 
   it("discards the body on a missing server", async () => {
-    const cancel = vi.fn();
-    vi.stubGlobal("fetch", async () => new Response(new ReadableStream({ cancel }), { status: 404 }));
+    const { fetchMock, pull, cancel } = stubResponse([Buffer.from(marker)], { status: 404 });
     await expect(provider.getServerStatus("123")).resolves.toEqual({ state: "error" });
+    expect(pull).not.toHaveBeenCalled();
     expect(cancel).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("stops polling on the first successful transition", async () => {
@@ -101,29 +230,7 @@ describe("HetznerProvider", () => {
       );
     vi.stubGlobal("fetch", fetchMock);
 
-    const provider = new HetznerProvider({
-      apiToken: "token",
-      networkId: "7",
-      firewallId: "9",
-      sshKeyIds: ["11"],
-      snapshotId: "13",
-    });
-
-    const created = await provider.createServer({
-      tenantId: "tenant-durable",
-      planId: "cax11",
-      hostedBootstrap: {
-        tenantId: "tenant-durable",
-        serverId: "srv-durable",
-        runtimeAuthToken: "rt-durable",
-        provisionToken: "prov-durable",
-        frontdoorUrl: "https://frontdoor.test",
-        runtimeTokenIssuer: "https://frontdoor.test",
-        runtimeTokenSecret: "secret",
-      },
-      imageId: "snapshot-recovery-77",
-      serverName: "nex-tenant-durable-recover",
-    });
+    const created = await provider.createServer(createOptions);
 
     expect(created).toEqual({
       providerServerId: "123",
