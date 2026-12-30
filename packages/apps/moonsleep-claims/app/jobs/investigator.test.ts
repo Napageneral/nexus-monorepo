@@ -305,6 +305,49 @@ describe("MoonSleep persistent Claims investigator", () => {
     },
   );
 
+  it.each([null, "private source response", { record: { id: "private mismatch" } }])(
+    "permanently refuses malformed source response %# before listing or queuing",
+    async (response) => {
+      const invoke = vi.fn()
+        .mockResolvedValueOnce({ record: classifierRecord("candidate") })
+        .mockResolvedValueOnce(response);
+      await expect(executeMoonSleepClaimsInvestigator(context({ invoke }))).rejects.toMatchObject({
+        message: "Claims source record is unavailable",
+        retryable: false,
+      });
+      expect(invoke.mock.calls).toEqual([
+        ["records.get", { id: classifierId }],
+        ["records.get", { id: sourceId }],
+      ]);
+    },
+  );
+
+  const source = sourceRecord(sourceId, 20, "Second update");
+  it.each([
+    { issue: "null before source", records: [null, source] },
+    { issue: "null after source", records: [source, null] },
+    { issue: "primitive", records: [source, "private message"] },
+    { issue: "array", records: [source, []] },
+    { issue: "non-plain object", records: [source, Object.assign(new Date(0), { id: "other" })] },
+    { issue: "missing ID", records: [source, { content: "private message" }] },
+    { issue: "blank ID", records: [source, { id: "  \t" }] },
+    { issue: "numeric ID", records: [source, { id: 42 }] },
+  ])("permanently refuses a thread member with $issue before queuing", async ({ records }) => {
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ record: classifierRecord("candidate") })
+      .mockResolvedValueOnce({ record: source })
+      .mockResolvedValueOnce({ records });
+    await expect(executeMoonSleepClaimsInvestigator(context({ invoke }))).rejects.toMatchObject({
+      message: "Claims thread record requires a nonblank string ID",
+      retryable: false,
+    });
+    expect(invoke.mock.calls).toEqual([
+      ["records.get", { id: classifierId }],
+      ["records.get", { id: sourceId }],
+      ["records.list", expect.objectContaining({ thread_id: "gmail-thread-1" })],
+    ]);
+  });
+
   it.each([{}, { records: null }, { records: {} }])(
     "refuses a malformed thread page %j before queuing",
     async (page) => {

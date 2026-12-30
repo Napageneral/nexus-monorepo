@@ -36,6 +36,12 @@ type RuntimeRecord = {
   payload?: unknown;
 };
 
+function evidenceRecordId(value: unknown): string {
+  const record = asObject(value);
+  const prototype = Object.getPrototypeOf(record);
+  return prototype === Object.prototype || prototype === null ? asString(record.id) : "";
+}
+
 export function evidenceRecord(record: RuntimeRecord): Record<string, unknown> {
   const metadata = asObject(record.metadata);
   const attachments = claimAttachments(record.attachments, 32).map(
@@ -193,9 +199,9 @@ export async function executeMoonSleepClaimsInvestigator(
   const sourceRead = await ctx.invoke<{ record?: RuntimeRecord }>("records.get", {
     id: sourceRecordId,
   });
-  const sourceRecord = sourceRead.record;
-  if (!sourceRecord || asString(sourceRecord.id) !== sourceRecordId) {
-    throw nonRetryable(`Claims source record is unavailable: ${sourceRecordId}`);
+  const sourceRecord = sourceRead?.record;
+  if (!sourceRecord || evidenceRecordId(sourceRecord) !== sourceRecordId) {
+    throw nonRetryable("Claims source record is unavailable");
   }
   const threadId = asString(sourceRecord.thread_id) || asString(sourceRecord.container_id) || null;
   const listed = threadId
@@ -210,7 +216,15 @@ export async function executeMoonSleepClaimsInvestigator(
   if (!Array.isArray(threadRecords)) {
     throw nonRetryable("Claims thread lookup requires a records array");
   }
-  if (!threadRecords.some((record) => asString(record.id) === sourceRecordId)) {
+  let hasSource = false;
+  for (const record of threadRecords) {
+    const id = evidenceRecordId(record);
+    if (!id) {
+      throw nonRetryable("Claims thread record requires a nonblank string ID");
+    }
+    if (id === sourceRecordId) hasSource = true;
+  }
+  if (!hasSource) {
     threadRecords.push(sourceRecord);
   }
   threadRecords.sort((left, right) => {
