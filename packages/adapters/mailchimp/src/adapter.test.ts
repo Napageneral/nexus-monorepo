@@ -1130,6 +1130,64 @@ describe("runtime-owned monitor checkpoint (P-9.2)", () => {
   });
 });
 
+describe("Transactional search continuity", () => {
+  async function monitorWindow() {
+    const { client, stateDir } = await stubbedClient({ campaigns: [], messages: [] });
+    const last = daysAgo(1);
+    const controller = new AbortController();
+    const monitored = {
+      ...client,
+      fetchFn: vi.fn(client.fetchFn),
+      checkpoints: { "monitor/transactional": { completed_through: last.toISOString() } },
+      emitCheckpoint: vi.fn(() => controller.abort()),
+    };
+    const emit = vi.fn();
+    const run = () => __test__.monitor({ client: monitored, signal: controller.signal }, emit);
+    return { monitored, stateDir, last, emit, run };
+  }
+
+  it.each([
+    ["HTTP 204", new Response(null, { status: 204 })],
+    ["empty body", new Response("")],
+    ["JSON null", Response.json(null)],
+    ["empty object", Response.json({})],
+    ["wrapped messages", Response.json({ messages: [message(1, daysAgo(0.5))] })],
+    ["primitive", Response.json(false)],
+  ] as const)("preserves the monitor cursor on %s", async (_, response) => {
+    const { monitored, stateDir, last, emit, run } = await monitorWindow();
+    monitored.fetchFn.mockResolvedValueOnce(response);
+    await expect(run()).rejects.toThrow("expected an array of messages");
+    expect(emit).not.toHaveBeenCalled();
+    expect(monitored.emitCheckpoint).not.toHaveBeenCalled();
+    expect(__test__.readMonitorCursor(monitored)).toEqual(last);
+    expect(receipts(stateDir)).toMatchObject([{
+      result: "failed", total_emitted_count: 0, transactional_tail_continuity_proven: false,
+    }]);
+  });
+
+  it("advances the monitor when both messages and campaigns are empty arrays", async () => {
+    const { monitored, stateDir, last, emit, run } = await monitorWindow();
+    await run();
+    expect(emit).not.toHaveBeenCalled();
+    expect(monitored.emitCheckpoint).toHaveBeenCalledOnce();
+    const cursor = __test__.readMonitorCursor(monitored)!;
+    expect(cursor.getTime()).toBeGreaterThan(last.getTime());
+    expect(receipts(stateDir)).toMatchObject([{
+      result: "succeeded", window_through: cursor.toISOString(), total_emitted_count: 0,
+      transactional_tail_continuity_proven: true,
+    }]);
+  });
+
+  it("rejects a non-array search response during recent backfill", async () => {
+    const stubbed = await stubbedClient({ campaigns: [], messages: [] });
+    stubbed.client.fetchFn = vi.fn(stubbed.client.fetchFn).mockResolvedValueOnce(Response.json({}));
+    await expect(backfill(stubbed, daysAgo(1), daysAgo(0.5))).rejects.toThrow("expected an array of messages");
+    expect(receipts(stubbed.stateDir)).toMatchObject([{
+      result: "failed", total_emitted_count: 0, transactional_tail_continuity_proven: false,
+    }]);
+  });
+});
+
 describe("bounded provider JSON", () => {
   const limit = 16 * 1024 * 1024;
   const overflowMessage = "Mailchimp JSON response exceeds 16 MiB";

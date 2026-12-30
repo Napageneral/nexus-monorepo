@@ -971,14 +971,17 @@ async function searchTransactional(
   if (to.getTime() <= since.getTime()) {
     throw new Error("Mailchimp Transactional search window must have positive duration");
   }
-  const messages = asArray(await transactionalPost(client, "/messages/search.json", {
+  const messages = await transactionalPost(client, "/messages/search.json", {
     // Mailchimp documents these as dates, not timestamps. The provider ignores
     // sub-day precision, so current-tail safety comes from overlap continuity,
     // not from pretending a capped day can be subdivided.
     date_from: since.toISOString().slice(0, 10),
     date_to: to.toISOString().slice(0, 10),
     limit: TRANSACTIONAL_SEARCH_LIMIT,
-  }));
+  });
+  if (!Array.isArray(messages)) {
+    throw new Error("Mailchimp Transactional search expected an array of messages");
+  }
   const records = new Map<string, AdapterInboundRecord>();
   const correlationIds = new Map<string, string[]>();
   let oldest = Infinity;
