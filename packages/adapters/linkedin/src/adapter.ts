@@ -32,6 +32,8 @@ const LINKEDIN_DEFAULT_VERSION = "202601";
 const LINKEDIN_DEFAULT_API_BASE = "https://api.linkedin.com/rest";
 const LINKEDIN_API_TIMEOUT_MS = 30_000;
 const LINKEDIN_UPLOAD_TIMEOUT_MS = 120_000;
+const LINKEDIN_API_MAX_BYTES = 4 * 1024 * 1024;
+const LINKEDIN_ERROR_MAX_BYTES = 8 * 1024;
 const LINKEDIN_IMAGE_READY_ATTEMPTS = 10;
 const LINKEDIN_IMAGE_READY_DELAY_MS = 1000;
 
@@ -214,8 +216,37 @@ function requestUrl(client: LinkedInClient, input: string, query?: Record<string
   return url;
 }
 
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
+async function readCappedText(response: Response, limit: number): Promise<string> {
+  const reader = response.body?.getReader();
+  function checkSize(bytes: number) {
+    if (bytes > limit) {
+      void reader?.cancel().catch(() => {});
+      throw new Error(`LinkedIn response body exceeds ${limit} bytes`);
+    }
+  }
+
+  try {
+    const length = response.headers.get("content-length");
+    if (length && /^\d+$/u.test(length)) checkSize(Number(length));
+    if (!reader) return "";
+
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      checkSize(bytes);
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader?.releaseLock();
+  }
+}
+
+async function parseResponseBody(response: Response, limit: number): Promise<unknown> {
+  const text = await readCappedText(response, limit);
   if (!text.trim()) {
     return {};
   }
@@ -226,6 +257,24 @@ async function parseResponseBody(response: Response): Promise<unknown> {
   }
 }
 
+async function linkedInError(response: Response, operation: string): Promise<Error> {
+  const message = `${operation} failed with HTTP ${response.status}`;
+  try {
+    // Free-form provider text can echo credentials or signed upload URLs.
+    const data = await parseResponseBody(response, LINKEDIN_ERROR_MAX_BYTES);
+    const code = asRecord(data)?.serviceErrorCode;
+    if (typeof code === "number" && Number.isSafeInteger(code) && code >= 0) {
+      return new Error(`${message} (serviceErrorCode ${code})`);
+    }
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      return new DOMException(message, error.name);
+    }
+    // Oversized or unreadable diagnostics must not obscure the HTTP status.
+  }
+  return new Error(message);
+}
+
 async function requestLinkedIn(
   client: LinkedInClient,
   input: string,
@@ -234,6 +283,7 @@ async function requestLinkedIn(
     query?: Record<string, string | number | undefined>;
     body?: unknown;
     headers?: HeadersInit;
+    discardSuccessBody?: boolean;
   } = {},
 ): Promise<{ response: Response; data: unknown }> {
   const headers = headersForLinkedIn(client, options.headers);
@@ -260,15 +310,14 @@ async function requestLinkedIn(
     headers,
     body,
   });
-  const data = await parseResponseBody(response);
   if (!response.ok) {
-    const details =
-      asString(asRecord(data)?.message) ??
-      asString(asRecord(data)?.error) ??
-      JSON.stringify(data);
-    throw new Error(`${options.method ?? "GET"} ${input} failed with HTTP ${response.status}: ${details}`);
+    throw await linkedInError(response, `${options.method ?? "GET"} ${input}`);
   }
-  return { response, data };
+  if (options.discardSuccessBody) {
+    void response.body?.cancel().catch(() => {});
+    return { response, data: undefined };
+  }
+  return { response, data: await parseResponseBody(response, LINKEDIN_API_MAX_BYTES) };
 }
 
 async function uploadBinary(uploadUrl: string, body: Uint8Array, mimeType: string): Promise<void> {
@@ -281,8 +330,7 @@ async function uploadBinary(uploadUrl: string, body: Uint8Array, mimeType: strin
     body: Buffer.from(body),
   });
   if (!response.ok) {
-    const details = await response.text();
-    throw new Error(`LinkedIn image upload failed with HTTP ${response.status}: ${details}`);
+    throw await linkedInError(response, "LinkedIn image upload");
   }
   // A cleanup failure must not turn a successful PUT into a retryable upload.
   await response.body?.cancel().catch(() => {});
@@ -501,6 +549,7 @@ async function createPost(client: LinkedInClient, args: {
   const { response } = await requestLinkedIn(client, "/posts", {
     method: "POST",
     body: payload,
+    discardSuccessBody: true,
   });
   const postUrn =
     response.headers.get("x-restli-id")?.trim() ??
