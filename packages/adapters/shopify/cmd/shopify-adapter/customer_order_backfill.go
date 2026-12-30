@@ -114,12 +114,15 @@ func stageCustomerOrderBackfill(ctx nexadapter.AdapterContext[struct{}], payload
 		return nil, errors.New("customer pages exist before the order page chain completed")
 	}
 
-	runPages := func(family string, limit int, receipts []customerOrderBackfillPageReceipt, cursor string,
+	runPages := func(family string, limit int, receipts []customerOrderBackfillPageReceipt, cursor *customerOrderCursor,
 		fetch func(int, string) (customerOrderBackfillPage, error),
 	) ([]customerOrderBackfillPageReceipt, error) {
 		for len(receipts) < limit {
-			page, err := fetch(len(receipts), cursor)
+			page, err := fetch(len(receipts), cursor.current)
 			if err != nil {
+				return nil, err
+			}
+			if err := cursor.advance(page.Family, page.NextCursor, page.Complete); err != nil {
 				return nil, err
 			}
 			receipt, err := persistCustomerOrderPage(stageDir, page)
@@ -130,7 +133,6 @@ func stageCustomerOrderBackfill(ctx nexadapter.AdapterContext[struct{}], payload
 			if page.Complete {
 				return receipts, nil
 			}
-			cursor = page.NextCursor
 		}
 		return nil, fmt.Errorf("exceeded Shopify %s pagination guard (%d pages)", family, limit)
 	}
@@ -265,32 +267,49 @@ func persistCustomerOrderPage(stageDir string, page customerOrderBackfillPage) (
 	return inspectCustomerOrderPage(path, page.Family, page.PageIndex, page.Since, page.Through, page.RequestCursor)
 }
 
-func loadCustomerOrderPageChain(stageDir string, family string, since time.Time, through time.Time, initialCursor string) ([]customerOrderBackfillPageReceipt, string, bool, error) {
+// Each family carries its own request history from receipt replay into fetching.
+type customerOrderCursor struct {
+	current   string
+	requested map[string]bool
+}
+
+func (c *customerOrderCursor) advance(family, next string, complete bool) error {
+	c.requested[c.current] = true
+	if !complete && c.requested[next] {
+		return fmt.Errorf("Shopify %s backfill cursor cycle", family)
+	}
+	c.current = next
+	return nil
+}
+
+func loadCustomerOrderPageChain(stageDir string, family string, since time.Time, through time.Time, initialCursor string) ([]customerOrderBackfillPageReceipt, *customerOrderCursor, bool, error) {
 	receipts := make([]customerOrderBackfillPageReceipt, 0)
-	expectedCursor := initialCursor
+	cursor := &customerOrderCursor{current: initialCursor, requested: make(map[string]bool)}
 	complete := false
 	for pageIndex := 0; ; pageIndex++ {
 		path := filepath.Join(stageDir, fmt.Sprintf("%s-page-%06d.json", family, pageIndex))
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			break
 		} else if err != nil {
-			return nil, "", false, err
+			return nil, nil, false, err
 		}
-		receipt, err := inspectCustomerOrderPage(path, family, pageIndex, since.UTC().Format(time.RFC3339), through.UTC().Format(time.RFC3339), expectedCursor)
+		receipt, err := inspectCustomerOrderPage(path, family, pageIndex, since.UTC().Format(time.RFC3339), through.UTC().Format(time.RFC3339), cursor.current)
 		if err != nil {
-			return nil, "", false, err
+			return nil, nil, false, err
 		}
 		if complete {
-			return nil, "", false, fmt.Errorf("%s page exists after a complete page", family)
+			return nil, nil, false, fmt.Errorf("%s page exists after a complete page", family)
+		}
+		if err := cursor.advance(family, receipt.NextCursor, receipt.Complete); err != nil {
+			return nil, nil, false, err
 		}
 		receipts = append(receipts, receipt)
-		expectedCursor = receipt.NextCursor
 		complete = receipt.Complete
 	}
 	if err := rejectGappedCustomerOrderPages(stageDir, family, len(receipts)); err != nil {
-		return nil, "", false, err
+		return nil, nil, false, err
 	}
-	return receipts, expectedCursor, complete, nil
+	return receipts, cursor, complete, nil
 }
 
 func inspectCustomerOrderPage(path string, family string, pageIndex int, since string, through string, expectedCursor string) (customerOrderBackfillPageReceipt, error) {
