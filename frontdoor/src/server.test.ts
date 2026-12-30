@@ -943,6 +943,152 @@ describe("product control plane gateway", () => {
   });
 });
 
+describe("catalog hosting classes", () => {
+  it("preserves list JSON and agrees with product detail on published variants and defaults", async () => {
+    const config = baseConfig("http://127.0.0.1:18789");
+    config.operatorUserIds?.clear();
+    seedProducts(config, [
+      { productId: "ranked", displayName: "Alpha" },
+      { productId: "broken", displayName: "Beta" },
+      { productId: "empty", displayName: "Gamma" },
+      { productId: "hidden", displayName: "Private", visibility: "operator" },
+    ]);
+    const compliant = { hosting: { required_server_class: "compliant" } };
+    const now = vi.spyOn(Date, "now").mockReturnValue(100);
+    stageFakePackage(config, "ranked", "1", "app", compliant);
+    stageFakePackage(config, "broken", "0", "app", compliant);
+    now.mockReturnValue(200);
+    stageFakePackage(config, "ranked", "2");
+    now.mockReturnValue(300);
+    stageFakePackage(config, "ranked", "1", "app", compliant, { arch: "other" });
+    now.mockReturnValue(400);
+    stageFakePackage(config, "ranked", "3");
+    stageFakePackage(config, "broken", "1");
+    now.mockRestore();
+
+    const { origin } = await listen(createFrontdoorServer({ config }).server);
+    withStore(config, (store) => {
+      // Tie v1 and v2 on publication. Only the second v1 variant is newer than v2.
+      store.upsertPackageRelease({
+        packageId: "ranked", releaseId: "rel-ranked-1", version: "1",
+        publishedAtMs: 200, manifestJson: JSON.stringify(compliant),
+      });
+      store.upsertPackageRelease({
+        packageId: "ranked", releaseId: "rel-ranked-3", version: "3",
+        publishedAtMs: 400, manifestJson: "{}", status: "draft",
+      });
+      store.upsertPackageRelease({
+        packageId: "ranked", releaseId: "rel-ranked-4", version: "4",
+        publishedAtMs: 500, manifestJson: "{}", // Published without a variant.
+      });
+      store.upsertPackageRelease({
+        packageId: "broken", releaseId: "rel-broken-1", version: "1", manifestJson: "{",
+      });
+      for (const appId of ["ranked", "broken", "hidden", "unlisted"]) {
+        store.createAppSubscription({ accountId: SEEDED_ACCOUNT_ID, appId, planId: "p", provider: "manual" });
+      }
+      store.upsertServerAppInstall({ serverId: "tenant-dev", appId: "ranked", status: "installed" });
+    });
+    const cookie = await login(origin);
+    const products = [
+      { product_id: "ranked", display_name: "Alpha", required_server_class: "compliant" },
+      { product_id: "broken", display_name: "Beta", required_server_class: "standard" },
+      { product_id: "empty", display_name: "Gamma", required_server_class: "standard" },
+    ];
+    const metadata = { tagline: null, accent_color: null, homepage_url: null };
+    const items = products.map(({ product_id, display_name, required_server_class }) => ({
+      product_id, display_name, ...metadata, required_server_class,
+    }));
+    async function expectJson(route: string, payload: unknown, session?: string, status = 200) {
+      const response = await fetch(origin + route, { headers: session ? { cookie: session } : {} });
+      expect(response.status, route).toBe(status);
+      expect(await response.text(), route).toBe(JSON.stringify(payload) + "\n");
+    }
+    for (const item of items) {
+      await expectJson("/api/products/" + item.product_id, { ok: true, ...item, plans: [] });
+    }
+    for (const session of [undefined, cookie]) {
+      await expectJson("/api/products", { ok: true, items }, session);
+      await expectJson("/api/apps/catalog", {
+        ok: true,
+        items: products.map(({ product_id, display_name, required_server_class }) => ({
+          app_id: product_id, display_name, ...metadata, latest_version: null, required_server_class,
+          installed_on: session && product_id === "ranked" ? ["tenant-dev"] : [],
+        })),
+      }, session);
+    }
+    await expectJson("/api/apps/owned", { ok: false, error: "unauthorized" }, undefined, 401);
+    await expectJson("/api/apps/owned", {
+      ok: true,
+      items: [
+        {
+          app_id: "broken", status: "active", source: "manual", display_name: "Beta",
+          tagline: null, accent_color: null, required_server_class: "standard", server_ids: [], install_count: 0,
+        },
+        {
+          app_id: "ranked", status: "active", source: "manual", display_name: "Alpha",
+          tagline: null, accent_color: null, required_server_class: "compliant",
+          server_ids: ["tenant-dev"], install_count: 1,
+        },
+      ],
+    }, cookie);
+
+    // A new publication wins on the next request even with an older variant.
+    withStore(config, (store) => store.upsertPackageRelease({
+      packageId: "ranked", releaseId: "rel-ranked-2", version: "2", publishedAtMs: 600, manifestJson: "{}",
+    }));
+    await expectJson("/api/products", {
+      ok: true, items: [{ ...items[0], required_server_class: "standard" }, ...items.slice(1)],
+    });
+  });
+
+  it("batches distinct eligible app IDs by 500 with no scalar release reads on any list", async () => {
+    const config = baseConfig("http://127.0.0.1:18789");
+    config.operatorUserIds?.clear();
+    const { origin } = await listen(createFrontdoorServer({ config }).server);
+    const cookie = await login(origin);
+    const compliant = { hosting: { required_server_class: "compliant" } };
+    stageFakePackage(config, "app-000", "1", "app", compliant);
+    stageFakePackage(config, "app-500", "1", "app", compliant);
+    withStore(config, (store) => {
+      store.upsertProduct({ productId: "private", displayName: "Private", visibility: "operator" });
+      store.createAppSubscription({ accountId: SEEDED_ACCOUNT_ID, appId: "private", planId: "p" });
+    });
+    const all = vi.spyOn(StatementSync.prototype, "all");
+    const get = vi.spyOn(StatementSync.prototype, "get");
+    let seeded = 0;
+    for (const [count, batchSizes] of [[0, []], [1, [1]], [500, [500]], [501, [500, 1]]] as const) {
+      withStore(config, (store) => {
+        for (; seeded < count; seeded++) {
+          const appId = "app-" + String(seeded).padStart(3, "0");
+          store.upsertProduct({ productId: appId, displayName: appId });
+          store.createAppSubscription({ accountId: SEEDED_ACCOUNT_ID, appId, planId: "p" });
+        }
+        if (count === 1) {
+          store.upsertProduct({ productId: " APP-000 ", displayName: "Alias" });
+        }
+      });
+      for (const [route, fixed] of [["/api/products", 1], ["/api/apps/catalog", 3], ["/api/apps/owned", 4]] as const) {
+        all.mockClear();
+        get.mockClear();
+        const response = await fetch(origin + route, { headers: { cookie } });
+        expect(response.status).toBe(200);
+        expect(get, route).not.toHaveBeenCalled();
+        expect(all, route).toHaveBeenCalledTimes(fixed + batchSizes.length);
+        const policyReads = all.mock.calls.filter((_, i) =>
+          (all.mock.contexts[i] as StatementSync).sourceSQL.includes("frontdoor_package_releases"));
+        expect(policyReads.map((args) => args.length), route).toEqual(batchSizes);
+        const { items } = await response.json() as { items: Array<{ required_server_class: string }> };
+        const aliasCount = count && route !== "/api/apps/owned" ? 1 : 0;
+        expect(items).toHaveLength(count + aliasCount);
+        // The first ID in each batch has a compliant release.
+        expect(items.filter((item) => item.required_server_class === "compliant"))
+          .toHaveLength(batchSizes.length + aliasCount);
+      }
+    }
+  });
+});
+
 describe("server inventory", () => {
   it("keeps account and install ordering with bounded SQLite reads across inventory routes", async () => {
     const config = baseConfig("http://127.0.0.1:18789");
@@ -1016,8 +1162,8 @@ describe("server inventory", () => {
       ok: true, active_account_id: shared, items: sharedServers,
     });
     const installed = ["delta", "bravo", "aardvark"];
-    // Both app lists also read products and one hosting policy per returned product.
-    expect(await inventory("/api/apps/catalog", 6)).toMatchObject({
+    // Both app lists read products and one policy batch. Owned also reads subscriptions.
+    expect(await inventory("/api/apps/catalog", 4)).toMatchObject({
       ok: true,
       items: [
         { app_id: "app-a", installed_on: installed },
@@ -1025,7 +1171,7 @@ describe("server inventory", () => {
         { app_id: "private", installed_on: [] },
       ],
     });
-    expect(await inventory("/api/apps/owned", 6)).toMatchObject({
+    expect(await inventory("/api/apps/owned", 5)).toMatchObject({
       ok: true,
       items: [
         { app_id: "app-a", status: "cancelled", server_ids: installed, install_count: 3 },
