@@ -69,15 +69,11 @@ function rewriteFrontdoorUrlForContainer(rawUrl: string, hostAlias: string): str
   }
 }
 
-async function defaultRunDockerCommand(
-  dockerBin: string,
-  args: string[],
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
+function defaultRunDockerCommand(dockerBin: string, args: string[]) {
+  return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     execFile(dockerBin, args, { encoding: "utf8" }, (error, stdout, stderr) => {
       if (error) {
-        const detail = stderr.trim() || stdout.trim() || error.message;
-        reject(new Error(`docker_command_failed:${args[0] ?? "unknown"}:${detail}`));
+        reject();
         return;
       }
       resolve({
@@ -85,6 +81,9 @@ async function defaultRunDockerCommand(
         stderr: stderr.trim(),
       });
     });
+  }).catch(() => {
+    // Both synchronous throws and callback errors can include private command arguments.
+    throw new Error(`docker_command_failed:${args[0]}`);
   });
 }
 
