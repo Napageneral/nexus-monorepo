@@ -142,6 +142,62 @@ describe("schedule snapshots", () => {
     ]);
   });
 
+  it.each([
+    { writeFirst: true, trailing: false },
+    { writeFirst: false, trailing: false },
+    { writeFirst: true, trailing: true },
+    { writeFirst: false, trailing: true },
+  ])("keeps a toggle failure through a refresh (writeFirst=$writeFirst, trailing=$trailing)", async ({
+    writeFirst, trailing,
+  }) => {
+    const { state, request } = makeState();
+    const write = deferred();
+    const list = deferred();
+    request.mockReturnValueOnce(write.promise)
+      .mockReturnValueOnce(list.promise).mockResolvedValueOnce(definitions);
+    if (trailing) request.mockResolvedValueOnce(fresh).mockResolvedValueOnce(definitions);
+    const toggle = toggleScheduleJob(state, job, true);
+    const refresh = loadScheduleJobs(state);
+    const queued = trailing ? loadScheduleJobs(state) : undefined;
+
+    if (writeFirst) {
+      write.reject(new Error("toggle failed"));
+      await toggle;
+      expect(state.scheduleError).toContain("toggle failed");
+      expect(state.scheduleLoading).toBe(true);
+    }
+    list.resolve(trailing ? { schedules: [] } : fresh);
+    await Promise.all([refresh, queued]);
+    if (!writeFirst) {
+      expect(state.scheduleBusy).toBe(true);
+      write.reject(new Error("toggle failed"));
+      await toggle;
+    }
+    expect(state.scheduleError).toContain("toggle failed");
+    expect(state.scheduleJobs[0]).toMatchObject({ enabled: true, job_name: "current" });
+    expect(state.scheduleStatus?.jobs).toBe(2);
+    expect(state.scheduleBusy).toBe(false);
+    expect(state.scheduleLoading).toBe(false);
+    expect(request).toHaveBeenCalledTimes(trailing ? 5 : 3);
+  });
+
+  it("keeps a write failure over a late read error until the next action", async () => {
+    const { state, request } = makeState();
+    const list = deferred();
+    request.mockRejectedValueOnce(new Error("toggle failed"))
+      .mockReturnValueOnce(list.promise).mockResolvedValueOnce(definitions)
+      .mockResolvedValueOnce({}).mockResolvedValueOnce(fresh).mockResolvedValueOnce(definitions);
+    const toggle = toggleScheduleJob(state, job, true);
+    const refresh = loadScheduleJobs(state);
+    await toggle;
+    list.reject(new Error("list failed"));
+    await refresh;
+    expect(state.scheduleError).toContain("toggle failed");
+    await toggleScheduleJob(state, job, true);
+    expect(state.scheduleError).toBeNull();
+    expect(state.scheduleJobs[0].enabled).toBe(true);
+  });
+
   it("chains pre-write callers through the replacement and a refresh during that read", async () => {
     const { state, request } = makeState();
     const old = deferred();
@@ -209,6 +265,42 @@ describe("schedule run selection", () => {
     expect(state.scheduleRunsJobId).toBe("B");
     expect(state.scheduleRuns).toEqual([{ id: "B1" }]);
     expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("restores the displayed runs after a failed trigger without fetching the trigger's runs", async () => {
+    const { state, request } = makeState();
+    const trigger = deferred();
+    request.mockResolvedValueOnce({ runs: [{ id: "B1" }] }).mockReturnValueOnce(trigger.promise);
+    await loadScheduleRuns(state, "B");
+    const action = runScheduleJob(state, job);
+    expect(state.scheduleRunsJobId).toBe("A");
+    expect(state.scheduleRuns).toEqual([]);
+    trigger.reject(new Error("trigger failed"));
+    await action;
+    expect(state.scheduleRunsJobId).toBe("B");
+    expect(state.scheduleRuns).toEqual([{ id: "B1" }]);
+    expect(state.scheduleError).toContain("trigger failed");
+    expect(state.scheduleBusy).toBe(false);
+    expect(request.mock.calls).toEqual([
+      ["jobs.runs.list", { job_schedule_id: "B", limit: 50 }],
+      ["schedules.trigger", { id: "A", mode: "force" }],
+    ]);
+  });
+
+  it("keeps a newer selection when the trigger fails", async () => {
+    const { state, request } = makeState();
+    const trigger = deferred();
+    request.mockResolvedValueOnce({ runs: [{ id: "B1" }] }).mockReturnValueOnce(trigger.promise)
+      .mockResolvedValueOnce({ runs: [{ id: "C1" }] });
+    await loadScheduleRuns(state, "B");
+    const action = runScheduleJob(state, job);
+    await loadScheduleRuns(state, "C");
+    trigger.reject(new Error("trigger failed"));
+    await action;
+    expect(state.scheduleRunsJobId).toBe("C");
+    expect(state.scheduleRuns).toEqual([{ id: "C1" }]);
+    expect(state.scheduleError).toContain("trigger failed");
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("retires pending runs and lists on delete even if the replacement read fails", async () => {
@@ -315,6 +407,35 @@ describe("schedule client ownership", () => {
     expect(state.scheduleError).toContain("current write");
     expect(state.scheduleBusy).toBe(false);
     expect(state.scheduleLoading).toBe(false);
+  });
+
+  it.each(["replace", "reconnect"])("ignores a failed trigger after client %s", async (change) => {
+    const { state, request } = makeState();
+    const trigger = deferred();
+    request.mockResolvedValueOnce({ runs: [{ id: "B1" }] }).mockReturnValueOnce(trigger.promise);
+    await loadScheduleRuns(state, "B");
+    const old = runScheduleJob(state, job);
+    if (change === "reconnect") {
+      state.connected = false;
+      await loadScheduleJobs(state);
+      state.connected = true;
+    }
+    const next = change === "replace" ? makeState() : { client: state.client, request };
+    state.client = next.client;
+    const write = deferred();
+    next.request.mockResolvedValueOnce({ runs: [{ id: "C1" }] }).mockReturnValueOnce(write.promise)
+      .mockResolvedValueOnce(fresh).mockResolvedValueOnce(definitions);
+    await loadScheduleRuns(state, "C");
+    const current = toggleScheduleJob(state, job, true);
+    trigger.reject(new Error("old trigger"));
+    await old;
+    expect(state.scheduleError).toBeNull();
+    expect(state.scheduleRunsJobId).toBe("C");
+    expect(state.scheduleRuns).toEqual([{ id: "C1" }]);
+    expect(state.scheduleBusy).toBe(true);
+    write.resolve({});
+    await current;
+    expect(state.scheduleBusy).toBe(false);
   });
 
   it("does not refresh a replacement client when a triggered run read finishes late", async () => {
