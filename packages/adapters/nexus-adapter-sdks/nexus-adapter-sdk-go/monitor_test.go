@@ -7,37 +7,57 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestPollBackfillCursor(t *testing.T) {
-	start := time.Unix(1, 0)
+	start := time.Unix(1, 0).UTC()
 	later := start.Add(time.Second)
+	otherZone := start.In(time.FixedZone("UTC+1", 3600))
 	for _, tc := range []struct {
 		name string
 		next []time.Time
-		want int
+		done bool
+		want []int
 	}{
-		{"no progress", []time.Time{{}}, 1},
-		{"same instant", []time.Time{start.UTC()}, 1},
-		{"cycle", []time.Time{later, start}, 2},
+		{"no progress", []time.Time{{}}, false, nil},
+		{"self loop", []time.Time{start}, false, nil},
+		{"same instant", []time.Time{otherZone}, false, nil},
+		{"cycle", []time.Time{later, start}, false, []int{1}},
+		{"terminal with cursor", []time.Time{start}, true, []int{1}},
+		{"terminal without cursor", []time.Time{{}}, true, []int{1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
+			wantCursor := start
+			var emitted []int
 			run := PollBackfill(PollBackfillConfig[int]{
-				Fetch: func(context.Context, time.Time, time.Time) ([]int, time.Time, bool, error) {
-					calls++
-					if calls > len(tc.next) {
+				Fetch: func(_ context.Context, cursor, since time.Time) ([]int, time.Time, bool, error) {
+					if calls >= len(tc.next) {
 						t.Fatal("retried a cursor")
 					}
-					return nil, tc.next[calls-1], false, nil
+					if !cursor.Equal(wantCursor) {
+						t.Fatalf("fetch %d cursor = %v, want %v", calls+1, cursor, wantCursor)
+					}
+					wantCursor = tc.next[calls]
+					calls++
+					return []int{calls}, wantCursor, tc.done, nil
 				},
 			})
-			err := run(context.Background(), "test", start, func(any) {})
-			if err == nil || !strings.Contains(err.Error(), "cursor") || calls != tc.want {
-				t.Fatalf("calls=%d err=%v", calls, err)
+			err := run(context.Background(), "test", start, func(row any) {
+				emitted = append(emitted, row.(int))
+			})
+			if calls != len(tc.next) || !slices.Equal(emitted, tc.want) {
+				t.Errorf("calls=%d emitted=%v, want calls=%d emitted=%v", calls, emitted, len(tc.next), tc.want)
+			}
+			if tc.done && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.done && (err == nil || !strings.Contains(err.Error(), "cursor")) {
+				t.Fatalf("expected cursor error, got %v", err)
 			}
 		})
 	}
