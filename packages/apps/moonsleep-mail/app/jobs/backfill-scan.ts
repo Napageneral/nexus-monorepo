@@ -1,52 +1,77 @@
 import { isIdempotencyPayloadMismatch, type JobScriptContext } from "./runtime.js";
-import { asInteger, asString, nonRetryable } from "./mail-evidence.js";
+import { asObject, asString, nonRetryable } from "./mail-evidence.js";
 
-type Cursor = { timestamp: number; receivedAt: number; id: string };
-type JobRun = { id?: unknown; status?: unknown };
+export type ScanCursor = { timestamp: number; receivedAt: number; id: string };
+type ScanRow = { record: Record<string, unknown>; cursor: ScanCursor };
 
-export function readScanCursor(input: Record<string, unknown>): Cursor | null {
-  const cursorTimestamp = asInteger(input.scan_before_timestamp, Number.NaN);
-  const cursorReceivedAt = asInteger(input.scan_before_received_at, Number.NaN);
-  const cursorId = asString(input.scan_before_id);
-  const cursorFieldsPresent = [
-    Number.isFinite(cursorTimestamp),
-    Number.isFinite(cursorReceivedAt),
-    Boolean(cursorId),
-  ].filter(Boolean).length;
-  if (cursorFieldsPresent !== 0 && cursorFieldsPresent !== 3) {
-    throw nonRetryable(
-      "scan cursor requires scan_before_timestamp, scan_before_received_at, and scan_before_id",
+function requireCursor(
+  timestamp: unknown,
+  receivedAt: unknown,
+  id: unknown,
+  message: string,
+): ScanCursor {
+  if (
+    typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) ||
+    typeof receivedAt !== "number" || !Number.isSafeInteger(receivedAt) ||
+    typeof id !== "string" || !id || id !== id.trim()
+  ) {
+    throw nonRetryable(message);
+  }
+  return { timestamp, receivedAt, id };
+}
+
+export function readScanCursor(input: Record<string, unknown>): ScanCursor | null {
+  const { scan_before_timestamp: timestamp, scan_before_received_at: receivedAt, scan_before_id: id } = input;
+  if (timestamp === undefined && receivedAt === undefined && id === undefined) return null;
+  return requireCursor(
+    timestamp, receivedAt, id,
+    "scan cursor requires scan_before_timestamp, scan_before_received_at, and scan_before_id",
+  );
+}
+
+function advancesScan(next: ScanCursor, previous: ScanCursor): boolean {
+  if (next.timestamp !== previous.timestamp) return next.timestamp < previous.timestamp;
+  if (next.receivedAt !== previous.receivedAt) return next.receivedAt < previous.receivedAt;
+  return next.id < previous.id;
+}
+
+export async function listBackfillRows(
+  ctx: JobScriptContext,
+  platform: "gmail" | "nex-derived",
+  input: { pageSize: number; scanOffset: number; scanCursor: ScanCursor | null },
+): Promise<ScanRow[]> {
+  const { pageSize: limit, scanCursor: cursor } = input;
+  const result = await ctx.invoke("records.list", {
+    platform,
+    limit,
+    offset: cursor ? 0 : input.scanOffset,
+    ...(cursor && {
+      before_timestamp: cursor.timestamp,
+      before_received_at: cursor.receivedAt,
+      before_id: cursor.id,
+    }),
+  });
+  const { records } = asObject(result);
+  if (!Array.isArray(records) || records.length > limit) {
+    throw nonRetryable(`records.list must return a records array of at most ${limit} rows`);
+  }
+
+  // Even rows beyond this step's admission budget must be valid before the first lookup.
+  const rows: ScanRow[] = [];
+  let previous = cursor;
+  for (const value of records) {
+    const record = asObject(value);
+    const next = requireCursor(
+      record.timestamp, record.received_at, record.id,
+      "records.list row requires integer timestamp, received_at, and nonblank id",
     );
+    if (previous && !advancesScan(next, previous)) {
+      throw nonRetryable("records.list must advance in descending timestamp, received_at, id order");
+    }
+    rows.push({ record, cursor: next });
+    previous = next;
   }
-  return cursorFieldsPresent === 3
-    ? { timestamp: cursorTimestamp, receivedAt: cursorReceivedAt, id: cursorId }
-    : null;
-}
-
-export function scanWindow(input: { pageSize: number; scanOffset: number; scanCursor: Cursor | null }) {
-  const cursor = input.scanCursor;
-  if (!cursor) {
-    return { limit: input.pageSize, offset: input.scanOffset };
-  }
-  return {
-    limit: input.pageSize,
-    offset: 0,
-    before_timestamp: cursor.timestamp,
-    before_received_at: cursor.receivedAt,
-    before_id: cursor.id,
-  };
-}
-
-export function advanceCursor(
-  previous: Cursor | null,
-  record: { timestamp?: unknown; received_at?: unknown; id?: unknown },
-): Cursor | null {
-  const timestamp = asInteger(record.timestamp, Number.NaN);
-  const receivedAt = asInteger(record.received_at, Number.NaN);
-  const id = asString(record.id);
-  return Number.isFinite(timestamp) && Number.isFinite(receivedAt) && id
-    ? { timestamp, receivedAt, id }
-    : previous;
+  return rows;
 }
 
 export async function activeRunCount(
@@ -55,15 +80,29 @@ export async function activeRunCount(
 ): Promise<number> {
   const counts = await Promise.all(
     ["queued", "running"].map(async (status) => {
-      const result = await ctx.invoke<{ runs?: JobRun[] }>("jobs.runs.list", {
+      const result = await ctx.invoke("jobs.runs.list", {
         job_definition_id: jobId,
         status,
         limit: 1_000,
       });
-      return Array.isArray(result.runs) ? result.runs.length : 0;
+      const { runs } = asObject(result);
+      if (!Array.isArray(runs)) {
+        throw nonRetryable(`jobs.runs.list must return a runs array for ${status} jobs`);
+      }
+      return runs.length;
     }),
   );
   return counts.reduce((total, count) => total + count, 0);
+}
+
+export async function invokeBackfillJob(
+  ctx: JobScriptContext,
+  request: Record<string, unknown>,
+): Promise<string> {
+  const result = await ctx.invoke("jobs.invoke", request);
+  const runId = asString(asObject(asObject(result).run).id);
+  if (!runId) throw nonRetryable("jobs.invoke must return a nonblank run.id");
+  return runId;
 }
 
 export async function scheduleContinuation(params: {
@@ -77,7 +116,7 @@ export async function scheduleContinuation(params: {
     maxOutstanding: number;
   };
   nextScanOffset: number;
-  nextScanCursor: Cursor | null;
+  nextScanCursor: ScanCursor | null;
   remainingEnqueueBudget: number;
   target: { classifier_job_id: string } | { projector_job_id: string };
   trigger: string;
@@ -89,9 +128,9 @@ export async function scheduleContinuation(params: {
   }
   const nextStep = params.input.step + 1;
   const availableAt = new Date(Date.now() + params.input.continuationDelayMs).toISOString();
-  let invoked: { run?: JobRun };
+  let runId: string;
   try {
-    invoked = await params.ctx.invoke<{ run?: JobRun }>("jobs.invoke", {
+    runId = await invokeBackfillJob(params.ctx, {
       job_id: params.ctx.job.id,
       trigger_source: params.trigger,
       input: {
@@ -127,5 +166,5 @@ export async function scheduleContinuation(params: {
     );
     return { runId: null, availableAt: null, alreadyAdmitted: true };
   }
-  return { runId: asString(invoked.run?.id) || null, availableAt, alreadyAdmitted: false };
+  return { runId, availableAt, alreadyAdmitted: false };
 }

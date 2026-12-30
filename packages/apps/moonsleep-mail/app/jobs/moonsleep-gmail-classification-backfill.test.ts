@@ -29,10 +29,16 @@ function baseContext(overrides: Partial<MailWorker> = {}): MailWorker {
   };
 }
 
-function observation(messageId: string, mailbox: number) {
+function message(messageId: string, timestamp: number) {
+  return { id: `gmail:message:${messageId}`, platform: "gmail", timestamp, received_at: timestamp + 1 };
+}
+
+function observation(messageId: string, mailbox: number, timestamp = 100 - mailbox) {
   return {
     id: `gmail:message-observation:${messageId}:${mailbox}`,
     platform: "gmail",
+    timestamp,
+    received_at: timestamp + 1,
     metadata: { message_id: messageId },
   };
 }
@@ -41,8 +47,8 @@ function invokeRouter(
   records: Array<{
     id: string;
     platform: string;
-    timestamp?: number;
-    received_at?: number;
+    timestamp: number;
+    received_at: number;
     metadata?: Record<string, unknown>;
   }>,
   getRecord?: (id: string) => Promise<unknown>,
@@ -149,10 +155,20 @@ describe("MoonSleep Gmail classification backfill controller", () => {
     });
   });
 
+  it("checks the final row before even a canonical read in the first wave", async () => {
+    const getRecord = vi.fn();
+    const invoke = invokeRouter([observation("first", 1), message("bad", NaN)], getRecord);
+    const ctx = baseContext({ invoke, input: { ...baseContext().input, max_outstanding: 1 } });
+    await expect(executeMoonSleepGmailClassificationBackfill(ctx)).rejects.toThrow(/records\.list/);
+    expect(getRecord).not.toHaveBeenCalled();
+    expect(ctx.derivedRecords.lookup).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
   it("stops exactly at the requested enqueue budget", async () => {
     const invoke = invokeRouter([
-      { id: "gmail:message:new-1", platform: "gmail" },
-      { id: "gmail:message:new-2", platform: "gmail" },
+      message("new-1", 30),
+      message("new-2", 20),
     ]);
     const result = await executeMoonSleepGmailClassificationBackfill(
       baseContext({
@@ -179,7 +195,7 @@ describe("MoonSleep Gmail classification backfill controller", () => {
 
   it("uses the same classifier idempotency key when a page is replayed", async () => {
     const collectKey = async () => {
-      const invoke = invokeRouter([{ id: "gmail:message:repeat", platform: "gmail" }]);
+      const invoke = invokeRouter([message("repeat", 100)]);
       await executeMoonSleepGmailClassificationBackfill(
         baseContext({
           input: {
@@ -217,13 +233,13 @@ describe("MoonSleep Gmail classification backfill controller", () => {
 
   it("shares in-flight and completed canonical reads and admits in scan order", async () => {
     const getRecord = vi.fn(async (id: string) => ({ record: { id, platform: "gmail" } }));
-    const first = { id: "gmail:message:first", platform: "gmail" };
+    const first = message("first", 30);
     const second = { id: "gmail:message:second", platform: "gmail", timestamp: 20, received_at: 21 };
     const invoke = invokeRouter([
       observation("shared", 1),
       observation("shared", 2),
       observation("shared", 3),
-      { id: "gmail:message:done", platform: "gmail" },
+      message("done", 40),
       first,
       second,
       { id: "gmail:message:later", platform: "gmail", timestamp: 10, received_at: 11 },
@@ -275,7 +291,7 @@ describe("MoonSleep Gmail classification backfill controller", () => {
       active -= 1;
     }
     const records = Array.from({ length: 17 }, (_, i) =>
-      stage === "canonical" ? observation(String(i), 1) : { id: `gmail:message:${i}`, platform: "gmail" },
+      stage === "canonical" ? observation(String(i), 1, 100 - i) : message(String(i), 100 - i),
     );
     const invoke = invokeRouter(records, async (id) => {
       await read();
@@ -326,8 +342,8 @@ describe("MoonSleep Gmail classification backfill controller", () => {
 
   it("stops before admitting a wave if a classification read fails", async () => {
     const invoke = invokeRouter([
-      { id: "gmail:message:first", platform: "gmail" },
-      { id: "gmail:message:second", platform: "gmail" },
+      message("first", 30),
+      message("second", 20),
     ]);
     const outage = new Error("classification lookup unavailable");
     const lookup = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(outage);

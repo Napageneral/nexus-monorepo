@@ -2,9 +2,10 @@ import { mailHandler, isIdempotencyPayloadMismatch, type JobScriptContext } from
 import { asBoolean, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   activeRunCount,
-  advanceCursor,
+  invokeBackfillJob,
+  listBackfillRows,
   readScanCursor,
-  scanWindow,
+  type ScanCursor,
   scheduleContinuation,
 } from "./backfill-scan.js";
 import {
@@ -26,25 +27,11 @@ import {
 } from "./moonsleep-gmail-classifier-contract.js";
 import { isMoonSleepGmailMessageSourceRecordId } from "./moonsleep-gmail-classifier.js";
 
-type RuntimeRecord = {
-  id?: unknown;
-  platform?: unknown;
-  timestamp?: unknown;
-  received_at?: unknown;
-  payload?: unknown;
-};
-
-type ProjectionScanCursor = {
-  timestamp: number;
-  receivedAt: number;
-  id: string;
-};
-
 type ProjectionBackfillInput = {
   runToken: string;
   projectorJobId: string;
   scanOffset: number;
-  scanCursor: ProjectionScanCursor | null;
+  scanCursor: ScanCursor | null;
   step: number;
   pageSize: number;
   remainingEnqueueBudget: number;
@@ -111,29 +98,23 @@ async function executeMoonSleepCommunicationProjectionBackfill(
   let alreadyProjected = 0;
   let alreadyAdmitted = 0;
   let enqueued = 0;
-  let records: RuntimeRecord[] = [];
   let nextScanCursor = input.scanCursor;
+  const rows = capacity > 0 ? await listBackfillRows(ctx, "nex-derived", input) : null;
 
-  if (capacity > 0) {
-    const listed = await ctx.invoke<{ records?: RuntimeRecord[] }>("records.list", {
-      platform: "nex-derived",
-      ...scanWindow(input),
-    });
-    records = Array.isArray(listed.records) ? listed.records : [];
-    for (const record of records) {
+  if (rows) {
+    for (const { record, cursor } of rows) {
       if (capacity <= 0 || enqueued >= input.remainingEnqueueBudget) {
         break;
       }
       examined += 1;
-      nextScanCursor = advanceCursor(nextScanCursor, record);
-      const classifierRecordId = asString(record.id);
+      nextScanCursor = cursor;
+      const classifierRecordId = cursor.id;
       const derivation = asObject(asObject(record.payload).derivation);
       const sourceRecordId = asString(derivation.source_record_id);
       if (
         asString(record.platform) !== "nex-derived" ||
         asString(derivation.producer_id) !== MOONSLEEP_GMAIL_CLASSIFIER_PRODUCER_ID ||
         asString(derivation.producer_version) !== MOONSLEEP_GMAIL_CLASSIFIER_PRODUCER_VERSION ||
-        !classifierRecordId ||
         !isMoonSleepGmailMessageSourceRecordId(sourceRecordId)
       ) {
         unrelatedSkipped += 1;
@@ -154,7 +135,7 @@ async function executeMoonSleepCommunicationProjectionBackfill(
         continue;
       }
       try {
-        await ctx.invoke("jobs.invoke", {
+        await invokeBackfillJob(ctx, {
           job_id: input.projectorJobId,
           trigger_source: MOONSLEEP_COMMUNICATION_PROJECTOR_TRIGGER,
           input: projectionInput(classifierRecordId),
@@ -182,10 +163,8 @@ async function executeMoonSleepCommunicationProjectionBackfill(
 
   const nextScanOffset = input.scanOffset + examined;
   const remainingEnqueueBudget = input.remainingEnqueueBudget - enqueued;
-  const exhaustedReturnedPage = records.length > 0 && examined >= records.length;
   const corpusPassComplete =
-    capacity > 0 &&
-    (records.length === 0 || (exhaustedReturnedPage && records.length < input.pageSize));
+    capacity > 0 && rows !== null && examined === rows.length && rows.length < input.pageSize;
   const continuation =
     remainingEnqueueBudget > 0 && !corpusPassComplete
       ? await scheduleContinuation({

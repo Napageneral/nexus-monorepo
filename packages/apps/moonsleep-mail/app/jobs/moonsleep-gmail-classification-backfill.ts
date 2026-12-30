@@ -7,9 +7,10 @@ import {
 import { asBoolean, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   activeRunCount,
-  advanceCursor,
+  invokeBackfillJob,
+  listBackfillRows,
   readScanCursor,
-  scanWindow,
+  type ScanCursor,
   scheduleContinuation,
 } from "./backfill-scan.js";
 import {
@@ -39,17 +40,11 @@ type GmailRecord = {
   metadata?: unknown;
 };
 
-type GmailScanCursor = {
-  timestamp: number;
-  receivedAt: number;
-  id: string;
-};
-
 type BackfillInput = {
   runToken: string;
   classifierJobId: string;
   scanOffset: number;
-  scanCursor: GmailScanCursor | null;
+  scanCursor: ScanCursor | null;
   step: number;
   pageSize: number;
   remainingEnqueueBudget: number;
@@ -67,7 +62,7 @@ type BackfillResult = {
   producer_version: string;
   scan_offset: number;
   next_scan_offset: number;
-  next_scan_cursor: GmailScanCursor | null;
+  next_scan_cursor: ScanCursor | null;
   records_examined: number;
   non_message_skipped: number;
   gmail_draft_skipped: number;
@@ -198,23 +193,18 @@ async function executeMoonSleepGmailClassificationBackfill(
   let alreadyClassified = 0;
   let alreadyAdmitted = 0;
   let enqueued = 0;
-  let records: GmailRecord[] = [];
   let nextScanCursor = input.scanCursor;
+  const rows = capacity > 0 ? await listBackfillRows(ctx, "gmail", input) : null;
 
-  if (capacity > 0) {
-    const listed = await ctx.invoke<{ records?: GmailRecord[] }>("records.list", {
-      platform: "gmail",
-      ...scanWindow(input),
-    });
-    records = Array.isArray(listed.records) ? listed.records : [];
+  if (rows) {
     const canonicalReads = new Map<string, Promise<boolean>>();
-    while (examined < records.length && capacity > 0 && enqueued < input.remainingEnqueueBudget) {
+    while (examined < rows.length && capacity > 0 && enqueued < input.remainingEnqueueBudget) {
       // Even if every record needs admission, the whole wave fits before the scan must stop.
       const width = Math.min(LOOKUP_CONCURRENCY, capacity, input.remainingEnqueueBudget - enqueued);
-      const wave = records.slice(examined, examined + width);
-      const checks = await Promise.all(wave.map((record) => checkRecord(ctx, record, canonicalReads)));
+      const wave = rows.slice(examined, examined + width);
+      const checks = await Promise.all(wave.map(({ record }) => checkRecord(ctx, record, canonicalReads)));
       for (const classification of checks) {
-        nextScanCursor = advanceCursor(nextScanCursor, records[examined]);
+        nextScanCursor = rows[examined].cursor;
         examined += 1;
         switch (classification) {
           case "non_message":
@@ -232,7 +222,7 @@ async function executeMoonSleepGmailClassificationBackfill(
         }
         const sourceRecordId = classification.source_record_id;
         try {
-          await ctx.invoke("jobs.invoke", {
+          await invokeBackfillJob(ctx, {
             job_id: input.classifierJobId,
             trigger_source: MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_TRIGGER,
             input: classifierInput(sourceRecordId),
@@ -261,10 +251,8 @@ async function executeMoonSleepGmailClassificationBackfill(
 
   const nextScanOffset = input.scanOffset + examined;
   const remainingEnqueueBudget = input.remainingEnqueueBudget - enqueued;
-  const exhaustedReturnedPage = records.length > 0 && examined >= records.length;
   const corpusPassComplete =
-    capacity > 0 &&
-    (records.length === 0 || (exhaustedReturnedPage && records.length < input.pageSize));
+    capacity > 0 && rows !== null && examined === rows.length && rows.length < input.pageSize;
   const shouldContinue = remainingEnqueueBudget > 0 && !corpusPassComplete;
   const continuation = shouldContinue
     ? await scheduleContinuation({
