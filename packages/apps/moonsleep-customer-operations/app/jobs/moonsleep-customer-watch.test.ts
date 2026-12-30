@@ -355,6 +355,57 @@ describe("MoonSleep customer open-loop watch", () => {
     expect(runtime.attachments.get(`${LOOP}:watch`)?.revision).toBe(2);
   });
 
+  it.each([
+    { max_inspects: 1, max_orders_per_loop: 3 },
+    { max_inspects: 3, max_orders_per_loop: 1 },
+  ])("keeps rotating unchanged orders with limits %o", async (config) => {
+    const orders = ["#1", "#2", "#3"];
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(true, false, "released")],
+      loops: [{ id: LOOP, orders }],
+    });
+    for (let run = 1; run <= 6; run++) {
+      const result = await execute(context(runtime.invoke, run * 1_000, config));
+      expect(result).toMatchObject({ inspects: 1, changes: 0, errors: [] });
+      if (run > orders.length) {
+        expect(result.input_events).toEqual([]);
+      }
+    }
+    expect(runtime.inspected).toEqual([...orders, ...orders]);
+  });
+
+  it("skips unchanged watch writes when every order fits the inspection budget", async () => {
+    const orders = ["#1", "#2"];
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(true, false, "released")],
+      loops: [{ id: LOOP, orders }],
+    });
+    const config = { max_inspects: 2, max_orders_per_loop: 3 };
+    await execute(context(runtime.invoke, 1_000, config));
+    await execute(context(runtime.invoke, 2_000, config));
+    expect(runtime.inspected).toEqual([...orders, ...orders]);
+    expect(runtime.attachments.get(`${LOOP}:watch`)?.revision).toBe(1);
+  });
+
+  it("defers a later loop when only part of its batch fits", async () => {
+    const runtime = fakeRuntime({
+      orderAnswers: [orderAnswer(true, false, "released")],
+      loops: [
+        { id: LOOP, orders: ["#1"] },
+        { id: `loop_${"b".repeat(40)}`, orders: ["#2", "#3"] },
+      ],
+    });
+    const config = { max_inspects: 2, max_orders_per_loop: 3 };
+    const first = await execute(context(runtime.invoke, 1_000, config));
+    expect(first).toMatchObject({
+      inspects: 1,
+      inspect_budget_exhausted: true,
+      rotation_after_loop_id: LOOP,
+    });
+    await execute(context(runtime.invoke, 2_000, config));
+    expect(runtime.inspected).toEqual(["#1", "#2", "#3"]);
+  });
+
   it("rotates through the loops across runs when a run's budget ends early", async () => {
     const LOOP_A = `loop_${"a".repeat(40)}`;
     const LOOP_B = `loop_${"b".repeat(40)}`;
