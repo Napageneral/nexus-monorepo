@@ -663,7 +663,42 @@ func projectionPage[T any](ctx context.Context, state *shopifyState, document st
 	if err != nil {
 		return nil, err
 	}
+	switch operation {
+	case "Tier1Inventory", "Tier1CodeDiscounts", "Tier1AutomaticDiscounts":
+		// Check every node before filtering. A missing level may be the only change.
+		connection, _ := response.Data[field].(map[string]any)
+		edges, _ := connection["edges"].([]any)
+		if err := validateTier1Edges(field, edges); err != nil {
+			return nil, err
+		}
+	}
 	return decodeGraphQLField[T](response, field)
+}
+
+func validateTier1Edges(field string, edges []any) error {
+	for i, value := range edges {
+		edge, _ := value.(map[string]any)
+		node, _ := edge["node"].(map[string]any)
+		id, _ := node["id"].(string)
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("Shopify %s.edges[%d].node.id must be a nonblank string", field, i)
+		}
+		if field != "inventoryItems" {
+			continue
+		}
+		levels, _ := node["inventoryLevels"].(map[string]any)
+		levelEdges, ok := levels["edges"].([]any)
+		if !ok || levelEdges == nil {
+			return fmt.Errorf("Shopify inventory item %s inventoryLevels.edges must be an array", id)
+		}
+		if len(levelEdges) > shopifyInventoryLevelLimit {
+			return fmt.Errorf("Shopify inventory item %s has more than %d inventory levels", id, shopifyInventoryLevelLimit)
+		}
+		if err := validateInventoryEdgeIDs(id, "inventoryLevels", levelEdges); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func fetchProductsSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLProduct, shopifySourceRequest, time.Time, error) {
@@ -727,7 +762,7 @@ func fetchCollectionsSince(ctx context.Context, state *shopifyState, since time.
 }
 
 func fetchInventoryItemsSince(ctx context.Context, state *shopifyState, since time.Time, mode shopifySyncMode) ([]shopifyGraphQLInventoryItem, shopifySourceRequest, time.Time, error) {
-	document := `query Tier1Inventory($first: Int!, $after: String, $query: String!, $reverse: Boolean!) {
+	document := fmt.Sprintf(`query Tier1Inventory($first: Int!, $after: String, $query: String!, $reverse: Boolean!) {
   inventoryItems(first: $first, after: $after, query: $query, reverse: $reverse) {
     edges {
       cursor
@@ -736,7 +771,7 @@ func fetchInventoryItemsSince(ctx context.Context, state *shopifyState, since ti
         sku
         updatedAt
         tracked
-        inventoryLevels(first: 20) {
+        inventoryLevels(first: %d) {
           edges {
             node {
               id
@@ -753,15 +788,12 @@ func fetchInventoryItemsSince(ctx context.Context, state *shopifyState, since ti
           }
         }
       }
-    }` + projectionPageEnd
+    }`, shopifyInventoryLevelLimit+1) + projectionPageEnd
 	scan := snapshotRequest(state, since, mode, "Tier1Inventory", document, "")
 	return scanProjection(ctx, state, scan, "inventoryItems",
 		func(page *shopifyInventoryItemConnection, rows *projectionRows[shopifyGraphQLInventoryItem]) shopifyGraphQLPageInfo {
 			for _, edge := range page.Edges {
 				item := edge.Node
-				if strings.TrimSpace(item.ID) == "" {
-					continue
-				}
 				include := rows.observe(item.UpdatedAt)
 				for _, level := range item.InventoryLevels.Edges {
 					if rows.observe(level.Node.UpdatedAt) {
@@ -859,9 +891,6 @@ func fetchDiscountsSince(ctx context.Context, state *shopifyState, since time.Ti
 
 	rows := projectionRows[shopifyGraphQLDiscountRecord]{items: make([]shopifyGraphQLDiscountRecord, 0, 32)}
 	addDiscount := func(id string, details shopifyGraphQLDiscountDetails, events shopifyDiscountEventConnection, raw json.RawMessage, payload map[string]any) {
-		if strings.TrimSpace(id) == "" {
-			return
-		}
 		updatedAt := discountUpdatedAt(details.UpdatedAt, events, details.StartsAt, details.EndsAt)
 		rows.add(shopifyGraphQLDiscountRecord{
 			NodeGID:            id,
