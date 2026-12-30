@@ -108,6 +108,7 @@ type IdentityState = {
 type LoadingFlag = "identityLoading" | "identityEntityDetailLoading" | "identityGroupDetailLoading";
 type PendingRead = { client: IdentityClient; key: string; promise: Promise<void> };
 const pending = new WeakMap<IdentityState, Partial<Record<LoadingFlag, PendingRead>>>();
+const busyMerge = new WeakMap<IdentityState, symbol>();
 
 function hasClient(state: IdentityState): state is IdentityState & { client: IdentityClient } {
   if (state.client && state.connected !== false) return true;
@@ -212,31 +213,51 @@ export async function resolveIdentityMergeCandidate(
   }
 
   const client = state.client;
+  const merge = Symbol();
+  busyMerge.set(state, merge);
   state.identityMergeBusyId = trimmed;
   state.identityError = null;
   try {
     await client.request("entities.merge.resolve", { id: trimmed, status });
     if (state.client !== client || state.connected === false) return;
-    // A read started before the merge cannot reflect its result.
+    // Retire pre-merge reads before the loaders can coalesce with them.
     delete pending.get(state)?.identityLoading;
-    await loadIdentitySurface(state);
+    if (status === "rejected") {
+      await loadIdentitySurface(state);
+      return;
+    }
+
+    resetEntityDetail(state);
+    resetGroupDetail(state);
+    await Promise.all([
+      loadIdentitySurface(state),
+      state.identitySelectedEntityId && loadIdentityEntityDetail(state, state.identitySelectedEntityId),
+      state.identitySelectedGroupId && loadIdentityGroupDetail(state, state.identitySelectedGroupId),
+    ]);
   } catch (error) {
     if (state.client === client && state.connected !== false) {
       state.identityError = error instanceof Error ? error.message : String(error);
     }
   } finally {
-    if (state.identityMergeBusyId === trimmed) state.identityMergeBusyId = null;
+    if (busyMerge.get(state) === merge) {
+      busyMerge.delete(state);
+      if (state.identityMergeBusyId === trimmed) state.identityMergeBusyId = null;
+    }
   }
 }
 
-export function clearIdentityEntityDetail(state: IdentityState) {
+function resetEntityDetail(state: IdentityState) {
   delete pending.get(state)?.identityEntityDetailLoading;
   delete state.identityPanelErrors?.entity;
   delete state.identityPanelErrors?.entityContacts;
-  state.identitySelectedEntityId = null;
   state.identitySelectedEntity = null;
   state.identitySelectedEntityContacts = [];
   state.identityEntityDetailLoading = false;
+}
+
+export function clearIdentityEntityDetail(state: IdentityState) {
+  state.identitySelectedEntityId = null;
+  resetEntityDetail(state);
   state.requestUpdate?.();
 }
 
@@ -244,14 +265,18 @@ export function loadIdentityEntityDetail(state: IdentityState, id: string) {
   return loadIdentityDetail(state, id, "entity");
 }
 
-export function clearIdentityGroupDetail(state: IdentityState) {
+function resetGroupDetail(state: IdentityState) {
   delete pending.get(state)?.identityGroupDetailLoading;
   delete state.identityPanelErrors?.group;
   delete state.identityPanelErrors?.groupMembers;
-  state.identitySelectedGroupId = null;
   state.identitySelectedGroup = null;
   state.identityGroupMembers = [];
   state.identityGroupDetailLoading = false;
+}
+
+export function clearIdentityGroupDetail(state: IdentityState) {
+  state.identitySelectedGroupId = null;
+  resetGroupDetail(state);
   state.requestUpdate?.();
 }
 
