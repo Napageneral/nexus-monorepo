@@ -166,11 +166,45 @@ describe("LinkedIn transport", () => {
     expect(requests()).toEqual([organizations.request, "GET /rest/organizations"]);
   });
 
-  it("reads a single post without an elements field", async () => {
-    const raw = { id: postUrn };
-    fetchMock.mockResolvedValueOnce(Response.json(raw));
-    await expect(invoke("linkedin.posts.get", { postUrn })).resolves.toMatchObject({ postUrn, post: { postUrn }, raw });
-    expect(requests()).toEqual(["GET /rest/posts/urn%3Ali%3Ashare%3A123"]);
+  describe("linkedin.posts.get", () => {
+    const request = "GET /rest/posts/urn%3Ali%3Ashare%3A123";
+    const otherUrn = "urn:li:share:456";
+
+    it.each([
+      "",
+      "<html>secret</html>",
+      "null",
+      "42",
+      "[]",
+      "{}",
+      JSON.stringify({ commentary: "secret" }),
+      JSON.stringify({ id: " " }),
+      JSON.stringify({ $URN: "" }),
+      JSON.stringify({ id: otherUrn }),
+      JSON.stringify({ $URN: otherUrn }),
+      JSON.stringify({ id: postUrn, $URN: otherUrn }),
+      JSON.stringify({ id: otherUrn, $URN: postUrn }),
+      JSON.stringify({ id: postUrn, $URN: null }),
+      JSON.stringify({ id: " ", $URN: postUrn }),
+    ])("rejects %j without disclosing the body or retrying", async (body) => {
+      fetchMock.mockResolvedValueOnce(new Response(body));
+      await expect(invoke("linkedin.posts.get", { postUrn })).rejects.toMatchObject({
+        message: "LinkedIn post response does not identify the requested post",
+      });
+      expect(requests()).toEqual([request]);
+    });
+
+    it.each([{ id: postUrn }, { $URN: postUrn }, { id: postUrn, $URN: postUrn }])(
+      "reads a single post identified by %j without an elements field",
+      async (identity) => {
+        const raw = { ...identity, commentary: "hello" };
+        fetchMock.mockResolvedValueOnce(Response.json(raw));
+        await expect(invoke("linkedin.posts.get", { postUrn })).resolves.toMatchObject({
+          postUrn, post: { postUrn, commentary: "hello", raw }, raw,
+        });
+        expect(requests()).toEqual([request]);
+      },
+    );
   });
 
   describe("local images", () => {
