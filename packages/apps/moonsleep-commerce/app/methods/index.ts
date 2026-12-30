@@ -8,6 +8,7 @@ import {
   buildShopifyCustomerObservation,
   projectShopifyCustomerIdentities,
 } from "../jobs/shopify-customer-identity.js";
+import { validateShopifyRecordBatch } from "../jobs/shopify-record-family.js";
 import {
   SHOPIFY_SOURCE_SCHEDULES,
   type ShopifySourceFamily,
@@ -789,16 +790,10 @@ export const projectShopifyCustomerCohort: NexAppMethodHandler = async (ctx) => 
   // The observation itself is replay-safe, so a retry after a downstream failure
   // cannot create a second entity, contact, or observation for the same record.
   const loaded = unwrapPayload(await ctx.nex.records.get_many({ ids: recordIds }));
-  const loadedRecords = Array.isArray(loaded.records) ? loaded.records.map(asRecord) : [];
-  const byId = new Map(loadedRecords.map((record) => [asString(record.id), record]));
-  const records: Array<{ id: string; record: RuntimeRow }> = recordIds.map((id) => {
-    const record = byId.get(id) ?? {};
-    if (Object.keys(record).length === 0) {
-      throw new Error(`Shopify customer cohort did not load immutable Record ${id}`);
-    }
+  const records = validateShopifyRecordBatch(recordIds, loaded.records, "Shopify customer cohort");
+  for (const { record } of records) {
     buildShopifyCustomerObservation(record, { allowLegacyText: true });
-    return { id, record };
-  });
+  }
 
   const identityClient = ctx.nex as unknown as Parameters<
     typeof projectShopifyCustomerIdentities
@@ -809,8 +804,8 @@ export const projectShopifyCustomerCohort: NexAppMethodHandler = async (ctx) => 
     { allowLegacyText: true },
   );
   const results: RuntimeRow[] = projected.map((result, index) => ({
-    record_id: records[index]!.id,
     ...result,
+    record_id: records[index]!.recordId,
   }));
 
   return {

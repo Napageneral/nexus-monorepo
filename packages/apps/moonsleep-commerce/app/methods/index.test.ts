@@ -1143,26 +1143,49 @@ function context(recordById: Record<string, ReturnType<typeof customerRecord>>) 
 }
 
 describe("Shopify customer cohort projector", () => {
+  const first = customerRecord("record-1", "gid://shopify/Customer/1");
+  const second = customerRecord("record-2", "gid://shopify/Customer/2");
+  const foreign = customerRecord("record-3", "gid://shopify/Customer/3");
+  const both = [first.id, second.id];
+  const incomplete = "did not load every immutable Record";
+  const unexpected = "returned a duplicate or unexpected Record id";
+
+  it.each([
+    ["absent records", [first.id], {}, incomplete],
+    ["non-array records", [first.id], { records: first }, incomplete],
+    ["short batch", both, { records: [first] }, incomplete],
+    ["unsolicited extra record", [first.id], { records: [first, second] }, incomplete],
+    ["duplicate ID", both, { records: [first, first] }, unexpected],
+    ["foreign ID", both, { records: [first, foreign] }, unexpected],
+    ["padded ID", [first.id], { records: [{ ...first, id: " record-1 " }] }, unexpected],
+    ["malformed record", both, { records: [first, null] }, "returned a malformed Record"],
+    ["missing ID", both, { records: [first, {}] }, "returned a Record without an id"],
+  ] as const)("rejects %s before any identity writes", async (_, ids, reply, error) => {
+    const ctx = context({});
+    await expect(
+      projectShopifyCustomerCohort({
+        params: { record_ids: ids },
+        nex: { ...ctx.nex, records: { get_many: async () => reply } },
+      } as never),
+    ).rejects.toThrow(new Error(`Shopify customer cohort ${error}`));
+    expect(ctx.observe).not.toHaveBeenCalled();
+    expect(ctx.semanticsApply).not.toHaveBeenCalled();
+  });
+
   it("validates every record before creating identity observations", async () => {
-    const first = customerRecord("record-1", "gid://shopify/Customer/1");
-    const invalid = {
-      ...customerRecord("record-2", "gid://shopify/Customer/2"),
-      platform: "other",
-    };
-    const ctx = context({ "record-1": first, "record-2": invalid });
+    const ctx = context({ "record-1": first, "record-2": { ...second, platform: "other" } });
 
     await expect(projectShopifyCustomerCohort(ctx as never)).rejects.toThrow(
       "only accepts Shopify records",
     );
-    expect(ctx.recordsGetMany).toHaveBeenCalledWith({ ids: ["record-1", "record-2"] });
+    expect(ctx.recordsGetMany).toHaveBeenCalledWith({ ids: both });
     expect(ctx.observe).not.toHaveBeenCalled();
+    expect(ctx.semanticsApply).not.toHaveBeenCalled();
   });
 
-  it("projects an explicit cohort through replay-safe public identity operations", async () => {
-    const ctx = context({
-      "record-1": customerRecord("record-1", "gid://shopify/Customer/1"),
-      "record-2": customerRecord("record-2", "gid://shopify/Customer/2"),
-    });
+  it("projects and returns out-of-order replies in request order", async () => {
+    const ctx = context({ "record-2": second, "record-1": first });
+    ctx.recordsGetMany.mockResolvedValueOnce({ records: [first, second] });
 
     await expect(projectShopifyCustomerCohort(ctx as never)).resolves.toMatchObject({
       state: "succeeded",
@@ -1171,11 +1194,41 @@ describe("Shopify customer cohort projector", () => {
       created_entities: 2,
       created_contacts: 2,
       replayed: 0,
+      results: [
+        { record_id: second.id, contact_id: "contact-2" },
+        { record_id: first.id, contact_id: "contact-1" },
+      ],
       provider_write_authority: false,
     });
-    expect(ctx.observe).toHaveBeenCalledTimes(2);
+    expect(ctx.recordsGetMany).toHaveBeenCalledWith({ ids: [second.id, first.id] });
+    expect(ctx.observe.mock.calls.map(([input]) => input.contact_id)).toEqual([
+      "gid://shopify/Customer/2",
+      "gid://shopify/Customer/1",
+    ]);
     expect(ctx.semanticsApply).toHaveBeenCalledOnce();
     expect((ctx.semanticsApply.mock.calls[0]?.[0].objects as unknown[]).length).toBe(2);
+  });
+
+  it("accepts legacy text customers and counts replays without new identities", async () => {
+    const legacy = {
+      ...first,
+      source_record_type: "text",
+      provider_account_ref: "shopify-primary",
+      provider_record_id: "shopify:shopify-primary:customer:1:revision-1",
+      metadata: { ...first.metadata, connection_id: "shopify-primary" },
+    };
+    const ctx = context({ "record-1": legacy });
+
+    await expect(projectShopifyCustomerCohort(ctx as never)).resolves.toMatchObject({
+      created_entities: 1,
+      created_contacts: 1,
+      replayed: 0,
+    });
+    await expect(projectShopifyCustomerCohort(ctx as never)).resolves.toMatchObject({
+      created_entities: 0,
+      created_contacts: 0,
+      replayed: 1,
+    });
   });
 
   it("rejects duplicate, untrimmed, empty, and oversized cohorts", async () => {
@@ -1213,7 +1266,7 @@ describe.each([
     name: "customer cohort",
     run: projectShopifyCustomerCohort,
     success: { records_projected: 1 },
-    missing: "Shopify customer cohort did not load immutable Record record-1",
+    missing: "Shopify customer cohort did not load every immutable Record",
   },
 ])("$name records.get_many envelopes", ({ run, success, missing }) => {
   const records = [customerRecord("record-1", "gid://shopify/Customer/1")];
