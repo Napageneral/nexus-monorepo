@@ -115,6 +115,8 @@ function validateProvisionCommandResult(
   };
 }
 
+const maxProvisionStdoutBytes = 1024 * 1024;
+
 async function runProvisionCommand(params: {
   command: string;
   payload: unknown;
@@ -130,25 +132,12 @@ async function runProvisionCommand(params: {
     : 120_000;
   const group = process.platform !== "win32";
   const child = spawn("bash", ["-lc", command], { detached: group });
-  let stdout = "";
-  let hasStderr = false;
-  child.stdout.setEncoding("utf8").on("data", (chunk) => {
-    stdout += chunk;
-  });
-  child.stderr.setEncoding("utf8").on("data", (chunk) => {
-    hasStderr ||= Boolean(normalizeText(chunk));
-  });
-
-  let inputFailed = false;
-  child.stdin.on("error", () => {
-    inputFailed = true;
-  });
-
   // A shell can exit before its children release the pipes. Keep one deadline
   // through close so it covers the whole isolated process group.
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
+  let stopError: Error | undefined;
+  function stop(reason: "timeout" | "stdout_overflow"): void {
+    if (stopError) return;
+    stopError = new Error(`autoprovision_command_${reason}`);
     try {
       if (group && child.pid) process.kill(-child.pid, "SIGKILL");
       else child.kill("SIGKILL");
@@ -159,13 +148,35 @@ async function runProvisionCommand(params: {
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();
-  }, timeoutMs);
+  }
+
+  const stdoutChunks: Buffer[] = [];
+  let stdoutBytes = 0;
+  child.stdout.on("data", (chunk: Buffer) => {
+    if (stopError) return;
+    if (stdoutBytes + chunk.length > maxProvisionStdoutBytes) {
+      stop("stdout_overflow");
+      return;
+    }
+    stdoutBytes += chunk.length;
+    stdoutChunks.push(chunk);
+  });
+  let hasStderr = false;
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    hasStderr ||= Boolean(normalizeText(chunk));
+  });
+
+  let inputFailed = false;
+  child.stdin.on("error", () => {
+    inputFailed = true;
+  });
+
+  const timeout = setTimeout(() => stop("timeout"), timeoutMs);
   const closed = once(child, "close");
   child.stdin.end(payloadText);
   const [code, signal] = await closed.finally(() => clearTimeout(timeout));
-  if (timedOut) {
-    throw new Error("autoprovision_command_timeout");
-  }
+  if (stopError) throw stopError;
+  const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
   if (code !== 0) {
     const exitMarker = signal
       ? `signal_${signal}`
