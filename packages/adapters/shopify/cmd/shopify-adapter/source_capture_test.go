@@ -804,6 +804,15 @@ func TestSourceMethodCatalogIsBoundedAndRemoteReadOnly(t *testing.T) {
 }
 
 func TestSourceCaptureRejectsMissingNextCursorWhenGraphQLHasNextPage(t *testing.T) {
+	assertRejectedProductPage(t, `{"hasNextPage": true, "endCursor": "   "}`, "missing next cursor")
+}
+
+func TestSourceCaptureRejectsMissingGraphQLCompletion(t *testing.T) {
+	assertRejectedProductPage(t, `{"endCursor": null}`, "products.pageInfo.hasNextPage")
+}
+
+func assertRejectedProductPage(t *testing.T, pageInfo, wantErr string) {
+	t.Helper()
 	sourceStateFixture(t)
 	const family = "products.delta"
 	initial := shopifySourceFamilyState{
@@ -829,7 +838,7 @@ func TestSourceCaptureRejectsMissingNextCursorWhenGraphQLHasNextPage(t *testing.
 								"updatedAt": "2026-07-22T11:00:00Z"
 							}
 						}],
-						"pageInfo": {"hasNextPage": true, "endCursor": "   "}
+						"pageInfo": ` + pageInfo + `
 					}
 				}
 			}`)),
@@ -845,8 +854,8 @@ func TestSourceCaptureRejectsMissingNextCursorWhenGraphQLHasNextPage(t *testing.
 	}
 	ctx := nexadapter.AdapterContext[struct{}]{Context: context.Background(), ConnectionID: state.ConnectionID}
 	result, err := handleShopifySourceCaptureLocked(ctx, state, map[string]any{"family": family})
-	if err == nil || !strings.Contains(err.Error(), "missing next cursor") || result != nil {
-		t.Fatalf("missing next cursor capture returned result=%T err=%v", result, err)
+	if err == nil || !strings.Contains(err.Error(), wantErr) || result != nil {
+		t.Fatalf("expected %q without a staged result, got result=%T err=%v", wantErr, result, err)
 	}
 	row, err := withLockedSourceState(state.ConnectionID, func(source *shopifySourceState) (shopifySourceFamilyState, error) {
 		return source.Families[family], nil
