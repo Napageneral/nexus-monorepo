@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   unlinkSync,
@@ -1237,23 +1238,48 @@ export function createFlexportClient(options: FlexportClientOptions) {
     return { me_company, company_entities, companies, locations };
   }
 
-  function custodyFile(sha256: string, size: number): string | undefined {
+  /** Only absence is a cache miss. Never replace or attach a suspect digest file. */
+  function verifiedCustodyPath(sha256: string, size: number, download?: Buffer): string | undefined {
     const candidate = join(paths().custodyDirectory(sha256), sha256);
-    if (!existsSync(candidate)) return undefined;
-    const metadata = lstatSync(candidate);
-    return metadata.isFile() && metadata.size === size ? realpathSync(candidate) : undefined;
-  }
-
-  function storeCustody(bytes: Buffer, sha256: string): string {
-    const existing = custodyFile(sha256, bytes.length);
-    if (existing) return existing;
-    const destination = join(paths().custodyDirectory(sha256), sha256);
-    writePrivateBytes(destination, bytes);
-    const stored = realpathSync(destination);
-    if (sha256Hex(readFileSync(stored)) !== sha256) {
-      throw new FlexportError("Flexport document custody digest mismatch");
+    let before = lstatSync(candidate, { throwIfNoEntry: false });
+    if (!before) {
+      if (!download) return undefined;
+      writePrivateBytes(candidate, download);
+      before = lstatSync(candidate);
     }
-    return stored;
+    if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1 || before.size !== size) {
+      throw new FlexportError("Flexport document custody file is unsafe or has the wrong size");
+    }
+
+    // O_NONBLOCK also protects against a FIFO substituted between lstat and open.
+    const fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const { dev, ino, ctimeMs } = before;
+      const checkIdentity = (stat: typeof before) => {
+        if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== dev || stat.ino !== ino ||
+            stat.size !== size || stat.ctimeMs !== ctimeMs) {
+          throw new FlexportError("Flexport document custody file changed during verification");
+        }
+      };
+      checkIdentity(fstatSync(fd));
+      const hash = createHash("sha256");
+      const chunk = Buffer.allocUnsafe(Math.min(size + 1, 64 * 1024));
+      let total = 0;
+      // Probe one byte past the expected end, even at the configured limit.
+      while (total <= size) {
+        const count = readSync(fd, chunk, 0, Math.min(chunk.length, size - total + 1), null);
+        if (!count) break;
+        total += count;
+        hash.update(chunk.subarray(0, count));
+      }
+      if (total !== size || hash.digest("hex") !== sha256) {
+        throw new FlexportError("Flexport document custody digest mismatch");
+      }
+      checkIdentity(lstatSync(candidate));
+      return candidate;
+    } finally {
+      closeSync(fd);
+    }
   }
 
   /**
@@ -1276,7 +1302,9 @@ export function createFlexportClient(options: FlexportClientOptions) {
       return { skipped: "too_large" };
     }
     if (known && "sha256" in known) {
-      const localPath = custodyFile(known.sha256, known.size);
+      // Keep the digest entry intact so a temporary cap reduction is reversible.
+      if (known.size > config.max_document_bytes) return { skipped: "too_large" };
+      const localPath = verifiedCustodyPath(known.sha256, known.size);
       if (localPath) {
         return { stored: { document_id: documentId, uploaded_at: uploadedAt, ...known, local_path: localPath } };
       }
@@ -1305,7 +1333,8 @@ export function createFlexportClient(options: FlexportClientOptions) {
       );
     }
     const sha256 = sha256Hex(bytes);
-    const localPath = storeCustody(bytes, sha256);
+    const localPath = verifiedCustodyPath(sha256, bytes.length, bytes);
+    if (!localPath) throw new FlexportError("Flexport document custody file is missing");
     const entry = {
       sha256,
       size: bytes.length,
