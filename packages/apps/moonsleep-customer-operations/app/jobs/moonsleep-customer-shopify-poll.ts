@@ -14,7 +14,7 @@ import {
   MOONSLEEP_LOOP_RUNTIME_METHODS,
   recordMoonSleepLoopEvent,
 } from "./moonsleep-customer-loops.js";
-import { asNumber, asObject, asString, errorMessage, jobLimit } from "./operations-values.js";
+import { asNumber, asObject, asString, jobLimit } from "./operations-values.js";
 
 /**
  * The conditional Shopify feed (Tyler, 2026-09-15: cancellations and paid checkout links or
@@ -58,10 +58,14 @@ export type MoonSleepShopifyOrderEvent = {
   key: string;
 };
 
+const CONTACT_FAILURE = "contacts.observe failed";
+const LOOP_FAILURE = "loop recording failed";
+type PollFailure = typeof CONTACT_FAILURE | typeof LOOP_FAILURE;
+
 type MoonSleepPendingShopifyEvent = {
   event: MoonSleepShopifyOrderEvent;
   attempts: number;
-  last_error: string;
+  last_error: PollFailure | "Shopify event processing failed";
   first_failed_at: number;
 };
 
@@ -220,7 +224,11 @@ export async function executeMoonSleepCustomerShopifyPoll(
     return {
       event: shopifyEventFromSummary(entry),
       attempts: asNumber(entry.attempts) ?? 0,
-      last_error: asString(entry.last_error),
+      // Older cursors stored upstream response text, including on abandoned events.
+      last_error:
+        entry.last_error === CONTACT_FAILURE || entry.last_error === LOOP_FAILURE
+          ? entry.last_error
+          : "Shopify event processing failed",
       first_failed_at: asNumber(entry.first_failed_at) ?? now,
     };
   }
@@ -232,7 +240,7 @@ export async function executeMoonSleepCustomerShopifyPoll(
   let pages = 0;
   let loopsTouched = 0;
 
-  const process = async (event: MoonSleepShopifyOrderEvent): Promise<void> => {
+  const observeContact = async (event: MoonSleepShopifyOrderEvent): Promise<string> => {
     const identity = await invoke<{ canonical_entity_id?: unknown }>(
       "contacts.observe",
       {
@@ -249,6 +257,9 @@ export async function executeMoonSleepCustomerShopifyPoll(
     if (!counterpartyEntityId) {
       throw new Error("contacts.observe returned no canonical Entity");
     }
+    return counterpartyEntityId;
+  };
+  const recordLoop = async (event: MoonSleepShopifyOrderEvent, counterpartyEntityId: string) => {
     const loop = await recordMoonSleepLoopEvent(ctx, {
       participantEmail: event.customer_email as string,
       subject: `Shopify: order ${event.order_reference}`,
@@ -278,18 +289,18 @@ export async function executeMoonSleepCustomerShopifyPoll(
   };
   const park = (
     event: MoonSleepShopifyOrderEvent,
-    error: unknown,
+    failure: PollFailure,
     previous?: MoonSleepPendingShopifyEvent,
   ): void => {
     const attempts = (previous?.attempts ?? 0) + 1;
     const entry: MoonSleepPendingShopifyEvent = {
       event,
       attempts,
-      last_error: errorMessage(error).slice(0, 300),
+      last_error: failure,
       first_failed_at: previous?.first_failed_at ?? now,
     };
     errors.push(
-      `${event.order_reference} ${event.event}: ${errorMessage(error)} (attempt ${attempts})`,
+      `${event.order_reference} ${event.event}: ${failure} (attempt ${attempts})`,
     );
     if (attempts >= MAX_PENDING_ATTEMPTS) {
       abandoned.push(entry);
@@ -322,10 +333,16 @@ export async function executeMoonSleepCustomerShopifyPoll(
       });
       return;
     }
+    let counterpartyEntityId: string;
     try {
-      await process(event);
-    } catch (error) {
-      park(event, error, retry);
+      counterpartyEntityId = await observeContact(event);
+    } catch {
+      return park(event, CONTACT_FAILURE, retry);
+    }
+    try {
+      await recordLoop(event, counterpartyEntityId);
+    } catch {
+      park(event, LOOP_FAILURE, retry);
     }
   }
 

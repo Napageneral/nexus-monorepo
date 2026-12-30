@@ -56,7 +56,13 @@ const INVOICE_PAID = orderRecord(
   },
   12,
 );
-/** A later Record of the same cancelled order (Shopify re-emits the order on every update). */
+const UPSTREAM_MESSAGE = `PRIVATE_START${"x".repeat(350)}PRIVATE_END`;
+
+function expectNoUpstreamText(result: unknown, summary: unknown) {
+  const serialized = JSON.stringify({ result, summary });
+  expect(serialized).not.toContain("PRIVATE_START");
+  expect(serialized).not.toContain("PRIVATE_END");
+}
 
 function shopifyFake(options: {
   records: () => ReturnType<typeof orderRecord>[];
@@ -101,11 +107,10 @@ function shopifyFake(options: {
       }
       case "records.scan": {
         const after = Number(params.after_scan_sequence);
-        const all = options.records().filter((r) => r.scan_sequence > after);
-        return {
-          records: all,
-          next_scan_sequence: all.length ? all.at(-1)!.scan_sequence : after,
-        };
+        const records = options.records()
+          .filter((r) => r.scan_sequence > after)
+          .slice(0, Number(params.limit));
+        return { records, next_scan_sequence: records.at(-1)?.scan_sequence ?? after };
       }
       case "contacts.observe": {
         if (failOnce && params.contact_id === failOnce) {
@@ -206,30 +211,103 @@ describe("MoonSleep customer Shopify poll", () => {
     }
   });
 
-  it.each([new Error("offline"), "offline"])(
-    "counts malformed scan entries and parks the same event for a thrown %s",
-    async (failure) => {
+  it.each([
+    ["contacts.observe", new Error(UPSTREAM_MESSAGE), "contacts.observe failed"],
+    ["contacts.observe", UPSTREAM_MESSAGE, "contacts.observe failed"],
+    ["loops.get", new Error(UPSTREAM_MESSAGE), "loop recording failed"],
+    ["loops.get", UPSTREAM_MESSAGE, "loop recording failed"],
+  ] as const)(
+    "counts mixed scan entries and keeps %s failures private through abandonment (case %#)",
+    async (stage, failure, label) => {
       const fake = shopifyFake({ records: () => [] });
       const ctx = context(mockInvoke(async (method, params) => {
-        if (method === "records.scan") {
+        if (method === "records.scan" && params.after_scan_sequence === 0) {
           return { records: [null, [CANCELLED], 0, CANCELLED], next_scan_sequence: 11 };
         }
-        if (method === "contacts.observe") throw failure;
+        if (method === stage) throw failure;
         return fake.invoke(method, params);
       }));
-      expect(await execute(ctx)).toMatchObject({
+      const first = await execute(ctx);
+      expect(first).toMatchObject({
         records_scanned: 4,
         after_scan_sequence: 11,
         pending_retries: 1,
-        errors: ["#2 cancellation: offline (attempt 1)"],
+        errors: [`#2 cancellation: ${label} (attempt 1)`],
       });
       const cursor = fake.attachments.get(`${ACTOR}:input_cursor:shopify`)!;
-      expect(cursor).toMatchObject({ idempotency_key: `${ACTOR}:shopify:${ctx.now.getTime()}` });
-      expect(JSON.parse(String(cursor.values.summary_json)).pending).toMatchObject([
-        { event: { key: "cancellation:2" }, attempts: 1, last_error: "offline" },
+      const firstFailedAt = ctx.now.getTime();
+      expect(cursor).toMatchObject({ idempotency_key: `${ACTOR}:shopify:${firstFailedAt}` });
+      const summary = () => JSON.parse(String(cursor.values.summary_json));
+      const entry = {
+        event: shopifyOrderEvents(CANCELLED)[0],
+        attempts: 1,
+        last_error: label,
+        first_failed_at: firstFailedAt,
+      };
+      expect(summary().pending).toEqual([entry]);
+      expectNoUpstreamText(first, summary());
+
+      for (let attempt = 2; attempt < 20; attempt += 1) {
+        const retry = await execute({ ...ctx, now: new Date(firstFailedAt + attempt) });
+        expect(retry).toMatchObject({ pending_retries: 1, abandoned: 0 });
+        expectNoUpstreamText(retry, summary());
+      }
+      const handoff = await execute({ ...ctx, now: new Date(firstFailedAt + 20) });
+      expect(handoff.errors).toEqual([
+        `#2 cancellation: ${label} (attempt 20)`,
+        "#2 cancellation: abandoned after 20 attempts; needs a human",
       ]);
+      expect(summary().pending).toEqual([]);
+      expect(summary().abandoned).toEqual([{ ...entry, attempts: 20 }]);
+      expectNoUpstreamText(handoff, summary());
+
+      const later = await execute({ ...ctx, now: new Date(firstFailedAt + 21) });
+      expect(later.errors).toEqual([]);
+      expect(later.abandoned_events).toEqual([{
+        order_reference: "#2",
+        event: "cancellation",
+        record_id: R2,
+        attempts: 20,
+        last_error: label,
+        first_failed_at: firstFailedAt,
+      }]);
+      expectNoUpstreamText(later, summary());
     },
   );
+
+  it("scrubs historical errors even for deferred retries and already abandoned events", async () => {
+    const fake = shopifyFake({ records: () => [] });
+    const id = `${ACTOR}:input_cursor:shopify`;
+    const pending = {
+      event: shopifyOrderEvents(INVOICE_PAID)[0],
+      attempts: 9,
+      first_failed_at: 123,
+      last_error: UPSTREAM_MESSAGE,
+    };
+    const abandoned = { ...pending, event: shopifyOrderEvents(CANCELLED)[0], attempts: 20 };
+    fake.attachments.set(id, {
+      id,
+      revision: 1,
+      values: {
+        input: "shopify",
+        cursor_json: JSON.stringify({ after_scan_sequence: 12 }),
+        summary_json: JSON.stringify({ pending: [pending], abandoned: [abandoned] }),
+        updated_at: 456,
+      },
+    });
+    const result = await execute(context(fake.invoke, { soft_deadline_ms: 0 }));
+    const fallback = "Shopify event processing failed";
+    expect(result).toMatchObject({
+      soft_deadline_hit: true,
+      pending_retries: 1,
+      abandoned_events: [{ record_id: R2, attempts: 20, last_error: fallback }],
+      errors: [],
+    });
+    const summary = JSON.parse(String(fake.attachments.get(id)!.values.summary_json));
+    expect(summary.pending).toEqual([{ ...pending, last_error: fallback }]);
+    expect(summary.abandoned).toEqual([{ ...abandoned, last_error: fallback }]);
+    expectNoUpstreamText(result, summary);
+  });
 
   it("keeps only cancellations and paid draft-order invoices, once per order", () => {
     expect(shopifyOrderEvents(PLAIN)).toEqual([]);
@@ -246,9 +324,13 @@ describe("MoonSleep customer Shopify poll", () => {
     ]);
   });
 
-  it("parks a failed event for retry and never lets it block the Records behind it", async () => {
+  it("parks a failed event for retry and still processes the next page", async () => {
     const fake = shopifyFake({
-      records: () => [PLAIN, CANCELLED, INVOICE_PAID],
+      records: () => [
+        ...Array.from({ length: 99 }, (_, i) => ({ ...PLAIN, scan_sequence: i + 1 })),
+        { ...CANCELLED, scan_sequence: 100 },
+        { ...INVOICE_PAID, scan_sequence: 101 },
+      ],
       failObserveOnceFor: "a@example.com",
     });
     // Run 1: #2 fails and is parked in pending; the cursor still advances over the whole scan
@@ -256,17 +338,18 @@ describe("MoonSleep customer Shopify poll", () => {
     const first = await execute(context(fake.invoke));
     expect(first).toMatchObject({
       ok: true,
-      after_scan_sequence: 12,
+      pages: 2,
+      after_scan_sequence: 101,
       loops_touched: 1,
       pending_retries: 1,
       input_events: [{ change: "invoice_paid", order_reference: "#3" }],
     });
-    expect(first.errors).toEqual([expect.stringContaining("#2 cancellation: runtime unavailable")]);
+    expect(first.errors).toEqual(["#2 cancellation: contacts.observe failed (attempt 1)"]);
     // Run 2: the pending #2 is retried first (observe now succeeds); the scan finds nothing new.
     const second = await execute(context(fake.invoke));
     expect(second).toMatchObject({
       records_scanned: 0,
-      after_scan_sequence: 12,
+      after_scan_sequence: 101,
       loops_touched: 1,
       pending_retries: 0,
       input_events: [{ change: "cancellation", order_reference: "#2" }],
@@ -292,7 +375,7 @@ describe("MoonSleep customer Shopify poll", () => {
           order_reference: "#2",
           event: "cancellation",
           attempts: 20,
-          last_error: expect.stringContaining("identity refused"),
+          last_error: "contacts.observe failed",
         },
       ],
       input_events: [],
