@@ -1067,6 +1067,46 @@ test("capture-local attachment paths cannot change immutable message identity or
   assert.deepEqual(relocated.payload.payload, original.payload.payload);
 });
 
+test("backfill rejects undated messages before emitting and replays a corrected snapshot", async (t) => {
+  const { root, snapshotPath } = fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ctx = {
+    runtime: { platform: "alibaba", connection_id: "conn-alibaba", config: config(root) },
+    signal: new AbortController().signal,
+    log: { debug() {}, error() {}, info() {} },
+  };
+  const emitted: AdapterInboundRecord[] = [];
+  const since = new Date("2026-07-17T14:53:19.000Z");
+  const to = new Date("2026-07-17T14:58:20.000Z");
+  const backfill = (start = since) =>
+    __test__.backfill(ctx, { since: start, to }, (row) => emitted.push(row));
+
+  // Even a valid first message and its attachment must wait for the entire snapshot.
+  reviseProjection(snapshotPath, "messages", 1, { sendTime: undefined, sentAt: undefined });
+  await assert.rejects(backfill(), /Alibaba message m-2 has no timestamp/);
+  assert.equal(emitted.length, 0);
+
+  reviseProjection(snapshotPath, "messages", 1, { sendTime: to.getTime() });
+  reviseProjection(snapshotPath, "messages", 0, { sendTime: null, sentAt: "invalid" });
+  await assert.rejects(backfill(), /Alibaba message m-1 has no timestamp/);
+  assert.equal(emitted.length, 0);
+
+  // Move the parent away from the attachment's stored time to prove they share the fallback.
+  reviseProjection(snapshotPath, "messages", 0, { sentAt: since.toISOString() });
+  await backfill();
+  assert.deepEqual(emitted.map(({ payload }) => [
+    payload.source_record_type, payload.payload?.source_message_id, payload.timestamp,
+  ]), [
+    ["alibaba.attachment", "m-1", since.getTime()],
+    ["alibaba.message", "m-1", since.getTime()],
+    ["alibaba.message", "m-2", to.getTime()],
+  ]);
+
+  emitted.length = 0;
+  await backfill(new Date(since.getTime() + 1));
+  assert.deepEqual(emitted.map((row) => row.payload.external_record_id), ["message:m-2"]);
+});
+
 test("bounded projection keeps temporal window, directionality, and replay identity", () => {
   const { root } = fixture();
   const snapshot = __test__.loadSnapshot(__test__.latestSnapshot(root));

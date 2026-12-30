@@ -98,6 +98,7 @@ type AlibabaMessage = {
   cid: string;
   conversationName?: string | null;
   companyName?: string | null;
+  timestamp: number;
   sendTime?: number | null;
   sentAt?: string | null;
   speaker?: string | null;
@@ -525,10 +526,14 @@ function providerEvidence(json: string) {
 }
 
 function parseMessageJsonl(bytes: Buffer): AlibabaMessage[] {
-  return jsonLines(bytes).map((line) => ({
-    ...(JSON.parse(line) as Omit<AlibabaMessage, "provider_object_json" | "provider_object_sha256">),
-    ...providerEvidence(line),
-  }));
+  return jsonLines(bytes).map((line) => {
+    const message = JSON.parse(line) as Omit<
+      AlibabaMessage, "timestamp" | "provider_object_json" | "provider_object_sha256"
+    >;
+    const timestamp = parseTimestamp(message.sendTime) || parseTimestamp(message.sentAt);
+    if (!timestamp) throw new Error(`Alibaba message ${message.messageId} has no timestamp`);
+    return { ...message, timestamp, ...providerEvidence(line) };
+  });
 }
 
 function parseAttachmentJsonl(bytes: Buffer): AlibabaAttachment[] {
@@ -713,7 +718,7 @@ function loadSnapshot(ref: SnapshotRef): LoadedSnapshot {
   );
   const messages = parseMessageJsonl(messageBytes)
     .filter((row) => textValue(row.messageId) && textValue(row.cid))
-    .sort((left, right) => messageTimestamp(left) - messageTimestamp(right));
+    .sort((left, right) => left.timestamp - right.timestamp);
   const attachmentsByMessage = new Map<string, AlibabaAttachment[]>();
   const attachments = parseAttachmentJsonl(attachmentBytes);
   const messagesById = new Map(messages.map((message) => [message.messageId, message]));
@@ -811,10 +816,6 @@ function validateIdentityDirectory(rows: AlibabaIdentityDirectoryRow[], ref: Sna
       throw new Error(`Alibaba identity membership is not review-only: ${row.provider_identity_id}`);
     }
   }
-}
-
-function messageTimestamp(message: AlibabaMessage): number {
-  return parseTimestamp(message.sendTime) || parseTimestamp(message.sentAt);
 }
 
 function resolveEvidencePath(
@@ -1079,8 +1080,6 @@ function buildRecord(
     textValue(message.companyName) ??
     textValue(conversation?.companyName) ??
     "Alibaba supplier";
-  const timestamp = messageTimestamp(message);
-  if (!timestamp) throw new Error(`Alibaba message ${message.messageId} has no timestamp`);
 
   const content = textValue(message.text) ?? "[Alibaba message without a text body]";
   const snapshotFingerprint = sha256Bytes(Buffer.from(stableJson({
@@ -1137,7 +1136,7 @@ function buildRecord(
     payload: {
       external_record_id: `message:${safeIdToken(message.messageId)}`,
       source_record_type: "alibaba.message",
-      timestamp,
+      timestamp: message.timestamp,
       content,
       content_type: "text",
       ...(snapshot.ref.complete.schemaVersion === 2 || !incoming
@@ -1327,7 +1326,7 @@ function attachmentTimestamp(attachment: AlibabaAttachment, snapshot: LoadedSnap
   const messageId = textValue(attachment.messageId);
   const parentMessage = messageId ? snapshot.messagesById.get(messageId) : undefined;
   return parentMessage
-    ? messageTimestamp(parentMessage)
+    ? parentMessage.timestamp
     : parseTimestamp(attachment.parentMessageTimestamp)
       || parseTimestamp(attachment.sentAt)
       || snapshot.ref.captured_at;
@@ -1368,8 +1367,7 @@ function recordsForWindow(
   toMs?: number,
 ): AdapterInboundRecord[] {
   const messageRecords = snapshot.messages
-    .filter((message) => messageTimestamp(message) >= sinceMs)
-    .filter((message) => toMs === undefined || messageTimestamp(message) <= toMs)
+    .filter(({ timestamp }) => timestamp >= sinceMs && (toMs === undefined || timestamp <= toMs))
     .map((message) => buildRecord(message, snapshot, config, connectionId));
   const attachmentRecords = snapshot.attachments
     .filter((attachment) => {
