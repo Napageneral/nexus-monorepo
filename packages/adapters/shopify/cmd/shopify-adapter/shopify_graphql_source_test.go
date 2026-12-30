@@ -194,7 +194,7 @@ func TestDiscountSourceCursorTraversesCodeThenAutomaticOnePageAtATime(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requests != 1 || len(records) != 1 || next == "" || complete {
+	if requests != 1 || len(records) != 1 || next != formatDiscountSourceCursor("automatic", "") || complete {
 		t.Fatalf("code page requests=%d records=%d next=%q complete=%v", requests, len(records), next, complete)
 	}
 	providerJSON, _ := records[0].Payload.Payload["provider_object_json"].(string)
@@ -207,5 +207,65 @@ func TestDiscountSourceCursorTraversesCodeThenAutomaticOnePageAtATime(t *testing
 	}
 	if requests != 2 || len(records) != 0 || next != "" || !complete {
 		t.Fatalf("automatic page requests=%d records=%d next=%q complete=%v", requests, len(records), next, complete)
+	}
+}
+
+func TestDiscountSourceWindow(t *testing.T) {
+	since := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	through := since.Add(2 * time.Hour)
+	for _, stream := range []string{"code", "automatic"} {
+		t.Run(stream, func(t *testing.T) {
+			field := stream + "Discount"
+			edge := func(id, updatedAt, eventAt string) string {
+				return fmt.Sprintf(`{"node":{"id":%q,%q:{"updatedAt":%q},"events":{"edges":[{"node":{"createdAt":%q}}]}}}`, id, field, updatedAt, eventAt)
+			}
+			capture := func(t *testing.T, hasNext bool, edges ...string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
+				t.Helper()
+				body := fmt.Sprintf(`{"data":{%q:{"edges":[%s],"pageInfo":{"hasNextPage":%t,"endCursor":"next"}}}}`, field+"Nodes", strings.Join(edges, ","), hasNext)
+				state := projectionFixture(t, func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})
+				state.ConnectionID = "shopify-primary-discounts"
+				return captureShopifyDiscountsPage(context.Background(), state, since, through, formatDiscountSourceCursor(stream, "previous"))
+			}
+
+			valid := edge("1", "2026-07-22T11:00:00Z", "")
+			for _, malformed := range []struct{ name, edge string }{
+				{"null edge", `null`},
+				{"missing node", `{}`},
+				{"null node", `{"node":null}`},
+				{"missing id", fmt.Sprintf(`{"node":{%q:{"updatedAt":"2026-07-22T11:00:00Z"}}}`, field)},
+				{"blank id outside window", edge("  ", "2026-07-22T09:00:00Z", "")},
+				{"missing update", fmt.Sprintf(`{"node":{"id":"2",%q:{"startsAt":"2026-07-22T11:00:00Z","endsAt":"2026-07-22T12:00:00Z"}}}`, field)},
+				{"invalid update and event", edge("2", "bad", "bad")},
+			} {
+				for _, hasNext := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/hasNextPage=%t", malformed.name, hasNext), func(t *testing.T) {
+						records, next, complete, err := capture(t, hasNext, valid, malformed.edge)
+						if err == nil || len(records) != 0 || next != "" || complete {
+							t.Fatalf("malformed page returned records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+						}
+					})
+				}
+			}
+
+			t.Run("effective time and boundaries", func(t *testing.T) {
+				records, next, complete, err := capture(t, true,
+					edge("1", "2026-07-22T10:00:00Z", ""),
+					edge("2", "", "2026-07-22T11:00:00Z"),
+					edge("3", "bad", "2026-07-22T11:30:00Z"),
+					edge("4", "2026-07-22T12:00:00Z", "2026-07-22T09:00:00Z"),
+					edge("5", "2026-07-22T11:00:00Z", "2026-07-22T12:00:01Z"),
+				)
+				if err != nil || len(records) != 3 || next != formatDiscountSourceCursor(stream, "next") || complete {
+					t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+				}
+				for i, want := range []time.Time{since.Add(time.Hour), since.Add(90 * time.Minute), through} {
+					if got := records[i].Payload.Timestamp; got != want.UnixMilli() {
+						t.Fatalf("record %d timestamp=%d, want %d", i, got, want.UnixMilli())
+					}
+				}
+			})
+		})
 	}
 }
