@@ -1,4 +1,3 @@
-import { AdapterLogger } from "./logger.js";
 import { readJSONLines, writeJSONLine } from "./io.js";
 import {
   AdapterStreamStatusSchema,
@@ -47,24 +46,20 @@ export async function handleStream(opts: {
   const validate = opts.validate ?? true;
   const { ctx, handlers } = opts;
 
-  const dispatchError = async (log: AdapterLogger, context: string, error: unknown) => {
-    const message = `${context}: ${error instanceof Error ? error.message : String(error)}`;
-    log.error("%s", message);
-    emitStreamStatus({ type: "error", error: message }, stdout, validate);
-  };
-
   for await (const raw of readJSONLines(stdin)) {
     if (ctx.signal.aborted) {
       ctx.log.info("stream shutting down (signal aborted)");
       return;
     }
 
-    let event: StreamEvent | undefined;
+    let dispatchType: StreamEvent["type"] | undefined;
     try {
       if (!validate && (raw === null || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string")) {
         throw new Error("expected a stream event object with a string type");
       }
-      event = validate ? StreamEventSchema.parse(raw) : (raw as StreamEvent);
+      const event = validate ? StreamEventSchema.parse(raw) : (raw as StreamEvent);
+      // Keep the original category even if a handler mutates the event before throwing.
+      dispatchType = event.type;
       switch (event.type) {
         case "stream_start":
           if (handlers.onStart) await handlers.onStart(ctx, event);
@@ -85,11 +80,15 @@ export async function handleStream(opts: {
           if (handlers.onError) await handlers.onError(ctx, event);
           break;
         default:
-          ctx.log.debug("stream: unknown event type: %s", (event as { type: string }).type);
+          dispatchType = undefined;
+          ctx.log.debug("stream: unknown event type");
       }
-    } catch (err) {
-      const context = event === undefined ? "stream: failed to parse event" : `stream handler error for ${event.type}`;
-      await dispatchError(ctx.log, context, err);
+    } catch {
+      const error = dispatchType === undefined
+        ? "stream: failed to parse event"
+        : `stream handler error for ${dispatchType}`;
+      ctx.log.error(error);
+      emitStreamStatus({ type: "error", error }, stdout, validate);
     }
   }
 }
