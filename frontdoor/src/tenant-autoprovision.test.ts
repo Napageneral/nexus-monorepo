@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { AutoProvisionStore } from "./autoprovision-store.js";
 import { TenantAutoProvisioner } from "./tenant-autoprovision.js";
 import type { FrontdoorConfig } from "./types.js";
 
@@ -15,6 +16,27 @@ function mkTempDir(): string {
 
 function quoteShell(value: string): string {
   return JSON.stringify(value);
+}
+
+async function expectProcessGone(pid: number): Promise<void> {
+  await expect.poll(() => {
+    try {
+      return process.kill(pid, 0);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code;
+    }
+  }, { timeout: 1_000 }).toBe("ESRCH");
+}
+
+function paddedResponse(bytes: number): Buffer {
+  const response = Buffer.alloc(bytes, " ");
+  response.write(JSON.stringify({
+    tenant_id: "tenant-🌙",
+    runtime_url: "http://127.0.0.1:41000",
+    runtime_public_base_url: "https://tenant.example.com",
+    runtime_auth_token: "stdout-sentinel",
+  }));
+  return response;
 }
 
 function baseConfig(storePath: string): FrontdoorConfig {
@@ -118,14 +140,100 @@ describe("TenantAutoProvisioner", () => {
         fallbackPrincipal: null,
       })).rejects.toThrow("autoprovision_command_timeout");
       const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-      await expect.poll(() => {
-        try {
-          return process.kill(pid, 0);
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code;
-        }
-      }, { timeout: 1_000 }).toBe("ESRCH");
+      await expectProcessGone(pid);
       expect(provisioner.getOidcAccount({ provider: "google", subject: "slow" })).toBeNull();
+    } finally {
+      provisioner.close();
+    }
+  });
+
+  it("accepts exactly 1 MiB and preserves a UTF-8 character split across writes", async () => {
+    const dir = mkTempDir();
+    const config = baseConfig(path.join(dir, "autoprovision.db"));
+    const response = paddedResponse(1_048_576);
+    const split = response.indexOf("🌙") + 2;
+    const first = path.join(dir, "first");
+    const rest = path.join(dir, "rest");
+    fs.writeFileSync(first, response.subarray(0, split));
+    fs.writeFileSync(rest, response.subarray(split));
+    config.autoProvision.command = `cat ${quoteShell(first)}; sleep 0.05; cat ${quoteShell(rest)}`;
+    const provisioner = new TenantAutoProvisioner(config);
+    try {
+      const principal = await provisioner.resolveOrProvision({
+        provider: "google",
+        claims: { sub: "exact" },
+        fallbackPrincipal: null,
+      });
+      expect(principal?.tenantId).toBe("tenant-🌙");
+    } finally {
+      provisioner.close();
+    }
+  });
+
+  it.each(["one byte over", "one huge write", "descendant holding pipes open"])(
+    "rejects stdout overflow and stops the process group for %s",
+    async (scenario) => {
+      const dir = mkTempDir();
+      const storePath = path.join(dir, "autoprovision.db");
+      const config = baseConfig(storePath);
+      const pidFile = path.join(dir, "pid");
+      const response = path.join(dir, "response");
+      fs.writeFileSync(response, paddedResponse(scenario === "one huge write" ? 4_194_304 : 1_048_577));
+      const write = scenario === "one huge write"
+        ? `exec ${quoteShell(process.execPath)} -e 'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))' ${quoteShell(response)}`
+        : `cat ${quoteShell(response)}`;
+      config.autoProvision.commandTimeoutMs = 10_000;
+      config.autoProvision.command = [
+        ": command-sentinel",
+        `echo $$ > ${quoteShell(pidFile)}`,
+        "echo stderr-sentinel >&2",
+        scenario === "descendant holding pipes open" ? `sleep 10 & ${write} &` : write,
+      ].join("; ");
+      const provisioner = new TenantAutoProvisioner(config);
+      const identity = { provider: "google", subject: "overflow" };
+      try {
+        const start = Date.now();
+        await expect(provisioner.resolveOrProvision({
+          provider: identity.provider,
+          claims: { sub: identity.subject },
+          fallbackPrincipal: null,
+          productId: "glowbot",
+        })).rejects.toThrow(/^autoprovision_command_stdout_overflow$/);
+        expect(Date.now() - start).toBeLessThan(3_000);
+        // A negative PID checks the entire group, even after the shell exits.
+        await expectProcessGone(-Number(fs.readFileSync(pidFile, "utf8").trim()));
+        expect(provisioner.getLatestProvisionRequestByOidcIdentity(identity)).toMatchObject({
+          status: "failed",
+          errorText: "Error: autoprovision_command_stdout_overflow",
+        });
+        expect(provisioner.getOidcAccount(identity)).toBeNull();
+        expect(config.tenants.size).toBe(0);
+      } finally {
+        provisioner.close();
+      }
+      const store = new AutoProvisionStore(storePath);
+      try {
+        expect(store.listTenants()).toEqual([]);
+        expect(store.getUserProductTenant({ userId: "oidc:google:overflow", productId: "glowbot" })).toBeNull();
+      } finally {
+        store.close();
+      }
+    },
+  );
+
+  it.each([
+    ["echo invalid", "autoprovision_command_invalid_json"],
+    ["echo bad; echo failure >&2; exit 7", "autoprovision_command_failed:exit_code_7:stdout_present:stderr_present"],
+  ])("preserves the error for %s", async (command, reason) => {
+    const config = baseConfig(path.join(mkTempDir(), "autoprovision.db"));
+    config.autoProvision.command = command;
+    const provisioner = new TenantAutoProvisioner(config);
+    try {
+      await expect(provisioner.resolveOrProvision({
+        provider: "google",
+        claims: { sub: "failed" },
+        fallbackPrincipal: null,
+      })).rejects.toThrow(new Error(reason));
     } finally {
       provisioner.close();
     }
