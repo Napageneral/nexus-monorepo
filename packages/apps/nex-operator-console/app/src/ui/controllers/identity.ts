@@ -83,6 +83,7 @@ type IdentityPanel =
 
 type IdentityState = {
   client: IdentityClient | null;
+  connected?: boolean;
   identityLoading: boolean;
   identityError: string | null;
   identityPanelErrors?: Partial<Record<IdentityPanel, string>>;
@@ -104,8 +105,20 @@ type IdentityState = {
   requestUpdate?: () => void;
 };
 
+type LoadingFlag = "identityLoading" | "identityEntityDetailLoading" | "identityGroupDetailLoading";
+type PendingRead = { client: IdentityClient; key: string; promise: Promise<void> };
+const pending = new WeakMap<IdentityState, Partial<Record<LoadingFlag, PendingRead>>>();
+
 function hasClient(state: IdentityState): state is IdentityState & { client: IdentityClient } {
-  if (state.client) return true;
+  if (state.client && state.connected !== false) return true;
+  const reads = pending.get(state);
+  if (reads) {
+    for (const flag of Object.keys(reads) as LoadingFlag[]) {
+      delete reads[flag];
+      state[flag] = false;
+    }
+    pending.delete(state);
+  }
   state.identityError = "Runtime not connected.";
   return false;
 }
@@ -120,24 +133,57 @@ function panelValue<T>(state: IdentityState, panel: IdentityPanel, result: Promi
   return result.value;
 }
 
-export async function loadIdentitySurface(state: IdentityState) {
-  if (!hasClient(state)) return;
+function readIdentity(
+  state: IdentityState,
+  flag: LoadingFlag,
+  key: string,
+  run: (client: IdentityClient, current: () => boolean) => Promise<void>,
+): Promise<void> {
+  if (!hasClient(state)) return Promise.resolve();
 
-  state.identityLoading = true;
-  state.identityError = null;
+  const client = state.client;
+  const reads = pending.get(state) ?? {};
+  pending.set(state, reads);
+  const previous = reads[flag];
+  if (previous?.client === client && previous.key === key) return previous.promise;
 
-  try {
+  const current = (): boolean =>
+    reads[flag] === read && state.client === client && state.connected !== false;
+  const read: PendingRead = {
+    client,
+    key,
+    promise: run(client, current)
+      .catch((error) => {
+        if (current()) state.identityError = error instanceof Error ? error.message : String(error);
+      })
+      .finally(() => {
+        if (reads[flag] !== read) return;
+        delete reads[flag];
+        state[flag] = false;
+        if (flag !== "identityLoading") state.requestUpdate?.();
+      }),
+  };
+  reads[flag] = read;
+  state[flag] = true;
+  if (flag !== "identityLoading") state.requestUpdate?.();
+  return read.promise;
+}
+
+export function loadIdentitySurface(state: IdentityState) {
+  return readIdentity(state, "identityLoading", "", async (client, current) => {
+    state.identityError = null;
     const results = await Promise.allSettled([
-      state.client.request<{ entities?: IdentityEntity[] }>("entities.list", { limit: 100 }),
-      state.client.request<{ contacts?: IdentityContact[] }>("contacts.list", { limit: 100 }),
-      state.client.request<{ channels?: IdentityChannel[] }>("channels.list", { limit: 100 }),
-      state.client.request<{ groups?: IdentityGroup[] }>("groups.list", { limit: 100 }),
-      state.client.request<{ policies?: IdentityPolicy[] }>("acl.policies.list", {}),
-      state.client.request<{ candidates?: IdentityMergeCandidate[] }>("entities.merge.candidates", {
+      client.request<{ entities?: IdentityEntity[] }>("entities.list", { limit: 100 }),
+      client.request<{ contacts?: IdentityContact[] }>("contacts.list", { limit: 100 }),
+      client.request<{ channels?: IdentityChannel[] }>("channels.list", { limit: 100 }),
+      client.request<{ groups?: IdentityGroup[] }>("groups.list", { limit: 100 }),
+      client.request<{ policies?: IdentityPolicy[] }>("acl.policies.list", {}),
+      client.request<{ candidates?: IdentityMergeCandidate[] }>("entities.merge.candidates", {
         limit: 100,
       }),
     ]);
 
+    if (!current()) return;
     const [entities, contacts, channels, groups, policies, merges] = results;
     state.identityEntities = panelValue(state, "entities", entities)?.entities ?? [];
     state.identityContacts = panelValue(state, "contacts", contacts)?.contacts ?? [];
@@ -150,11 +196,7 @@ export async function loadIdentitySurface(state: IdentityState) {
     if (results.every((result) => result.status === "rejected")) {
       state.identityError = "Unable to load any identity panels.";
     }
-  } catch (error) {
-    state.identityError = error instanceof Error ? error.message : String(error);
-  } finally {
-    state.identityLoading = false;
-  }
+  });
 }
 
 export async function resolveIdentityMergeCandidate(
@@ -169,19 +211,26 @@ export async function resolveIdentityMergeCandidate(
     return;
   }
 
+  const client = state.client;
   state.identityMergeBusyId = trimmed;
   state.identityError = null;
   try {
-    await state.client.request("entities.merge.resolve", { id: trimmed, status });
+    await client.request("entities.merge.resolve", { id: trimmed, status });
+    if (state.client !== client || state.connected === false) return;
+    // A read started before the merge cannot reflect its result.
+    delete pending.get(state)?.identityLoading;
     await loadIdentitySurface(state);
   } catch (error) {
-    state.identityError = error instanceof Error ? error.message : String(error);
+    if (state.client === client && state.connected !== false) {
+      state.identityError = error instanceof Error ? error.message : String(error);
+    }
   } finally {
-    state.identityMergeBusyId = null;
+    if (state.identityMergeBusyId === trimmed) state.identityMergeBusyId = null;
   }
 }
 
 export function clearIdentityEntityDetail(state: IdentityState) {
+  delete pending.get(state)?.identityEntityDetailLoading;
   delete state.identityPanelErrors?.entity;
   delete state.identityPanelErrors?.entityContacts;
   state.identitySelectedEntityId = null;
@@ -196,6 +245,7 @@ export function loadIdentityEntityDetail(state: IdentityState, id: string) {
 }
 
 export function clearIdentityGroupDetail(state: IdentityState) {
+  delete pending.get(state)?.identityGroupDetailLoading;
   delete state.identityPanelErrors?.group;
   delete state.identityPanelErrors?.groupMembers;
   state.identitySelectedGroupId = null;
@@ -209,51 +259,41 @@ export function loadIdentityGroupDetail(state: IdentityState, id: string) {
   return loadIdentityDetail(state, id, "group");
 }
 
-async function loadIdentityDetail(state: IdentityState, id: string, target: "entity" | "group") {
-  if (!hasClient(state)) return;
-
+function loadIdentityDetail(state: IdentityState, id: string, target: "entity" | "group") {
   const trimmed = id.trim();
   if (!trimmed) {
-    return target === "entity" ? clearIdentityEntityDetail(state) : clearIdentityGroupDetail(state);
+    if (target === "entity") clearIdentityEntityDetail(state);
+    else clearIdentityGroupDetail(state);
+    return Promise.resolve();
   }
 
   const selected = target === "entity" ? "identitySelectedEntityId" : "identitySelectedGroupId";
   const loading = target === "entity" ? "identityEntityDetailLoading" : "identityGroupDetailLoading";
-  state[selected] = trimmed;
-  state[loading] = true;
-  state.requestUpdate?.();
-
-  try {
+  return readIdentity(state, loading, trimmed, async (client, current) => {
+    state[selected] = trimmed;
     if (target === "entity") {
       const [entityRes, contactsRes] = await Promise.allSettled([
-        state.client.request<{ entity?: IdentityEntity }>("entities.get", { id: trimmed }),
-        state.client.request<{ contacts?: IdentityContact[] }>("contacts.list", {
+        client.request<{ entity?: IdentityEntity }>("entities.get", { id: trimmed }),
+        client.request<{ contacts?: IdentityContact[] }>("contacts.list", {
           entity_id: trimmed,
           limit: 200,
         }),
       ]);
-      if (state[selected] !== trimmed) return;
+      if (!current() || state[selected] !== trimmed) return;
       state.identitySelectedEntity = panelValue(state, "entity", entityRes)?.entity ?? null;
       state.identitySelectedEntityContacts =
         panelValue(state, "entityContacts", contactsRes)?.contacts ?? [];
     } else {
       const [groupRes, membersRes] = await Promise.allSettled([
-        state.client.request<{ group?: IdentityGroup }>("groups.get", { id: trimmed }),
-        state.client.request<{ members?: IdentityGroupMember[] }>("groups.members.list", {
+        client.request<{ group?: IdentityGroup }>("groups.get", { id: trimmed }),
+        client.request<{ members?: IdentityGroupMember[] }>("groups.members.list", {
           group_id: trimmed,
         }),
       ]);
-      if (state[selected] !== trimmed) return;
+      if (!current() || state[selected] !== trimmed) return;
       state.identitySelectedGroup = panelValue(state, "group", groupRes)?.group ?? null;
       state.identityGroupMembers =
         panelValue(state, "groupMembers", membersRes)?.members ?? [];
     }
-  } catch (error) {
-    state.identityError = error instanceof Error ? error.message : String(error);
-  } finally {
-    if (state[selected] === trimmed) {
-      state[loading] = false;
-      state.requestUpdate?.();
-    }
-  }
+  });
 }

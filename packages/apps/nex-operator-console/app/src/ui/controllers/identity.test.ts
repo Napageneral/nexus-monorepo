@@ -20,7 +20,9 @@ function createState(request: (method: string, params?: unknown) => Promise<unkn
     client: {
       request: request as <T>(method: string, params?: unknown) => Promise<T>,
     },
+    connected: true,
     identityLoading: false,
+    identityPanelErrors: {},
     identityError: null as string | null,
     identityMergeBusyId: null as string | null,
     identityEntities: [] as IdentityEntity[],
@@ -41,7 +43,181 @@ function createState(request: (method: string, params?: unknown) => Promise<unkn
   };
 }
 
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 describe("identity controller", () => {
+  it("shares all six pending reads and starts a fresh batch after completion", async () => {
+    const batch = deferred();
+    const request = vi.fn(() => batch.promise);
+    const state = createState(request);
+    const first = loadIdentitySurface(state);
+    const second = loadIdentitySurface(state);
+    expect(second).toBe(first);
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(state.identityLoading).toBe(true);
+
+    batch.resolve({ entities: [{ id: "shared" }] });
+    await second;
+    expect(state.identityEntities).toEqual([{ id: "shared" }]);
+    expect(state.identityLoading).toBe(false);
+    await loadIdentitySurface(state);
+    expect(request).toHaveBeenCalledTimes(12);
+  });
+
+  it("refreshes after a merge even when a pre-merge batch is still pending", async () => {
+    const before = deferred();
+    let merged = false;
+    const request = vi.fn(async (method: string) => {
+      if (method === "entities.merge.resolve") {
+        merged = true;
+        return {};
+      }
+      if (!merged) return before.promise;
+      if (method === "acl.policies.list") throw new Error("new policy error");
+      return { entities: [{ id: "merged" }], candidates: [] };
+    });
+    const state = createState(request);
+    const old = loadIdentitySurface(state);
+    await resolveIdentityMergeCandidate(state, "candidate", "approved");
+    expect(request).toHaveBeenCalledTimes(13);
+    expect(state.identityLoading).toBe(false);
+
+    before.resolve({ entities: [{ id: "old" }] });
+    await old;
+    expect(state.identityEntities).toEqual([{ id: "merged" }]);
+    expect(state.identityPanelErrors).toEqual({ policies: "new policy error" });
+  });
+
+  it("coalesces trimmed IDs and protects a reselected entity from both earlier requests", async () => {
+    const first = deferred();
+    const middle = deferred();
+    const last = deferred();
+    const request = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(middle.promise)
+      .mockReturnValueOnce(middle.promise)
+      .mockReturnValue(last.promise);
+    const state = createState(request);
+    const a = loadIdentityEntityDetail(state, "A");
+    expect(loadIdentityEntityDetail(state, " A ")).toBe(a);
+    const b = loadIdentityEntityDetail(state, "B");
+    const latest = loadIdentityEntityDetail(state, "A");
+    expect(request).toHaveBeenCalledTimes(6);
+
+    middle.resolve({ entity: { id: "B" } });
+    await b;
+    expect(state.identityEntityDetailLoading).toBe(true);
+    expect(state.identitySelectedEntity).toBeNull();
+    last.resolve({ entity: { id: "A", name: "new" }, contacts: [{ id: "new" }] });
+    await latest;
+    first.resolve({ entity: { id: "A", name: "old" }, contacts: [] });
+    await a;
+    expect(state.identitySelectedEntity?.name).toBe("new");
+    expect(state.identitySelectedEntityContacts).toEqual([{ id: "new" }]);
+    expect(state.identityEntityDetailLoading).toBe(false);
+  });
+
+  it("retires a cleared group read before reopening the same group", async () => {
+    const batch = deferred();
+    const request = vi.fn()
+      .mockReturnValueOnce(batch.promise)
+      .mockRejectedValueOnce(new Error("stale members"))
+      .mockResolvedValue({ group: { id: "g" }, members: [{ id: "new" }] });
+    const state = createState(request);
+    const old = loadIdentityGroupDetail(state, "g");
+    expect(loadIdentityGroupDetail(state, " g ")).toBe(old);
+    clearIdentityGroupDetail(state);
+    await loadIdentityGroupDetail(state, "g");
+    batch.resolve({ group: { id: "stale" } });
+    await old;
+    expect(state.identitySelectedGroup).toEqual({ id: "g" });
+    expect(state.identityGroupMembers).toEqual([{ id: "new" }]);
+    expect(state.identityPanelErrors).toEqual({});
+  });
+
+  it("drops old client data and errors without clearing the replacement's loading flags", async () => {
+    const old = deferred();
+    const next = deferred();
+    const state = createState(async (method) => {
+      if (method === "groups.members.list") throw new Error("stale members");
+      return old.promise;
+    });
+    const surface = loadIdentitySurface(state);
+    const group = loadIdentityGroupDetail(state, "g");
+    const entity = loadIdentityEntityDetail(state, "e");
+    state.client = createState(() => next.promise).client;
+    const fresh = loadIdentitySurface(state);
+    const detail = loadIdentityGroupDetail(state, "g");
+    old.resolve({ entities: [{ id: "stale" }], group: { id: "stale" }, entity: { id: "e" } });
+    await Promise.all([surface, group, entity]);
+    expect(state.identitySelectedEntity).toBeNull();
+    expect(state.identityEntityDetailLoading).toBe(false);
+    expect(state.identityLoading).toBe(true);
+    expect(state.identityGroupDetailLoading).toBe(true);
+    expect(state.identityEntities).toEqual([]);
+    expect(state.identitySelectedGroup).toBeNull();
+    expect(state.identityPanelErrors).toEqual({});
+
+    next.resolve({ entities: [{ id: "new" }], group: { id: "g" } });
+    await Promise.all([fresh, detail]);
+    expect(state.identityEntities).toEqual([{ id: "new" }]);
+    expect(state.identitySelectedGroup).toEqual({ id: "g" });
+    expect(state.identityLoading).toBe(false);
+    expect(state.identityGroupDetailLoading).toBe(false);
+  });
+
+  it("discards disconnected results even without a newer request and permits retry", async () => {
+    const request = vi.fn(async () => ({ entities: [{ id: "e" }], entity: { id: "e" } }));
+    const state = createState(request);
+    const surface = loadIdentitySurface(state);
+    const detail = loadIdentityEntityDetail(state, "e");
+    state.connected = false;
+    await Promise.all([surface, detail]);
+    expect(state.identityEntities).toEqual([]);
+    expect(state.identitySelectedEntity).toBeNull();
+    expect(state.identityLoading).toBe(false);
+    expect(state.identityEntityDetailLoading).toBe(false);
+    await loadIdentitySurface(state);
+    expect(request).toHaveBeenCalledTimes(8);
+    expect(state.identityError).toBe("Runtime not connected.");
+
+    state.connected = true;
+    await loadIdentitySurface(state);
+    expect(state.identityEntities).toEqual([{ id: "e" }]);
+    expect(state.identityError).toBeNull();
+  });
+
+  it("clears only the retried panel errors across concurrent surface and detail reads", async () => {
+    let denied = true;
+    const state = createState(async (method) => {
+      if (denied && method === "acl.policies.list") throw new Error("policies denied");
+      if (denied && method === "groups.members.list") throw new Error("members denied");
+      return { policies: [{ id: "p" }], group: { id: "g" }, members: [{ id: "m" }] };
+    });
+    await Promise.all([loadIdentitySurface(state), loadIdentityGroupDetail(state, "g")]);
+    expect(state.identityPanelErrors).toEqual({
+      policies: "policies denied",
+      groupMembers: "members denied",
+    });
+    expect(state.identitySelectedGroup).toEqual({ id: "g" });
+    expect(state.identityError).toBeNull();
+
+    denied = false;
+    await loadIdentitySurface(state);
+    expect(state.identityPanelErrors).toEqual({ groupMembers: "members denied" });
+    expect(state.identityPolicies).toEqual([{ id: "p" }]);
+    await loadIdentityGroupDetail(state, "g");
+    expect(state.identityGroupMembers).toEqual([{ id: "m" }]);
+    expect(state.identityPanelErrors).toEqual({});
+  });
+
   it("loads canonical identity surfaces together", async () => {
     const request = vi.fn(async (method: string) => {
       switch (method) {
