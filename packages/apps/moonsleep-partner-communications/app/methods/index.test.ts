@@ -858,6 +858,78 @@ test("commits and replays an immutable proposal batch without promoting model ou
   assert.equal(inbox.raw_provider_payload_returned, false);
 });
 
+test("rejects competing proposals on both readbacks and replays in either history order", async () => {
+  const records = [fixture("source-race", 1_785_000_000_000, "Production date?")];
+  const { ctx, committedRecords, ingestCalls } = proposalContext(records);
+  const commit = (proposal_note: string) =>
+    commitCoverageProposal({ ...ctx, params: proposalParams(records, { proposal_note }) } as never);
+
+  // Hold both empty snapshots, then hold both ingest responses until both writes are visible.
+  function afterBoth<Input, Output>(operation: (input: Input) => Promise<Output>) {
+    let arrivals = 0;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { release = resolve; });
+    return async (input: Input) => {
+      const result = await operation(input);
+      if (++arrivals === 2) release();
+      await ready;
+      return result;
+    };
+  }
+  ctx.nex.records.list = afterBoth(ctx.nex.records.list);
+  ctx.nex.record.ingest = afterBoth(ctx.nex.record.ingest);
+
+  const conflict = { message: "proposal idempotency key conflict: multiple distinct batches" };
+  await Promise.all([assert.rejects(commit("A"), conflict), assert.rejects(commit("B"), conflict)]);
+  assert.equal(ingestCalls(), 2);
+  const listed = await listCoverageProposals({ ...ctx, params: {} } as never) as { proposal_batch_count: number };
+  assert.equal(listed.proposal_batch_count, 2);
+
+  for (const note of ["A", "B"]) await assert.rejects(commit(note), conflict);
+  committedRecords.reverse();
+  for (const note of ["A", "B"]) await assert.rejects(commit(note), conflict);
+  assert.equal(ingestCalls(), 2);
+});
+
+test("duplicate rows replay one proposal and still reject a changed request", async () => {
+  const records = [fixture("source-duplicate", 1_785_000_000_000, "Production date?")];
+  const { ctx, committedRecords, ingestCalls } = proposalContext(records);
+  const commit = (overrides = {}) =>
+    commitCoverageProposal({ ...ctx, params: proposalParams(records, overrides) } as never);
+  const first = await commit() as Record<string, unknown>;
+  await assert.rejects(commit({ proposal_note: "Changed" }), /already used for different output/);
+  committedRecords.push(structuredClone(committedRecords.at(-1)!));
+  const replay = await commit() as Record<string, unknown>;
+  assert.equal(replay.state, "proposal_replayed");
+  assert.deepEqual(replay.proposal, first.proposal);
+  assert.equal(ingestCalls(), 1);
+});
+
+test("a matching request at another timestamp cannot certify the write", async ({ onTestFinished }) => {
+  const records = [fixture("source-timestamp", 1_785_000_000_000, "Production date?")];
+  const params = proposalParams(records);
+  const earlier = proposalContext(records);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  vi.setSystemTime(1_785_000_001_000);
+  await commitCoverageProposal({ ...earlier.ctx, params } as never);
+
+  vi.setSystemTime(1_785_000_001_001);
+  const { ctx, committedRecords, ingestCalls } = proposalContext(records);
+  const commit = () => commitCoverageProposal({ ...ctx, params } as never);
+  const ingest = ctx.nex.record.ingest;
+  ctx.nex.record.ingest = async (input) => {
+    const result = await ingest(input);
+    // Only the earlier writer's batch is visible on readback.
+    ctx.nex.records.list = earlier.ctx.nex.records.list;
+    return result;
+  };
+  await assert.rejects(commit(), /readback did not match the committed batch/);
+  earlier.committedRecords.push(committedRecords.at(-1)!);
+  await assert.rejects(commit(), /proposal idempotency key conflict/);
+  assert.equal(ingestCalls(), 1);
+});
+
 test("collapses historical snapshots into one current source row and requires review of the current revision", async () => {
   const logicalRecordId = "alibaba-primary:message:shared-source-message";
   const older = fixture(
