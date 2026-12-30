@@ -309,24 +309,49 @@ describe("Shopify customer identity projection", () => {
     expect(fixture.calls.get).toHaveBeenCalledWith({ id: "record-row-1" });
   });
 
-  it("loads and projects a grouped customer event batch", async () => {
+  it.each([
+    ["duplicate id", [customerRecord(), customerRecord()], /duplicate or unexpected/],
+    ["unexpected id", [customerRecord(), customerRecord({ id: "other" })], /duplicate or unexpected/],
+    ["short batch", [customerRecord()], /did not load every/],
+    ["blank id", [customerRecord(), { id: "  " }], /without an id/],
+    ["non-object entry", [customerRecord(), null], /malformed Record/],
+    ["non-array records", {}, /did not load every/],
+  ] as const)("rejects %s before customer writes", async (_, records, error) => {
+    const { nex, calls, record } = nexFixture();
+    const ids = [record.id, "record-row-2"];
+    await expect(
+      shopifyCustomerIdentityJob({
+        input: { events: ids.map((record_id) => ({ properties: { record_id } })) },
+        nex: { ...nex, records: { ...nex.records, get_many: async () => ({ records }) } },
+      }),
+    ).rejects.toThrow(error);
+    expect(calls.observe).not.toHaveBeenCalled();
+    expect(calls.profileRegister).not.toHaveBeenCalled();
+    expect(calls.semanticsApply).not.toHaveBeenCalled();
+  });
+
+  it("projects reordered customer Records in event order", async () => {
     const fixture = nexFixture({ replayed: true });
+    const second = customerRecord({ id: "record-row-2" });
+    fixture.calls.getMany.mockResolvedValue({
+      ok: true,
+      payload: { records: [second, fixture.record] },
+    });
+    const ids = [fixture.record.id, second.id];
     await expect(
       shopifyCustomerIdentityJob({
         input: {
-          events: [
-            {
-              type: "record.ingested",
-              properties: { platform: "shopify", record_id: fixture.record.id },
-            },
-          ],
+          events: ids.map((record_id) => ({
+            type: "record.ingested",
+            properties: { platform: "shopify", record_id },
+          })),
         },
         nex: fixture.nex,
       }),
     ).resolves.toMatchObject({
       projected: true,
-      records: 1,
-      customers: 1,
+      records: 2,
+      customers: 2,
       ignored: 0,
       projection_receipts: [
         {
@@ -343,9 +368,13 @@ describe("Shopify customer identity projection", () => {
           ),
           result_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
         },
+        { record_id: second.id, status: "completed" },
       ],
     });
-    expect(fixture.calls.getMany).toHaveBeenCalledWith({ ids: ["record-row-1"] });
+    expect(fixture.calls.getMany).toHaveBeenCalledWith({ ids });
+    expect(fixture.calls.observe.mock.calls.map(([input]) => input.source_observation_id)).toEqual(
+      ids.map((id) => `${id}:${fixture.record.payload_sha256}`),
+    );
     expect(fixture.calls.get).not.toHaveBeenCalled();
     expect(fixture.calls.semanticsApply).not.toHaveBeenCalled();
   });

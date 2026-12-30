@@ -8,6 +8,35 @@ export type ShopifyRecordSourceContract =
   | "legacy_current_prefix"
   | "legacy_double_prefix";
 
+export function validateShopifyRecordBatch(
+  recordIds: readonly string[],
+  records: unknown,
+  batch: string,
+): { recordId: string; record: RuntimeRow }[] {
+  if (!Array.isArray(records) || records.length !== recordIds.length) {
+    throw new Error(`${batch} did not load every immutable Record`);
+  }
+
+  const pending = new Map(recordIds.map((id, index) => [id, index]));
+  const ordered: { recordId: string; record: RuntimeRow }[] = [];
+  for (const record of records) {
+    if (!record || typeof record !== "object" || Array.isArray(record)) {
+      throw new Error(`${batch} returned a malformed Record`);
+    }
+    const recordId = record.id;
+    if (typeof recordId !== "string" || !recordId.trim()) {
+      throw new Error(`${batch} returned a Record without an id`);
+    }
+    const index = pending.get(recordId);
+    if (index === undefined) {
+      throw new Error(`${batch} returned a duplicate or unexpected Record id`);
+    }
+    pending.delete(recordId);
+    ordered[index] = { recordId, record };
+  }
+  return ordered;
+}
+
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map(stableJson).join(",")}]`;
