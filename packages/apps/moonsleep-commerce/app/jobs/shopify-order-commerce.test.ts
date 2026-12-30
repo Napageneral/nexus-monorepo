@@ -412,6 +412,35 @@ describe("Shopify order and line-item commerce projection", () => {
     expect(recordsGet).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["duplicate id", [orderRecord(), orderRecord()], /duplicate or unexpected/],
+    ["unexpected id", [orderRecord(), lineItemRecord({ id: "other" })], /duplicate or unexpected/],
+    ["short batch", [orderRecord()], /did not load every/],
+    ["blank id", [orderRecord(), { id: "  " }], /without an id/],
+    ["non-object entry", [orderRecord(), null], /malformed Record/],
+    ["non-array records", {}, /did not load every/],
+  ] as const)("rejects %s before customer or commerce writes", async (_, records, error) => {
+    const ids = [orderRecord().id, lineItemRecord().id];
+    const observe = vi.fn();
+    const nex = {
+      records: { get: vi.fn(), get_many: async () => ({ records }) },
+      contacts: { resolve: vi.fn(), observe },
+      entities: { resolve: vi.fn() },
+      commerce: {
+        orders: { get: vi.fn(), observe, observe_many: observe },
+        "line-items": { observe, observe_many: observe },
+      },
+    };
+    await expect(
+      shopifyOrderCommerceJob({
+        input: { events: ids.map((record_id) => ({ properties: { record_id } })) },
+        nex,
+      }),
+    ).rejects.toThrow(error);
+    expect(nex.contacts.resolve).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
+  });
+
   it("projects a batch in Order-before-line-item dependency order", async () => {
     const order = orderRecord();
     ((order.metadata as Record<string, unknown>).row as Record<string, unknown>).customer_id = null;
@@ -566,16 +595,16 @@ describe("Shopify order and line-item commerce projection", () => {
     expect(client.commerce["line-items"].observe_many).not.toHaveBeenCalled();
   });
 
-  it("skips an empty Order batch when a chunk contains only line items", async () => {
+  it("projects reordered line items in event order and skips the empty Order batch", async () => {
     const line = lineItemRecord();
+    const second = lineItemRecord({ id: "record-line-revision-2" });
+    const ids = [line.id, second.id];
     const ordersObserveMany = vi.fn();
-    const lineItemsObserveMany = vi.fn(async ({ observations }: { observations: unknown[] }) => ({
-      results: observations.map(() => receipt(String(line.id))),
-    }));
+    const lineItemsObserveMany = vi.fn(async () => ({ results: ids.map(receipt) }));
     const client = {
       records: {
         get: vi.fn(),
-        get_many: vi.fn(async () => ({ records: [line] })),
+        get_many: vi.fn(async () => ({ records: [second, line] })),
       },
       contacts: { resolve: vi.fn(), observe: vi.fn() },
       entities: { resolve: vi.fn() },
@@ -595,11 +624,21 @@ describe("Shopify order and line-item commerce projection", () => {
     await expect(
       shopifyOrderCommerceJob({
         input: {
-          events: [{ type: "record.ingested", properties: { record_id: line.id } }],
+          events: ids.map((record_id) => ({ type: "record.ingested", properties: { record_id } })),
         },
         nex: client,
       }),
-    ).resolves.toMatchObject({ projected: true, records: 1, orders: 0, line_items: 1 });
+    ).resolves.toMatchObject({
+      projected: true,
+      records: 2,
+      orders: 0,
+      line_items: 2,
+      projection_receipts: ids.map((record_id) => ({ record_id, status: "completed" })),
+    });
+    expect(client.records.get_many).toHaveBeenCalledWith({ ids });
+    expect(lineItemsObserveMany).toHaveBeenCalledWith({
+      observations: ids.map((source_record_id) => expect.objectContaining({ source_record_id })),
+    });
     expect(ordersObserveMany).not.toHaveBeenCalled();
     expect(lineItemsObserveMany).toHaveBeenCalledTimes(1);
   });

@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { asRecord, asString, mapWithConcurrency, unwrapPayload } from "./nex-runtime-lists.js";
-import { assertShopifyRecordFamily, shopifyRecordSourceMetadata } from "./shopify-record-family.js";
+import {
+  assertShopifyRecordFamily,
+  shopifyRecordSourceMetadata,
+  validateShopifyRecordBatch,
+} from "./shopify-record-family.js";
 
 type RuntimeRow = Record<string, unknown>;
 
@@ -635,14 +639,8 @@ export default async function shopifyOrderCommerceJob(
     throw new Error("Shopify commerce batch contains missing or duplicate record_id");
   }
   const read = unwrapPayload(await ctx.nex.records.get_many({ ids: recordIds }));
-  const records = Array.isArray(read.records) ? read.records.map(asRecord) : [];
-  if (records.length !== recordIds.length) {
-    throw new Error("Shopify commerce batch did not load every immutable Record");
-  }
-  const byId = new Map(records.map((record) => [asString(record.id), record]));
-  const loaded = recordIds.map((recordId) => {
-    if (!recordId) throw new Error("Shopify commerce batch event is missing record_id");
-    const record = byId.get(recordId) ?? {};
+  const records = validateShopifyRecordBatch(recordIds, read.records, "Shopify commerce batch");
+  const loaded = records.map(({ recordId, record }) => {
     if (asString(record.platform) !== "shopify") {
       return { family: "ignored" as const, recordId, parsed: null };
     }

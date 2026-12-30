@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { asRecord, asString, mapWithConcurrency, unwrapPayload } from "./nex-runtime-lists.js";
-import { assertShopifyRecordFamily, shopifyRecordSourceMetadata } from "./shopify-record-family.js";
+import {
+  assertShopifyRecordFamily,
+  shopifyRecordSourceMetadata,
+  validateShopifyRecordBatch,
+} from "./shopify-record-family.js";
 
 type RuntimeRow = Record<string, unknown>;
 
@@ -649,18 +653,15 @@ export default async function shopifyCustomerIdentityJob(
       throw new Error("Shopify customer identity batch contains missing or duplicate record_id");
     }
     const response = unwrapPayload(await ctx.nex.records.get_many({ ids: recordIds }));
-    const records = Array.isArray(response.records) ? response.records.map(asRecord) : [];
-    if (records.length !== recordIds.length) {
-      throw new Error("Shopify customer identity batch did not load every immutable Record");
-    }
-    const byId = new Map(records.map((record) => [asString(record.id), record]));
-    const customers = recordIds
-      .map((recordId) => ({ recordId, record: byId.get(recordId) ?? {} }))
-      .filter(
-        ({ record }) =>
-          asString(record.platform) === "shopify" &&
-          asString(shopifyRecordSourceMetadata(record).family) === "customer",
-      );
+    const customers = validateShopifyRecordBatch(
+      recordIds,
+      response.records,
+      "Shopify customer identity batch",
+    ).filter(
+      ({ record }) =>
+        asString(record.platform) === "shopify" &&
+        asString(shopifyRecordSourceMetadata(record).family) === "customer",
+    );
     const loadedAt = performance.now();
     const validCustomers: typeof customers = [];
     const quarantineByRecordId = new Map<string, RuntimeRow>();
