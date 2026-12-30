@@ -280,6 +280,78 @@ async function scheduleContinuation(params: {
   return { runId: asString(invoked.run?.id) || null, availableAt, alreadyAdmitted: false };
 }
 
+const LOOKUP_WINDOW_SIZE = 8;
+
+function lookupWindow(
+  ctx: JobScriptContext,
+  records: GmailRecord[],
+  input: BackfillInput,
+  seenLogicalEmails: Map<string, string>,
+) {
+  // Reserve identities in scan order before starting each read, including copies in this window.
+  const reads = [];
+  try {
+    for (const record of records) {
+      if (asInteger(record.timestamp, Number.NaN) < input.minimumTimestampMs) {
+        reads.push({ skip: "cutoff" } as const);
+        break;
+      }
+      const sourceRecordId = asString(record.id);
+      if (
+        asString(record.platform) !== "gmail" ||
+        !isMoonSleepGmailMessageSourceRecordId(sourceRecordId)
+      ) {
+        reads.push({ skip: "non_message" } as const);
+        continue;
+      }
+      if (isMoonSleepGmailDraftRecord(record)) {
+        reads.push({ skip: "draft" } as const);
+        continue;
+      }
+      const admission = moonSleepClaimsSourceAdmission(record, input.scope);
+      if (!admission) {
+        reads.push({ skip: "outside_scope" } as const);
+        continue;
+      }
+      let logicalEmail: MoonSleepClaimsLogicalEmail;
+      try {
+        logicalEmail = moonSleepClaimsLogicalEmail(record);
+      } catch (error) {
+        throw nonRetryable(
+          error instanceof Error ? error.message : "Claims logical email identity is invalid",
+        );
+      }
+      const priorEvidence = seenLogicalEmails.get(logicalEmail.logical_email_id);
+      if (priorEvidence !== undefined) {
+        if (priorEvidence !== logicalEmail.evidence_sha256) {
+          throw nonRetryable("one mailbox Gmail message has conflicting source evidence");
+        }
+        reads.push({ skip: "duplicate" } as const);
+        continue;
+      }
+      seenLogicalEmails.set(logicalEmail.logical_email_id, logicalEmail.evidence_sha256);
+      const relevance = {
+        source_record_id: sourceRecordId,
+        producer_id: MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_ID,
+        producer_version: MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION,
+        assertion_id: moonSleepClaimsRelevanceAssertionIdentity(logicalEmail.logical_email_id),
+      };
+      reads.push(
+        ctx.derivedRecords.lookup(relevance).then((classified) => ({
+          admission,
+          logicalEmail,
+          relevance,
+          classified,
+        })),
+      );
+    }
+  } catch (error) {
+    // A local conflict or synchronous failure must not preempt an earlier read or admission.
+    reads.push(Promise.reject(error));
+  }
+  return Promise.allSettled(reads);
+}
+
 export async function executeMoonSleepClaimsRelevanceBackfill(
   ctx: JobScriptContext,
 ): Promise<BackfillResult> {
@@ -287,20 +359,15 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
   const activeBefore = await activeBackfillRuns(ctx, input.classifierJobId);
   let capacity = Math.max(0, input.maxOutstanding - activeBefore);
   let examined = 0;
-  let nonMessageSkipped = 0;
-  let gmailDraftSkipped = 0;
-  let olderThanCutoffSkipped = 0;
-  let outsideClaimsScopeSkipped = 0;
+  const skipped = { non_message: 0, draft: 0, cutoff: 0, outside_scope: 0, duplicate: 0 };
   let partnerSenderDomainMatched = 0;
   let explicitThreadMatched = 0;
   let explicitSourceRecordMatched = 0;
   let alreadyClassified = 0;
   let alreadyAdmitted = 0;
-  let logicalDuplicatesSkipped = 0;
   let enqueued = 0;
   let records: GmailRecord[] = [];
   let nextScanCursor = input.scanCursor;
-  let cutoffReached = false;
   let latestAdmittedSourceRecordId: string | null = null;
   const seenLogicalEmails = new Map<string, string>();
 
@@ -317,128 +384,102 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
           }
         : {}),
     });
-    records = Array.isArray(listed.records) ? listed.records : [];
-    for (const record of records) {
-      if (capacity <= 0 || enqueued >= input.remainingEnqueueBudget) {
-        break;
-      }
-      examined += 1;
-      const recordTimestamp = asInteger(record.timestamp, Number.NaN);
-      const recordReceivedAt = asInteger(record.received_at, Number.NaN);
-      const sourceRecordId = asString(record.id);
-      if (Number.isFinite(recordTimestamp) && Number.isFinite(recordReceivedAt) && sourceRecordId) {
-        nextScanCursor = {
-          timestamp: recordTimestamp,
-          receivedAt: recordReceivedAt,
-          id: sourceRecordId,
-        };
-      }
-      if (Number.isFinite(recordTimestamp) && recordTimestamp < input.minimumTimestampMs) {
-        olderThanCutoffSkipped += 1;
-        cutoffReached = true;
-        break;
-      }
-      if (!sourceRecordId || asString(record.platform) !== "gmail") {
-        nonMessageSkipped += 1;
-        continue;
-      }
-      if (!isMoonSleepGmailMessageSourceRecordId(sourceRecordId)) {
-        nonMessageSkipped += 1;
-        continue;
-      }
-      if (isMoonSleepGmailDraftRecord(record)) {
-        gmailDraftSkipped += 1;
-        continue;
-      }
-      const admission = moonSleepClaimsSourceAdmission(record, input.scope);
-      if (!admission) {
-        outsideClaimsScopeSkipped += 1;
-        continue;
-      }
-      latestAdmittedSourceRecordId ||= sourceRecordId;
-      let logicalEmail: MoonSleepClaimsLogicalEmail;
-      try {
-        logicalEmail = moonSleepClaimsLogicalEmail(record);
-      } catch (error) {
-        throw nonRetryable(
-          error instanceof Error ? error.message : "Claims logical email identity is invalid",
-        );
-      }
-      const priorEvidence = seenLogicalEmails.get(logicalEmail.logical_email_id);
-      if (priorEvidence !== undefined) {
-        if (priorEvidence !== logicalEmail.evidence_sha256) {
-          throw nonRetryable("one mailbox Gmail message has conflicting source evidence");
+    records = Array.isArray(listed.records) ? listed.records.slice(0, input.pageSize) : [];
+    while (examined < records.length && capacity > 0 && enqueued < input.remainingEnqueueBudget) {
+      // Even if every read misses, every record in this window fits both admission limits.
+      const size = Math.min(LOOKUP_WINDOW_SIZE, capacity, input.remainingEnqueueBudget - enqueued);
+      const results = await lookupWindow(
+        ctx,
+        records.slice(examined, examined + size),
+        input,
+        seenLogicalEmails,
+      );
+      for (const result of results) {
+        if (result.status === "rejected") {
+          throw result.reason;
         }
-        logicalDuplicatesSkipped += 1;
-        continue;
-      }
-      seenLogicalEmails.set(logicalEmail.logical_email_id, logicalEmail.evidence_sha256);
-      if (admission.admission_basis === "partner_sender_domain") {
-        partnerSenderDomainMatched += 1;
-      } else if (admission.admission_basis === "explicit_thread") {
-        explicitThreadMatched += 1;
-      } else {
-        explicitSourceRecordMatched += 1;
-      }
-      const relevance = {
-        source_record_id: sourceRecordId,
-        producer_id: MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_ID,
-        producer_version: MOONSLEEP_CLAIMS_RELEVANCE_PRODUCER_VERSION,
-        assertion_id: moonSleepClaimsRelevanceAssertionIdentity(logicalEmail.logical_email_id),
-      };
-      if (await ctx.derivedRecords.lookup(relevance)) {
-        alreadyClassified += 1;
-        continue;
-      }
-      const childKey = classifierIdempotencyKey(logicalEmail.logical_email_id);
-      try {
-        await ctx.invoke("jobs.invoke", {
-          job_id: input.classifierJobId,
-          trigger_source: MOONSLEEP_CLAIMS_RELEVANCE_BACKFILL_TRIGGER,
-          input: classifierInput(admission, logicalEmail),
-          max_attempts: 4,
-          idempotency_key: childKey,
-        });
-      } catch (error) {
-        if (!isIdempotencyPayloadMismatch(error)) {
-          throw error;
+        const record = records[examined];
+        examined += 1;
+        const recordTimestamp = asInteger(record.timestamp, Number.NaN);
+        const recordReceivedAt = asInteger(record.received_at, Number.NaN);
+        const sourceRecordId = asString(record.id);
+        if (Number.isFinite(recordTimestamp) && Number.isFinite(recordReceivedAt) && sourceRecordId) {
+          nextScanCursor = {
+            timestamp: recordTimestamp,
+            receivedAt: recordReceivedAt,
+            id: sourceRecordId,
+          };
         }
-        // Another run already admitted this logical email's classifier run: an earlier attempt of
-        // this step, another pass, or another copy of the same message (the key names the logical
-        // email, not the copy). The classification is covered, whether it has landed yet or not;
-        // the scan moves on and never waits on that run.
-        if (await ctx.derivedRecords.lookup(relevance)) {
+        if ("skip" in result.value) {
+          skipped[result.value.skip] += 1;
+          continue;
+        }
+        latestAdmittedSourceRecordId ||= sourceRecordId;
+        const { admission, logicalEmail, relevance, classified } = result.value;
+        if (admission.admission_basis === "partner_sender_domain") {
+          partnerSenderDomainMatched += 1;
+        } else if (admission.admission_basis === "explicit_thread") {
+          explicitThreadMatched += 1;
+        } else {
+          explicitSourceRecordMatched += 1;
+        }
+        if (classified) {
           alreadyClassified += 1;
           continue;
         }
-        if (logicalEmail.identity_basis === "mailbox_gmail_message") {
-          // Covered only if the holder read this copy's evidence: two copies that disagree are the
-          // conflict a single page refuses above, wherever the page boundary falls.
-          const sameEvidence = await admittedEvidenceMatches({
-            ctx,
-            classifierJobId: input.classifierJobId,
-            idempotencyKey: childKey,
-            logicalEmail,
+        const childKey = classifierIdempotencyKey(logicalEmail.logical_email_id);
+        try {
+          await ctx.invoke("jobs.invoke", {
+            job_id: input.classifierJobId,
+            trigger_source: MOONSLEEP_CLAIMS_RELEVANCE_BACKFILL_TRIGGER,
+            input: classifierInput(admission, logicalEmail),
+            max_attempts: 4,
+            idempotency_key: childKey,
           });
-          if (sameEvidence === false) {
-            throw nonRetryable("one mailbox Gmail message has conflicting source evidence");
-          }
-          if (sameEvidence === null) {
+        } catch (error) {
+          if (!isIdempotencyPayloadMismatch(error)) {
             throw error;
           }
+          // Another run already admitted this logical email's classifier run: an earlier attempt of
+          // this step, another pass, or another copy of the same message (the key names the logical
+          // email, not the copy). The classification is covered, whether it has landed yet or not;
+          // the scan moves on and never waits on that run.
+          if (await ctx.derivedRecords.lookup(relevance)) {
+            alreadyClassified += 1;
+            continue;
+          }
+          if (logicalEmail.identity_basis === "mailbox_gmail_message") {
+            // Covered only if the holder read this copy's evidence: two copies that disagree are the
+            // conflict a single page refuses above, wherever the page boundary falls.
+            const sameEvidence = await admittedEvidenceMatches({
+              ctx,
+              classifierJobId: input.classifierJobId,
+              idempotencyKey: childKey,
+              logicalEmail,
+            });
+            if (sameEvidence === false) {
+              throw nonRetryable("one mailbox Gmail message has conflicting source evidence");
+            }
+            if (sameEvidence === null) {
+              throw error;
+            }
+          }
+          alreadyAdmitted += 1;
+          continue;
         }
-        alreadyAdmitted += 1;
-        continue;
+        enqueued += 1;
+        capacity -= 1;
       }
-      enqueued += 1;
-      capacity -= 1;
+      if (skipped.cutoff > 0) {
+        break;
+      }
     }
   }
 
   const remainingEnqueueBudget = input.remainingEnqueueBudget - enqueued;
   const exhaustedReturnedPage = records.length > 0 && examined >= records.length;
   const corpusPassComplete =
-    cutoffReached ||
+    skipped.cutoff > 0 ||
     (capacity > 0 &&
       (records.length === 0 || (exhaustedReturnedPage && records.length < input.pageSize)));
   const shouldContinue = remainingEnqueueBudget > 0 && !corpusPassComplete;
@@ -464,16 +505,16 @@ export async function executeMoonSleepClaimsRelevanceBackfill(
     minimum_timestamp_ms: input.minimumTimestampMs,
     next_scan_cursor: nextScanCursor,
     records_examined: examined,
-    non_message_skipped: nonMessageSkipped,
-    gmail_draft_skipped: gmailDraftSkipped,
-    older_than_cutoff_skipped: olderThanCutoffSkipped,
-    outside_claims_scope_skipped: outsideClaimsScopeSkipped,
+    non_message_skipped: skipped.non_message,
+    gmail_draft_skipped: skipped.draft,
+    older_than_cutoff_skipped: skipped.cutoff,
+    outside_claims_scope_skipped: skipped.outside_scope,
     partner_sender_domain_matched: partnerSenderDomainMatched,
     explicit_thread_matched: explicitThreadMatched,
     explicit_source_record_matched: explicitSourceRecordMatched,
     already_classified: alreadyClassified,
     already_admitted: alreadyAdmitted,
-    logical_duplicates_skipped: logicalDuplicatesSkipped,
+    logical_duplicates_skipped: skipped.duplicate,
     enqueued,
     active_before: activeBefore,
     capacity_before: Math.max(0, input.maxOutstanding - activeBefore),
