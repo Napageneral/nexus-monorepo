@@ -39,6 +39,7 @@ export class SessionStore {
     if (sqlitePath) {
       fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
       this.db = new DatabaseSync(sqlitePath);
+      this.db.exec("PRAGMA busy_timeout=1000;");
       this.db.exec("PRAGMA journal_mode=WAL;");
       this.db.exec("PRAGMA foreign_keys=ON;");
       this.db.exec(`
@@ -194,6 +195,10 @@ export class SessionStore {
     if (!session) {
       throw new Error("session_not_found");
     }
+    return this.insertRefreshToken(session, nowMs);
+  }
+
+  private insertRefreshToken(session: SessionRecord, nowMs: number): string {
     const refreshId = randomUUID();
     const secret = randomToken(24);
     const token = `rt_${refreshId}.${secret}`;
@@ -208,13 +213,16 @@ export class SessionStore {
       this.refreshIndex.set(refreshId, { sessionId: session.id, refreshId });
       return token;
     }
-    this.db
+    const { changes } = this.db
       .prepare(
         `INSERT INTO frontdoor_refresh_tokens (
            refresh_id, session_id, secret_hash, created_at_ms, expires_at_ms, revoked_at_ms
          ) VALUES (?, ?, ?, ?, ?, NULL)`,
       )
       .run(record.id, session.id, record.hash, record.createdAtMs, record.expiresAtMs);
+    if (changes !== 1) {
+      throw new Error("refresh_token_not_inserted");
+    }
     return token;
   }
 
@@ -222,42 +230,35 @@ export class SessionStore {
     session: SessionRecord;
     nextRefreshToken: string;
   } | null {
-    const verified = this.verifyRefreshToken(token, nowMs);
-    if (!verified) {
-      return null;
-    }
-    this.revokeRecord(verified.record, nowMs);
-    const nextRefreshToken = this.issueRefreshToken(verified.session.id, nowMs);
-    return {
-      session: verified.session,
-      nextRefreshToken,
-    };
+    return this.withRefreshTransaction(() => {
+      const session = this.consumeRefreshToken(token, nowMs);
+      if (!session) return null;
+      return { session, nextRefreshToken: this.insertRefreshToken(session, nowMs) };
+    });
   }
 
   revokeRefreshToken(token: string, nowMs = Date.now()): boolean {
-    const verified = this.verifyRefreshToken(token, nowMs);
-    if (!verified) {
-      return false;
+    return this.withRefreshTransaction(() => this.consumeRefreshToken(token, nowMs) !== null);
+  }
+
+  private withRefreshTransaction<T>(operation: () => T): T {
+    if (!this.db) return operation();
+
+    const previousPruneAtMs = this.lastPruneAtMs;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      // A refusal can still have cleaned up an expired session.
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.lastPruneAtMs = previousPruneAtMs;
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw error;
     }
-    this.revokeRecord(verified.record, nowMs);
-    return true;
   }
 
-  private revokeRecord(record: RefreshTokenRecord, nowMs: number): void {
-    record.revokedAtMs = nowMs;
-    this.db
-      ?.prepare(
-        `UPDATE frontdoor_refresh_tokens
-         SET revoked_at_ms = ?
-         WHERE refresh_id = ?`,
-      )
-      .run(nowMs, record.id);
-  }
-
-  private verifyRefreshToken(
-    token: string,
-    nowMs: number,
-  ): { session: SessionRecord; record: RefreshTokenRecord } | null {
+  private consumeRefreshToken(token: string, nowMs: number): SessionRecord | null {
     const [idPart, secret] = token.trim().split(".");
     if (!idPart?.startsWith("rt_") || !secret) {
       return null;
@@ -285,72 +286,28 @@ export class SessionStore {
       if (record.hash !== tokenHash(secret)) {
         return null;
       }
-      return { session, record };
+      record.revokedAtMs = nowMs;
+      return session;
     }
 
     this.pruneIfNeeded(nowMs);
     const row = this.db
+      .prepare("SELECT session_id FROM frontdoor_refresh_tokens WHERE refresh_id = ?")
+      .get(refreshId) as { session_id: string } | undefined;
+    if (!row) return null;
+
+    const session = this.getSession(row.session_id, nowMs);
+    if (!session) return null;
+
+    const { changes } = this.db
       .prepare(
-        `SELECT
-           r.refresh_id,
-           r.secret_hash,
-           r.created_at_ms AS refresh_created_at_ms,
-           r.expires_at_ms AS refresh_expires_at_ms,
-           r.revoked_at_ms AS refresh_revoked_at_ms,
-           s.session_id,
-           s.principal_json,
-           s.created_at_ms AS session_created_at_ms,
-           s.expires_at_ms AS session_expires_at_ms
-         FROM frontdoor_refresh_tokens r
-         JOIN frontdoor_sessions s ON s.session_id = r.session_id
-         WHERE r.refresh_id = ?`,
+        `UPDATE frontdoor_refresh_tokens
+         SET revoked_at_ms = ?
+         WHERE refresh_id = ? AND secret_hash = ?
+           AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
       )
-      .get(refreshId) as
-      | {
-          refresh_id: string;
-          secret_hash: string;
-          refresh_created_at_ms: number;
-          refresh_expires_at_ms: number;
-          refresh_revoked_at_ms: number | null;
-          session_id: string;
-          principal_json: string;
-          session_created_at_ms: number;
-          session_expires_at_ms: number;
-        }
-      | undefined;
-    if (!row) {
-      return null;
-    }
-    if (row.session_expires_at_ms <= nowMs) {
-      this.deleteSession(row.session_id);
-      return null;
-    }
-    if (row.refresh_expires_at_ms <= nowMs || row.refresh_revoked_at_ms !== null) {
-      return null;
-    }
-    if (row.secret_hash !== tokenHash(secret)) {
-      return null;
-    }
-    const principal = parseStoredPrincipal(row.principal_json);
-    if (principal === undefined) {
-      return null;
-    }
-    return {
-      session: {
-        id: row.session_id,
-        principal,
-        createdAtMs: row.session_created_at_ms,
-        expiresAtMs: row.session_expires_at_ms,
-        refreshTokens: new Map(),
-      },
-      record: {
-        id: row.refresh_id,
-        hash: row.secret_hash,
-        createdAtMs: row.refresh_created_at_ms,
-        expiresAtMs: row.refresh_expires_at_ms,
-        revokedAtMs: row.refresh_revoked_at_ms ?? undefined,
-      },
-    };
+      .run(nowMs, refreshId, tokenHash(secret), nowMs);
+    return changes === 1 ? session : null;
   }
 
   private pruneIfNeeded(nowMs: number): void {
