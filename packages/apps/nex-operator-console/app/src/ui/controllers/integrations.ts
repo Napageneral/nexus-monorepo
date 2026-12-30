@@ -400,12 +400,15 @@ export function loadIntegrations(state: IntegrationsState): Promise<void> {
       .finally(() => {
         const latest = refreshes.get(state);
         if (latest !== refresh) {
-          // A mutation can start the queued pass before this one finishes.
-          if (refresh.trailing && latest?.client === client) return latest.promise;
+          // A mutation can start a replacement pass before this one finishes.
+          if (latest?.client === client) return latest.promise;
           return;
         }
         refreshes.delete(state);
-        if (state.client !== client || !state.connected) return;
+        if (state.client !== client || !state.connected) {
+          if (state.client === client) state.integrationsLoading = false;
+          return;
+        }
         // Chain the follow-up so every overlapping caller waits for fresh data.
         if (refresh.trailing) return loadIntegrations(state);
         state.integrationsLoaded = true;
@@ -456,11 +459,11 @@ async function readIntegrations(client: IntegrationClient, current: () => boolea
 }
 
 // Writes retire any pre-write snapshot. A live-sync response already supplies
-// the new status, but an independently queued refresh still needs a full read.
+// the new status, but any cancelled refresh still needs a replacement read.
 function refreshAfterMutation(state: IntegrationsState, patched = false) {
   const active = refreshes.get(state);
   refreshes.delete(state);
-  if (patched && !active?.trailing) {
+  if (patched && !active) {
     state.integrationsLoading = false;
     return;
   }

@@ -231,12 +231,16 @@ describe("integrations controller", () => {
     const status = deferred<unknown>();
     const selected = connection("github", disabled.connectionId);
     const enabled = { configured: true, running: true, state: "running" };
+    let statusCalls = 0;
     const request = vi.fn(async (method: string) => {
       if (method === "adapters.connections.list") return { connections: [selected] };
       if (method === "adapter.connections.list") return { connections: [] };
       if (method === "adapters.connections.livesync.status") {
-        started.resolve();
-        return status.promise;
+        if (++statusCalls === 1) {
+          started.resolve();
+          return status.promise;
+        }
+        return { connectionId: selected.connectionId, live_sync: enabled };
       }
       return { connectionId: selected.connectionId, live_sync: enabled };
     });
@@ -256,7 +260,65 @@ describe("integrations controller", () => {
       "adapter.connections.list",
       "adapters.connections.livesync.status",
       "adapters.connections.livesync.enable",
+      "adapters.connections.list",
+      "adapter.connections.list",
+      "adapters.connections.livesync.status",
     ]);
+  });
+
+  it("replaces a single refresh started during a live-sync toggle so new connections are not dropped", async () => {
+    const toggleWrite = deferred<unknown>();
+    const staleList = deferred<unknown>();
+    const existing = connection("github", "a");
+    const added = connection("slack", "new");
+    const enabled = { configured: true, running: true, state: "running" };
+    let listCalls = 0;
+    const request = vi.fn(async (method: string, params?: { connectionId?: string }) => {
+      if (method === "adapters.connections.livesync.enable") return toggleWrite.promise;
+      if (method === "adapters.connections.list") {
+        if (++listCalls === 1) return staleList.promise;
+        return { connections: [existing, added] };
+      }
+      if (method === "adapter.connections.list") return { connections: [] };
+      if (method === "adapters.connections.livesync.status") {
+        return params?.connectionId === "a"
+          ? { connectionId: "a", live_sync: enabled }
+          : { connectionId: "new", live_sync: disabled.live_sync };
+      }
+      return {};
+    });
+    const state = makeState(request);
+    state.integrationsAdapters = [existing];
+    state.integrationsSelectedAdapter = selectionKey(existing);
+
+    const toggle = setIntegrationLivesync(state, "github", true);
+    // Single event refresh arrives while the toggle write is still in flight.
+    const eventRefresh = loadIntegrations(state);
+    toggleWrite.resolve({ connectionId: "a", live_sync: enabled });
+    await toggle;
+
+    // Fresh replacement refresh ran and loaded both the existing and newly connected adapters.
+    expect(state.integrationsAdapters.map((entry) => entry.connectionId)).toEqual(["a", "new"]);
+    expect(state.integrationsAdapters[0].live_sync).toEqual(enabled);
+    expect(state.integrationsLoading).toBe(false);
+
+    // Late resolution of the cancelled pre-toggle list must not drop the new connection.
+    staleList.resolve({ connections: [existing] });
+    await eventRefresh;
+    expect(state.integrationsAdapters.map((entry) => entry.connectionId)).toEqual(["a", "new"]);
+    expect(state.integrationsAdapters[0].live_sync).toEqual(enabled);
+  });
+
+  it("clears loading flag if the active client disconnects mid-refresh", async () => {
+    const pending = deferred<unknown>();
+    const request = vi.fn(() => pending.promise);
+    const state = makeState(request);
+    const run = loadIntegrations(state);
+    expect(state.integrationsLoading).toBe(true);
+    state.connected = false;
+    pending.resolve({ connections: [] });
+    await run;
+    expect(state.integrationsLoading).toBe(false);
   });
 
   it("keeps a queued refresh across a toggle and waits for its post-write inventory", async () => {
