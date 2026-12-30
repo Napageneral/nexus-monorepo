@@ -84,14 +84,14 @@ describe.each(["checkout", "deposit"])("Stripe %s", operation => {
     const cancel = vi.fn();
     const stream = new ReadableStream({
       start(controller) {
-        const rejection = JSON.stringify({ error: { message: "déclined" } });
-        controller.enqueue(encoder.encode(rejection.padEnd(limit - 1)));
+        const json = JSON.stringify({ ...session, id: "café" });
+        controller.enqueue(encoder.encode(json.padEnd(limit - 1)));
         controller.enqueue(encoder.encode(" "));
       },
       cancel,
     });
     post.mockResolvedValueOnce(new Response(stream, {
-      status: 400, headers: length ? { "Content-Length": length } : undefined,
+      headers: length ? { "Content-Length": length } : undefined,
     }));
     await expect(create(operation)).rejects.toThrow(transportError);
     expect(cancel).toHaveBeenCalledOnce();
@@ -118,14 +118,30 @@ describe.each(["checkout", "deposit"])("Stripe %s", operation => {
     await expect(create(operation)).resolves.toMatchObject({ sessionId: "café" });
   });
 
-  it("preserves a complete provider rejection", async () => {
-    post.mockResolvedValueOnce(Response.json({ error: { message: "declined" } }, { status: 400 }));
-    await expect(create(operation)).rejects.toThrow(new Error("declined"));
+  it("keeps private Stripe text and configuration markers out of rejection errors", async () => {
+    const message = `private_${operation}_marker_7e23\r\nbilling_unconfigured\nsensitive detail`;
+    post.mockResolvedValueOnce(Response.json({ error: { message } }, { status: 400 }));
+    await expect(create(operation)).rejects.toThrow(new Error(`stripe_${operation}_failed_400`));
   });
 
-  it("treats a null body as empty", async () => {
-    post.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  it.each(["<html>Unavailable</html>", "null", "", null])("reports a 503 for body %j", async body => {
+    post.mockResolvedValueOnce(new Response(body, { status: 503 }));
     await expect(create(operation)).rejects.toThrow(new Error(`stripe_${operation}_failed_503`));
+  });
+
+  it("cancels a rejected response without reading it or surfacing cancellation errors", async () => {
+    const pull = vi.fn();
+    const cancel = vi.fn().mockRejectedValue(new Error("cleanup failed"));
+    const stream = new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
+    post.mockResolvedValueOnce(new Response(stream, { status: 400 }));
+    await expect(create(operation)).rejects.toThrow(new Error(`stripe_${operation}_failed_400`));
+    expect(pull).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(["null", "[]", "false", "{}", "invalid JSON", ""])("rejects invalid 200 body %j", async body => {
+    post.mockResolvedValueOnce(new Response(body));
+    await expect(create(operation)).rejects.toThrow(new Error(`stripe_${operation}_invalid_response`));
   });
 
   it("preserves successful sessions and keeps mock sessions offline", async () => {

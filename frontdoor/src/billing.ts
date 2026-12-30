@@ -99,26 +99,21 @@ function checkoutSettings(params: { config: FrontdoorConfig; successUrl?: string
   return { provider, successUrl, cancelUrl };
 }
 
-function checkoutResponse(response: Response, raw: string, operation: "checkout" | "deposit"): CheckoutSessionResult {
-  let parsed: Record<string, unknown> = {};
+function checkoutResponse(raw: string, operation: "checkout" | "deposit"): CheckoutSessionResult {
+  const invalidResponse = `stripe_${operation}_invalid_response`;
+  let parsed: Record<string, unknown>;
   try {
-    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    parsed = JSON.parse(raw);
   } catch {
-    parsed = { raw };
+    throw new Error(invalidResponse);
   }
-  if (!response.ok) {
-    const errorMessage =
-      typeof parsed?.error === "object" &&
-      parsed.error &&
-      typeof (parsed.error as Record<string, unknown>).message === "string"
-        ? String((parsed.error as Record<string, unknown>).message)
-        : `stripe_${operation}_failed_${response.status}`;
-    throw new Error(errorMessage);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(invalidResponse);
   }
   const id = typeof parsed.id === "string" ? parsed.id : "";
   const url = typeof parsed.url === "string" ? parsed.url : "";
   if (!id || !url) {
-    throw new Error(`stripe_${operation}_invalid_response`);
+    throw new Error(invalidResponse);
   }
   const expiresAtMs =
     typeof parsed.expires_at === "number" && Number.isFinite(parsed.expires_at)
@@ -192,7 +187,7 @@ function stripeCheckout(config: FrontdoorConfig) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30_000);
     let response: Response;
-    let raw: string;
+    let raw: string | undefined;
     try {
       response = await fetch(`${stripeApiBase}/v1/checkout/sessions`, {
         method: "POST",
@@ -204,14 +199,18 @@ function stripeCheckout(config: FrontdoorConfig) {
         },
         body: body.toString(),
       });
-      raw = await readStripeResponse(response, controller.signal);
+      if (response.ok) raw = await readStripeResponse(response, controller.signal);
     } catch (cause) {
       const reason = controller.signal.aborted ? "timeout" : "transport";
       throw new Error(`stripe_${operation}_${reason}_indeterminate`, { cause });
     } finally {
       clearTimeout(timer);
     }
-    return checkoutResponse(response, raw, operation);
+    if (raw === undefined) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`stripe_${operation}_failed_${response.status}`);
+    }
+    return checkoutResponse(raw, operation);
   };
 }
 export async function createCheckoutSession(params: {
