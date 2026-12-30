@@ -67,7 +67,7 @@ type stagedBackfillManifest struct {
 type stagedChunkWriter struct {
 	stageDir     string
 	chunkSize    int
-	chunkIndex   int
+	attemptID    string
 	currentFile  *os.File
 	currentEnc   *json.Encoder
 	currentChunk *stagedBackfillChunk
@@ -196,7 +196,10 @@ func adapterConfig() nexadapter.DefineAdapterConfig[struct{}] {
 				return eveMonitor(ctx.Context, ctx.ConnectionID, emit)
 			},
 			Backfill: func(ctx nexadapter.AdapterContext[struct{}], since time.Time, emit nexadapter.EmitFunc) error {
-				return eveBackfill(ctx.Context, ctx.ConnectionID, since, emit)
+				return eveBackfill(ctx.Context, ctx.ConnectionID, since, func(record nexadapter.AdapterInboundRecord) error {
+					emit(record)
+					return nil
+				})
 			},
 		},
 		Setup: nexadapter.SetupHandlers[struct{}]{
@@ -528,17 +531,24 @@ func (w *stagedChunkWriter) openChunk() error {
 	if w.currentFile != nil {
 		return nil
 	}
-	chunkPath := filepath.Join(w.stageDir, fmt.Sprintf("chunk-%05d.jsonl", w.chunkIndex))
-	file, err := os.Create(chunkPath)
+	if w.attemptID == "" {
+		var id [12]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return err
+		}
+		w.attemptID = fmt.Sprintf("%x", id)
+	}
+	name := fmt.Sprintf("chunk-%s-%05d.jsonl", w.attemptID, len(w.manifest.Chunks))
+	chunkPath := filepath.Join(w.stageDir, name)
+	file, err := os.OpenFile(chunkPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	w.currentFile = file
 	w.currentEnc = json.NewEncoder(file)
-	w.currentChunk = &stagedBackfillChunk{
-		Path: chunkPath,
-	}
-	w.chunkIndex++
+	// Track ownership as soon as create succeeds, even if the first encode fails.
+	w.manifest.Chunks = append(w.manifest.Chunks, stagedBackfillChunk{Path: chunkPath})
+	w.currentChunk = &w.manifest.Chunks[len(w.manifest.Chunks)-1]
 	return nil
 }
 
@@ -552,17 +562,14 @@ func extractRecordProgress(record nexadapter.AdapterInboundRecord) (string, *int
 }
 
 func (w *stagedChunkWriter) closeChunk() error {
-	if w.currentFile == nil || w.currentChunk == nil {
+	if w.currentFile == nil {
 		return nil
 	}
-	if err := w.currentFile.Close(); err != nil {
-		return err
-	}
-	w.manifest.Chunks = append(w.manifest.Chunks, *w.currentChunk)
+	err := w.currentFile.Close()
 	w.currentFile = nil
 	w.currentEnc = nil
 	w.currentChunk = nil
-	return nil
+	return err
 }
 
 func (w *stagedChunkWriter) write(record nexadapter.AdapterInboundRecord) error {
@@ -595,7 +602,27 @@ func (w *stagedChunkWriter) write(record nexadapter.AdapterInboundRecord) error 
 	return nil
 }
 
-func (w *stagedChunkWriter) finish() (*stagedBackfillManifest, error) {
+type backfillEmitter func(nexadapter.AdapterInboundRecord) error
+
+func (w *stagedChunkWriter) stage(ctx context.Context, produce func(backfillEmitter) error) (result any, err error) {
+	defer func() {
+		if result != nil {
+			return
+		}
+		err = errors.Join(err, w.closeChunk())
+		for _, chunk := range w.manifest.Chunks {
+			if removeErr := os.Remove(chunk.Path); removeErr != nil {
+				err = errors.Join(err, removeErr)
+			}
+		}
+	}()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := produce(w.write); err != nil {
+		return nil, err
+	}
 	if err := w.closeChunk(); err != nil {
 		return nil, err
 	}
@@ -603,14 +630,14 @@ func (w *stagedChunkWriter) finish() (*stagedBackfillManifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := publishStagedManifest(w.manifest.ManifestPath, raw); err != nil {
+	if err := publishStagedManifest(ctx, w.manifest.ManifestPath, raw); err != nil {
 		return nil, err
 	}
 	return &w.manifest, nil
 }
 
 // Publish only a complete manifest, even when the caller reuses a stage directory.
-func publishStagedManifest(path string, raw []byte) error {
+func publishStagedManifest(ctx context.Context, path string, raw []byte) error {
 	// Preserve the creation mask and never widen a private manifest on replacement.
 	mode := os.FileMode(0o644)
 	if info, err := os.Lstat(path); err == nil {
@@ -629,6 +656,9 @@ func publishStagedManifest(path string, raw []byte) error {
 	}
 	_, writeErr := file.Write(raw)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err := ctx.Err(); err != nil {
 		return errors.Join(err, os.Remove(tmp))
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -674,30 +704,12 @@ func eveStageBackfill(ctx context.Context, connectionID string, payload map[stri
 	}
 
 	writer := newStagedChunkWriter(stageDir)
-	var stageErr error
-	err = eveBackfill(ctx, connectionID, since, func(record any) {
-		if stageErr != nil {
-			return
-		}
-		inbound, ok := record.(nexadapter.AdapterInboundRecord)
-		if !ok {
-			stageErr = fmt.Errorf("unexpected staged record type %T", record)
-			return
-		}
-		if err := writer.write(inbound); err != nil {
-			stageErr = err
-		}
+	return writer.stage(ctx, func(emit backfillEmitter) error {
+		return eveBackfill(ctx, connectionID, since, emit)
 	})
-	if err != nil {
-		return nil, err
-	}
-	if stageErr != nil {
-		return nil, stageErr
-	}
-	return writer.finish()
 }
 
-func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit nexadapter.EmitFunc) error {
+func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit backfillEmitter) error {
 	warehouseDB, err := openWarehouse()
 	if err != nil {
 		return err
@@ -749,11 +761,9 @@ func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit
 	for _, stream := range streams {
 		var lastID int64
 		for {
-			select {
-			case <-ctx.Done():
+			if err := ctx.Err(); err != nil {
 				nexadapter.LogInfo("backfill cancelled after %d events", totalEmitted)
-				return nil
-			default:
+				return err
 			}
 
 			events, newLastID, err := stream.query(warehouseDB, since, lastID, warehouseBatchSize, meIdentifier)
@@ -764,7 +774,9 @@ func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit
 				break
 			}
 			for _, event := range events {
-				emit(bindConnection(event, connectionID))
+				if err := emit(bindConnection(event, connectionID)); err != nil {
+					return err
+				}
 			}
 			totalEmitted += len(events)
 			lastID = newLastID
@@ -773,7 +785,7 @@ func eveBackfill(ctx context.Context, connectionID string, since time.Time, emit
 	}
 
 	nexadapter.LogInfo("backfill complete: %d events emitted", totalEmitted)
-	return nil
+	return ctx.Err()
 }
 
 // ---------- Health ----------
