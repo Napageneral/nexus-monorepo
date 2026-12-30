@@ -781,6 +781,73 @@ test("collections page by number with the original filters; other shipments' row
   );
 });
 
+function injectPage(fake: FakeFlexport, path: string, data: unknown[], next?: string | null) {
+  fake.inject({ path, status: 200, body: { data: { data, next } } });
+}
+
+test("required collections reject a broken second page instead of returning a prefix", async () => {
+  await withFake(async (fake, dir) => {
+    const client = clientFor(fake, dir);
+    const unreadable = (error: unknown) => error instanceof FlexportError && error.unreadable;
+    for (const path of ["/shipments", "/documents"]) {
+      const read = () => path === "/shipments" ? client.listShipments() : client.bundle("1234567");
+      injectPage(fake, path, [{ id: 1 }], "?page=2");
+      injectPage(fake, path, [], "?page=3");
+      await assert.rejects(read(), unreadable);
+
+      for (const invalid of [null, "bad", 42, false, []]) {
+        injectPage(fake, path, [{ id: 1 }], "?page=2");
+        injectPage(fake, path, [{ id: 2 }, invalid], null);
+        await assert.rejects(read(), unreadable);
+      }
+    }
+  });
+});
+
+test("a broken second page leaves optional events and container legs null", async () => {
+  await withFake(async (fake, dir) => {
+    const client = clientFor(fake, dir);
+    for (const page of [{ data: [], next: "?page=3" }, { data: [null], next: null }]) {
+      injectPage(fake, "/events", [{ id: "E1", data: { shipment: { id: 1234567 } } }], "?page=2");
+      injectPage(fake, "/events", page.data, page.next);
+      injectPage(fake, "/ocean/shipment_container_legs", [{ id: 311, leg: { id: 21 } }], "?page=2");
+      injectPage(fake, "/ocean/shipment_container_legs", page.data, page.next);
+      const bundle = await client.bundle("1234567");
+      assert.equal(bundle.events, null);
+      assert.equal(bundle.container_legs, null);
+      assert.deepEqual(bundle.documents.map((row) => row.id), ["D1", "D3"]);
+    }
+  });
+});
+
+test("terminal empty pages preserve all rows including cross-page overlap", async () => {
+  await withFake(async (fake, dir) => {
+    const client = clientFor(fake, dir);
+    for (const next of [null, undefined, ""]) {
+      injectPage(fake, "/shipments", [{ id: 1 }], "?page=2");
+      injectPage(fake, "/shipments", [{ id: 1 }, { id: 2 }], "?page=3");
+      injectPage(fake, "/shipments", [], next);
+      assert.deepEqual(await client.listShipments(), [{ id: 1 }, { id: 1 }, { id: 2 }]);
+    }
+  });
+});
+
+test("a shipment limit stops pagination after validating the whole fetched page", async () => {
+  await withFake(async (fake, dir) => {
+    const client = clientFor(fake, dir);
+    injectPage(fake, "/shipments", [{ id: 1 }], "?page=99");
+    injectPage(fake, "/shipments", [{ id: 2 }, { id: 3 }], "?page=100");
+    assert.deepEqual(await client.listShipments(2), [{ id: 1 }, { id: 2 }]);
+    assert.deepEqual(fake.apiRequests().map((request) => request.query), [
+      { sort: "updated_at", direction: "desc", per: "100", page: "1" },
+      { sort: "updated_at", direction: "desc", per: "100", page: "2" },
+    ]);
+
+    injectPage(fake, "/shipments", [{ id: 1 }, null], null);
+    await assert.rejects(client.listShipments(1), { name: "FlexportError", unreadable: true });
+  });
+});
+
 test("0.1.2: container legs are read per leg and events by shipment, each in a stable order", async () => {
   await withFake(
     async (fake, dir) => {
