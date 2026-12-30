@@ -34,6 +34,7 @@ const LINKEDIN_API_TIMEOUT_MS = 30_000;
 const LINKEDIN_UPLOAD_TIMEOUT_MS = 120_000;
 const LINKEDIN_API_MAX_BYTES = 4 * 1024 * 1024;
 const LINKEDIN_ERROR_MAX_BYTES = 8 * 1024;
+const LINKEDIN_IMAGE_MAX_BYTES = 16 * 1024 * 1024;
 const LINKEDIN_IMAGE_READY_ATTEMPTS = 10;
 const LINKEDIN_IMAGE_READY_DELAY_MS = 1000;
 
@@ -320,14 +321,14 @@ async function requestLinkedIn(
   return { response, data: await parseResponseBody(response, LINKEDIN_API_MAX_BYTES) };
 }
 
-async function uploadBinary(uploadUrl: string, body: Uint8Array, mimeType: string): Promise<void> {
+async function uploadBinary(uploadUrl: string, body: Buffer<ArrayBuffer>, mimeType: string): Promise<void> {
   const response = await fetch(uploadUrl, {
     method: "PUT",
     signal: AbortSignal.timeout(LINKEDIN_UPLOAD_TIMEOUT_MS),
     headers: {
       "Content-Type": mimeType,
     },
-    body: Buffer.from(body),
+    body,
   });
   if (!response.ok) {
     throw await linkedInError(response, "LinkedIn image upload");
@@ -490,6 +491,35 @@ async function waitForImageAvailable(client: LinkedInClient, imageUrn: string): 
   throw new Error(`LinkedIn image ${imageUrn} did not become AVAILABLE in time`);
 }
 
+async function readLocalImage(absolutePath: string): Promise<Buffer<ArrayBuffer>> {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const file = await fs.open(absolutePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) {
+      throw new Error("LinkedIn image must be a regular file");
+    }
+    if (stat.size > LINKEDIN_IMAGE_MAX_BYTES) {
+      throw new Error(`LinkedIn image exceeds ${LINKEDIN_IMAGE_MAX_BYTES} bytes`);
+    }
+
+    // Probe one byte past the observed size so a growing file is never silently truncated.
+    const buffer = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, null);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== stat.size) {
+      throw new Error("LinkedIn image size changed while reading");
+    }
+    return buffer.subarray(0, offset);
+  } finally {
+    await file.close();
+  }
+}
+
 async function ensureImageUrn(client: LinkedInClient, args: {
   organizationUrn: string;
   imagePath?: string;
@@ -503,7 +533,7 @@ async function ensureImageUrn(client: LinkedInClient, args: {
   }
 
   const absolutePath = path.resolve(args.imagePath);
-  const body = await fs.readFile(absolutePath);
+  const body = await readLocalImage(absolutePath);
   const mimeType = mimeTypeForPath(absolutePath);
   const { data } = await requestLinkedIn(client, "/images", {
     method: "POST",
