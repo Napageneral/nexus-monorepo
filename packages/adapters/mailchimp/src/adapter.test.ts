@@ -20,6 +20,7 @@ const client = {
   runtimeConfig: {},
 };
 
+const campaignTime = "2026-08-14T12:00:00Z";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS);
 
@@ -148,7 +149,7 @@ describe("Mailchimp read-only evidence adapter", () => {
     const expectedHash = __test__.normalizedEmailHash(" Customer@Example.com ");
     const record = __test__.marketingRecipientRecord(
       client,
-      { id: "campaign-1", send_time: "2026-08-14T12:00:00Z", settings: { subject_line: "Order update" } },
+      { id: "campaign-1", send_time: campaignTime, settings: { subject_line: "Order update" } },
       { email_id: "recipient-1", email_address: "Customer@Example.com", activity: [{ action: "sent" }] },
     );
 
@@ -159,7 +160,7 @@ describe("Mailchimp read-only evidence adapter", () => {
   });
 
   it("keeps a reported delivery on its own recipient without certifying either campaign endpoint", () => {
-    const summary = { id: "campaign", delivery_status: { status: "delivered" } };
+    const summary = { id: "campaign", send_time: campaignTime, delivery_status: { status: "delivered" } };
     const reported = { action: "delivered", provider_receipt_id: "r1", step_id: "step-1" };
     const first = { email_id: "a", email_address: "a@example.com", activity: [reported] };
     const second = { email_id: "b", email_address: "b@example.com", activity: [{ action: "sent" }] };
@@ -176,7 +177,7 @@ describe("Mailchimp read-only evidence adapter", () => {
     // cannot establish delivery for another endpoint, message, account or step.
     for (const record of [
       __test__.marketingRecipientRecord(client, summary, { ...second, activity: [reported] }),
-      __test__.marketingRecipientRecord(client, { id: "other" }, first),
+      __test__.marketingRecipientRecord(client, { id: "other", send_time: campaignTime }, first),
       __test__.marketingRecipientRecord({ ...client, connectionId: "other" }, summary, first),
       __test__.marketingRecipientRecord(client, summary, { ...first, activity: [{ ...reported, step_id: "step-2" }] }),
     ]) {
@@ -196,7 +197,7 @@ describe("Mailchimp read-only evidence adapter", () => {
     [["sent", "bounce", "open"], "verified_not_delivered"],
     [["sent", "rejected"], "verified_not_delivered"],
   ] as const)("classifies Marketing actions %j independently of event order", (actions, expected) => {
-    const summary = { id: "c1", delivery_status: { status: "delivered" } };
+    const summary = { id: "c1", send_time: campaignTime, delivery_status: { status: "delivered" } };
     const events = actions.map((action) => ({ action }));
     for (const activity of [events, [...events].reverse()]) {
       const record = __test__.marketingRecipientRecord(client, summary, { email_id: "r1", activity });
@@ -206,10 +207,20 @@ describe("Mailchimp read-only evidence adapter", () => {
     }
   });
 
+  it("uses creation time for both campaign and recipient when send time is absent", async () => {
+    const created = { id: "created", create_time: campaignTime };
+    const sent = { id: "sent", send_time: "2026-08-14T13:00:00Z" };
+    const fetchFn = async () => Response.json({ campaigns: [sent, created] });
+    await expect(__test__.listAllCampaigns({ ...client, fetchFn }, daysAgo(1))).resolves.toEqual([created, sent]);
+    expect(__test__.marketingCampaignRecord(client, created, {}).payload.timestamp).toBe(Date.parse(campaignTime));
+    expect(__test__.marketingRecipientRecord(client, created, { email_id: "r1" }).payload.timestamp)
+      .toBe(Date.parse(campaignTime));
+  });
+
   it("stores campaign content once instead of repeating it for every recipient", () => {
     const record = __test__.marketingCampaignRecord(
       client,
-      { id: "campaign-1", send_time: "2026-08-14T12:00:00Z", settings: { subject_line: "Order update" } },
+      { id: "campaign-1", send_time: campaignTime, settings: { subject_line: "Order update" } },
       { plain_text: "Your order is still moving." },
     );
     expect(record.payload.external_record_id).toContain("marketing-campaign:campaign-1");
@@ -345,7 +356,7 @@ describe("Mailchimp read-only evidence adapter", () => {
   ])("retains bodyless Transactional %s evidence under the same native and export identity", (state, expected) => {
     const email = "customer@example.com";
     const native = __test__.transactionalRecord(client, { _id: "m1", email, state, ts: 100 });
-    const row = { "Message ID": "m1", "Email Address": email, Status: state };
+    const row = { "Message ID": "m1", "Email Address": email, Date: "1970-01-01 00:01:40", Status: state };
     const hash = __test__.normalizedEmailHash(email);
     const exported = __test__.transactionalExportRecord(client, row, __test__.transactionalExportMessageRef(row, hash, 0));
     for (const record of [native, exported]) {
@@ -355,15 +366,15 @@ describe("Mailchimp read-only evidence adapter", () => {
       });
     }
     expect(native.payload.payload).toEqual({ provider_message: { _id: "m1", state, ts: 100 } });
-    expect(exported.payload.payload).toEqual({ provider_export_row: { "Message ID": "m1", Status: state } });
+    expect(exported.payload.payload).toEqual({ provider_export_row: { "Message ID": "m1", Date: row.Date, Status: state } });
   });
 
   it("does not treat fallback or correlated IDs as Transactional delivery proof", () => {
     for (const record of [
       __test__.transactionalRecord(client, { email: "a@example.com", state: "delivered", ts: 100 }),
       __test__.transactionalRecord(client, { _id: "m1", state: "delivered", ts: 100 }),
-      __test__.transactionalExportRecord(client, { status: "delivered" }, "m1"),
-      __test__.transactionalExportRecord(client, { status: "delivered", email: "b@example.com" }, "m1"),
+      __test__.transactionalExportRecord(client, { date: "1970-01-01 00:01:40", status: "delivered" }, "m1"),
+      __test__.transactionalExportRecord(client, { date: "1970-01-01 00:01:40", status: "delivered", email: "b@example.com" }, "m1"),
     ]) {
       expect(record.payload.metadata?.delivery_state).toBe("uncertain");
     }
@@ -556,6 +567,47 @@ describe("bounded activity exports", () => {
     const receipt = receipts(stubbed.stateDir)[0];
     expect(receipt).toMatchObject({ result: "failed", total_emitted_count: 0 });
     expect(JSON.stringify(receipt)).not.toContain("@example.com");
+  });
+
+  it.each([
+    ["blank date", ",private-marker,sent", "invalid timestamp"],
+    ["junk date", "private-marker,Second,sent", "invalid timestamp"],
+    ["missing cell", "2020-01-01 13:00:00,private-marker", "invalid CSV row"],
+    ["extra cell", "2020-01-01 13:00:00,Second,sent,private-marker", "invalid CSV row"],
+  ] as const)("rejects %s after a good row and replays the corrected export deterministically", async (_, badRow, reason) => {
+    let second: string = badRow;
+    const { client } = await withArchive(() => {
+      const csv = `Date,Subject,Status\n2020-01-01 12:00:00,First,sent\n${second}\n`;
+      return new Response(zipSync({ "activity.csv": strToU8(csv) }));
+    });
+    const emit = vi.fn();
+    const emittedIds = new Set<string>();
+    const failure = await __test__.exportTransactionalHistory(client, since, to, emit, {
+      emittedIds, coverage: { minimumRows: 2, reason: "search_cap" },
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ message: `Mailchimp Transactional export has an ${reason}` });
+    expect(JSON.stringify(failure)).not.toContain("private-marker");
+    expect(emit).not.toHaveBeenCalled();
+    expect(emittedIds.size).toBe(0);
+
+    second = "2020-01-01 13:00:00,Second,sent";
+    const stats = await __test__.exportTransactionalHistory(client, since, to, emit, { emittedIds });
+    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emittedIds.size).toBe(2);
+    const replay = vi.fn();
+    await expect(__test__.exportTransactionalHistory(client, since, to, replay)).resolves.toEqual(stats);
+    expect(replay.mock.calls).toEqual(emit.mock.calls);
+  });
+
+  it("reads lower-case date as UTC unless an explicit offset is supplied", async () => {
+    const csv = "date,subject\n2020-01-01 12:00:00,UTC\n2020-01-01T07:00:00-05:00,Offset\n";
+    const { client } = await withArchive(() => new Response(zipSync({ "activity.csv": strToU8(csv) })));
+    const times: number[] = [];
+    const stats = await __test__.exportTransactionalHistory(client, since, to, (record) => {
+      times.push(record.payload.timestamp);
+    });
+    expect(times).toEqual([at.getTime(), at.getTime()]);
+    expect(stats).toMatchObject({ oldestRowAt: at.toISOString(), newestRowAt: at.toISOString() });
   });
 
   it("does not publish records or reserve ids on inadequate coverage, and reuses the export on retry", async () => {
@@ -1169,6 +1221,37 @@ describe("Transactional search continuity", () => {
     }]);
   });
 
+  it.each([
+    { id: "mail", send_time: "", create_time: campaignTime },
+    { id: "mail", send_time: " ", create_time: campaignTime },
+  ])("falls back to create_time when send_time is blank (%j)", async (row) => {
+    const page = { campaigns: [row] };
+    await expect(__test__.listAllCampaigns({ ...client, fetchFn: async () => Response.json(page) }, daysAgo(1)))
+      .resolves.toEqual(page.campaigns);
+  });
+
+  it.each([
+    { id: "private-marker" },
+    { id: "mail", send_time: "", create_time: " " },
+    { id: "mail", send_time: "private-marker", create_time: campaignTime },
+    { id: "mail", create_time: "private-marker" },
+  ])("rejects a single invalid campaign before merging or advancing the monitor (%j)", async (row) => {
+    const { monitored, stateDir, last, emit, run } = await searchWindow("monitor");
+    const page = { campaigns: [row] };
+    const error = { message: "Mailchimp invalid campaign timestamp" };
+    await expect(__test__.listAllCampaigns({ ...client, fetchFn: async () => Response.json(page) }, last))
+      .rejects.toMatchObject(error);
+    monitored.fetchFn.mockResolvedValueOnce(Response.json([message(1, daysAgo(0.5))]))
+      .mockResolvedValueOnce(Response.json(page));
+    await expect(run()).rejects.toMatchObject(error);
+    expect(emit).not.toHaveBeenCalled();
+    expect(monitored.emitCheckpoint).not.toHaveBeenCalled();
+    expect(__test__.readMonitorCursor(monitored)).toEqual(last);
+    const history = receipts(stateDir);
+    expect(history).toMatchObject([{ result: "failed", total_emitted_count: 0 }]);
+    expect(JSON.stringify(history)).not.toContain("private-marker");
+  });
+
   const invalidMessage = "Mailchimp Transactional search returned an invalid message";
 
   it("rejects NaN before projecting a search record", () => {
@@ -1277,19 +1360,20 @@ describe("bounded provider JSON", () => {
     [200, undefined], [200, "1"], [500, undefined], [500, "1"],
   ] as const)("HTTP %i with Content-Length %s", (status, length) => {
     it("accepts exactly 16 MiB and applies the normal status rules", async () => {
-      const page = { campaigns: [{ id: "🌙" }] };
+      const page = { campaigns: [{ id: "🌙", send_time: campaignTime }] };
+      const retry = { campaigns: [{ id: "retry", send_time: campaignTime }] };
       const { response, cancel } = boundaryResponse(page, status, length, false);
       const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(response)
-        .mockResolvedValueOnce(Response.json({ campaigns: [{ id: "retry" }] }));
+        .mockResolvedValueOnce(Response.json(retry));
       await expect(__test__.listAllCampaigns({ ...client, fetchFn }, daysAgo(1)))
-        .resolves.toEqual(status === 200 ? page.campaigns : [{ id: "retry" }]);
+        .resolves.toEqual(status === 200 ? page.campaigns : retry.campaigns);
       expect(fetchFn).toHaveBeenCalledTimes(status === 200 ? 1 : 2);
       expect(cancel).not.toHaveBeenCalled();
       expect(response.body!.locked).toBe(false);
     });
 
     it("cancels at the first excess byte without a retry or provider details", async () => {
-      const page = { campaigns: [{ id: "🌙" }], detail: `private body ${client.marketingApiKey}` };
+      const page = { campaigns: [{ id: "🌙", send_time: campaignTime }], detail: `private body ${client.marketingApiKey}` };
       const { response, pull, cancel } = boundaryResponse(page, status, length, true);
       const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(response)
         .mockResolvedValue(Response.json({ campaigns: [] }));
@@ -1303,7 +1387,7 @@ describe("bounded provider JSON", () => {
   });
 
   it("decodes split JSON and multibyte UTF-8 despite an inflated length hint", async () => {
-    const page = { campaigns: [{ id: "café 🌙" }] };
+    const page = { campaigns: [{ id: "café 🌙", send_time: campaignTime }] };
     const fetchFn = async () => new Response(new ReadableStream({
       start(controller) {
         for (const byte of strToU8(JSON.stringify(page))) controller.enqueue(Uint8Array.of(byte));
@@ -1409,7 +1493,7 @@ describe("provider deadlines and marketing progress", () => {
     }) };
     const emitted: string[] = [];
     await __test__.emitCampaignActivity(paged, "mail", { remaining: 1 }, (activity) => {
-      const record = __test__.marketingRecipientRecord(client, { id: " mail " }, activity);
+      const record = __test__.marketingRecipientRecord(client, { id: " mail ", send_time: campaignTime }, activity);
       emitted.push(record.payload.external_record_id);
       expect(JSON.stringify(record)).not.toContain("Customer@Example.com");
     });
