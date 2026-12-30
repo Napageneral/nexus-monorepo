@@ -21,6 +21,31 @@ export type AdapterCheckpoint = {
 
 export type AdapterCheckpointLine = AdapterCheckpoint & { nex: typeof ADAPTER_CHECKPOINT_LINE_KIND };
 
+// z.json() validates the contents, but can normalize custom prototypes, skip __proto__
+// and discard extra array properties. Check the original containers before Zod copies them.
+function hasPlainContainers(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value !== "object") return true;
+  if (ancestors.has(value)) return false;
+
+  const prototype = Object.getPrototypeOf(value);
+  const array = Array.isArray(value);
+  if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
+    return false;
+  }
+
+  const keys = Reflect.ownKeys(value);
+  if (array && keys.length !== value.length + 1) return false; // indices plus length
+  ancestors.add(value);
+  for (const key of keys) {
+    if (array && key === "length") continue;
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (key === "__proto__" || !field?.enumerable || !("value" in field)) return false;
+    if (!hasPlainContainers(field.value, ancestors)) return false;
+  }
+  ancestors.delete(value);
+  return true;
+}
+
 function checkpointFields() {
   return {
     scope: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u),
@@ -31,7 +56,7 @@ function checkpointFields() {
       .refine((value) => ![...value].some((ch) => (ch.codePointAt(0) ?? 0) < 0x20 || ch === "\u007f"), {
         message: "checkpoint key must be printable",
       }),
-    value: z.unknown().refine((value) => value !== undefined, { message: "checkpoint requires a value" }),
+    value: z.custom(hasPlainContainers, "checkpoint requires plain JSON containers").pipe(z.json()),
     expected_version: z.number().int().nonnegative().optional(),
   };
 }
