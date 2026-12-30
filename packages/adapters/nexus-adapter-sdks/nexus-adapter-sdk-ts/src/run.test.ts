@@ -118,9 +118,41 @@ describe("runAdapter record output", () => {
     } else {
       stdout.destroy(event === "error" ? new Error("EPIPE") : undefined);
     }
-    expect(await code).toBe(event === "abort" ? 0 : 1);
+    expect(await code).toBe(1);
     expect(advanced).toBe(false);
     expect(stderr.read()).not.toContain("backfill completed");
+    expect(process.listeners("SIGTERM")).toEqual(before);
+    expectCleanup(stdout, signal);
+    stdout.destroy();
+  });
+
+  it("exits 0 when a blocked monitor write is interrupted by SIGTERM", async () => {
+    const stdout = new PassThrough({ highWaterMark: 1 });
+    const stderr = captureStream();
+    const before = process.listeners("SIGTERM");
+    let signal!: AbortSignal;
+    let advanced = false;
+    const code = runAdapter({
+      operations: {
+        "adapter.monitor.start": async (ctx, _args, emit) => {
+          signal = ctx.signal;
+          await emit.async!(rows[0]!);
+          advanced = true;
+        },
+      },
+    }, {
+      argv: ["node", "adapter", "adapter.monitor.start", "--connection", "a"],
+      stdout: stdout as NodeJS.WriteStream,
+      stderr: stderr.stream,
+      requireRuntimeContext: false,
+      patchConsole: false,
+      installSignalHandlers: true,
+    });
+    expect(stdout.listenerCount("drain")).toBe(1);
+    const stop = process.listeners("SIGTERM").find((listener) => !before.includes(listener))!;
+    stop("SIGTERM");
+    expect(await code).toBe(0);
+    expect(advanced).toBe(false);
     expect(process.listeners("SIGTERM")).toEqual(before);
     expectCleanup(stdout, signal);
     stdout.destroy();

@@ -287,7 +287,7 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
       }
     }
   } catch (err) {
-    if (err === shutdown) return 0;
+    if (err === shutdown && command === "adapter.monitor.start") return 0;
     log.error("%s", errorToString(err));
     return 1;
   } finally {
