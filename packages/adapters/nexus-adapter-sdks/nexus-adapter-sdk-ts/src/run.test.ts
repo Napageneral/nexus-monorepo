@@ -1,8 +1,12 @@
+import { getEventListeners } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { newRecord } from "./event.js";
+import { AdapterInboundRecordSchema } from "./protocol.js";
 import { handleStream } from "./stream.js";
 import { runAdapter, type AdapterDefinition, type AdapterMethodInvokeRequest } from "./run.js";
 
@@ -41,6 +45,114 @@ describe("handleStream", () => {
       expect(status).toMatchObject({ type: "error", error: expect.stringContaining("failed to parse event") });
     }
     expect(tokens).toEqual(["next"]);
+  });
+});
+
+describe("runAdapter record output", () => {
+  const rows = ["one", "two", "three"].map((id) => newRecord("test", id).build());
+
+  function run(
+    stdout: Writable,
+    handler: NonNullable<AdapterDefinition["operations"]["records.backfill"]>,
+    installSignalHandlers = false,
+  ) {
+    const stderr = captureStream();
+    const code = runAdapter({ operations: { "records.backfill": handler } }, {
+      argv: ["node", "adapter", "records.backfill", "--connection", "a", "--since", "2026-01-01"],
+      stdout: stdout as NodeJS.WriteStream,
+      stderr: stderr.stream,
+      requireRuntimeContext: false,
+      patchConsole: false,
+      installSignalHandlers,
+    });
+    return { code, stderr };
+  }
+
+  function expectCleanup(stdout: Writable, signal: AbortSignal) {
+    for (const event of ["drain", "error", "close", "finish"]) {
+      expect(stdout.listenerCount(event)).toBe(0);
+    }
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  }
+
+  it("holds one line at a time until drain and delivers every record in order", async () => {
+    const stdout = new PassThrough({ highWaterMark: 1 });
+    let completed = 0;
+    let signal!: AbortSignal;
+    const { code } = run(stdout, async (ctx, _args, emit) => {
+      signal = ctx.signal;
+      for (const row of rows) {
+        await emit.async!(row);
+        completed++;
+      }
+    });
+    for (const [index, row] of rows.entries()) {
+      await nextTurn();
+      expect(completed).toBe(index);
+      expect(stdout.writableNeedDrain).toBe(true);
+      expect(stdout.listenerCount("drain")).toBe(1);
+      const line = JSON.stringify(AdapterInboundRecordSchema.parse(row)) + "\n";
+      expect(stdout.writableLength).toBe(Buffer.byteLength(line));
+      expect(stdout.read().toString()).toBe(line);
+    }
+    expect(await code).toBe(0);
+    expect(completed).toBe(rows.length);
+    expectCleanup(stdout, signal);
+    stdout.end();
+  });
+
+  it.each(["abort", "close", "error"])("releases a blocked write on %s", async (event) => {
+    const stdout = new PassThrough({ highWaterMark: 1 });
+    const before = process.listeners("SIGTERM");
+    let signal!: AbortSignal;
+    let advanced = false;
+    const { code, stderr } = run(stdout, async (ctx, _args, emit) => {
+      signal = ctx.signal;
+      await emit.async!(rows[0]!);
+      advanced = true;
+    }, true);
+    expect(stdout.listenerCount("drain")).toBe(1);
+    if (event === "abort") {
+      const stop = process.listeners("SIGTERM").find((listener) => !before.includes(listener))!;
+      stop("SIGTERM");
+    } else {
+      stdout.destroy(event === "error" ? new Error("EPIPE") : undefined);
+    }
+    expect(await code).toBe(event === "abort" ? 0 : 1);
+    expect(advanced).toBe(false);
+    expect(stderr.read()).not.toContain("backfill completed");
+    expect(process.listeners("SIGTERM")).toEqual(before);
+    expectCleanup(stdout, signal);
+    stdout.destroy();
+  });
+
+  it("rejects a write that fails asynchronously below the high water mark", async () => {
+    let fail!: (error: Error) => void;
+    const stdout = new Writable({ write(_chunk, _encoding, done) { fail = done; } });
+    let advanced = false;
+    const { code, stderr } = run(stdout, async (_ctx, _args, emit) => {
+      await emit.async!(rows[0]!);
+      advanced = true;
+    });
+    await nextTurn();
+    expect(stdout.writableNeedDrain).toBe(false);
+    fail(new Error("EPIPE"));
+    expect(await code).toBe(1);
+    expect(stderr.read()).toContain("EPIPE");
+    expect(advanced).toBe(false);
+  });
+
+  it("keeps synchronous emissions ahead of a directly written checkpoint", async () => {
+    const stdout = new PassThrough({ highWaterMark: 1 });
+    const { code } = run(stdout, (ctx, _args, emit) => {
+      for (const row of rows) emit(row);
+      ctx.stdout.write('{"nex":"checkpoint"}\n');
+    });
+    expect(await code).toBe(0);
+    stdout.end();
+    let data = "";
+    for await (const chunk of stdout) data += chunk;
+    expect(data.trim().split("\n").map((line) => JSON.parse(line))).toEqual([...rows, { nex: "checkpoint" }]);
   });
 });
 
