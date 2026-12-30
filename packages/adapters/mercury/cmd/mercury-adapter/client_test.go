@@ -237,14 +237,17 @@ func TestRetryCanRecover(t *testing.T) {
 		if calls.Add(1) == 1 {
 			writer.Header().Set("Retry-After", "0")
 			writer.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = writer.Write([]byte(`{"errorCode":"temporarily_unavailable"}`))
 			return
 		}
 		_, _ = writer.Write([]byte(`{"accounts":[]}`))
 	}))
 	defer server.Close()
+	client := testMercuryClient(server, rolePrimaryRead)
+	client.responseByteLimit = len(`{"accounts":[]}`)
 	response, err := invokeForTest(
 		context.Background(),
-		testMercuryClient(server, rolePrimaryRead),
+		client,
 		"getAccounts",
 		map[string]any{},
 	)
@@ -287,6 +290,72 @@ func TestAutomaticPaginationIsBounded(t *testing.T) {
 	}
 	if response.PageCount != 2 || response.ProviderCalls != 2 || !response.Complete {
 		t.Fatalf("response = %#v", response)
+	}
+}
+
+func TestPaginationAggregateResponseBudget(t *testing.T) {
+	const first = `{"transactions":[],"page":{"nextPage":"second"}}`
+	const last = `{"transactions":[],"page":{"nextPage":null}}` + "\n"
+	const more = `{"transactions":[],"page":{"nextPage":"third"}}`
+	tests := []struct {
+		name      string
+		second    string
+		limit     int
+		wantCalls int32
+		wantError bool
+	}{
+		{"exact fit", last, len(first) + len(last), 2, false},
+		{"one byte over", last, len(first) + len(last) - 1, 2, true},
+		{"oversized page has another cursor", more, len(first) + len(more) - 1, 2, true},
+		{"no bytes left for next page", last, len(first), 1, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch calls.Add(1) {
+				case 1:
+					_, _ = w.Write([]byte(first))
+				case 2:
+					_, _ = w.Write([]byte(test.second))
+				default:
+					t.Error("unexpected request after budget exhaustion")
+				}
+			}))
+			defer server.Close()
+
+			client := testMercuryClient(server, rolePrimaryRead)
+			client.responseByteLimit = test.limit
+			response, err := invokeForTest(context.Background(), client, "listTransactions",
+				map[string]any{"auto_paginate": true, "max_pages": 3})
+			if got := calls.Load(); got != test.wantCalls {
+				t.Fatalf("calls = %d, want %d", got, test.wantCalls)
+			}
+			if test.wantError {
+				var budgetErr *mercuryResponseBudgetError
+				if !errors.As(err, &budgetErr) || budgetErr.OperationID != "listTransactions" || budgetErr.LimitBytes != test.limit {
+					t.Fatalf("expected aggregate budget error for %d bytes, got %v", test.limit, err)
+				}
+				if response != nil {
+					t.Fatal("returned partial response on budget exhaustion")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !response.Complete || len(response.Pages) != 2 || response.Pages[0].Body != first || response.Pages[1].Body != last {
+				t.Fatalf("expected both exact page bodies, got %#v", response)
+			}
+		})
+	}
+}
+
+func TestReadMercuryBodyStopsAfterOverflowProbe(t *testing.T) {
+	reader := strings.NewReader("123456789")
+	body, oversized, err := readMercuryBody(reader, 3)
+	if err != nil || !oversized || body != nil || reader.Len() != 5 {
+		t.Fatalf("body = %q, oversized = %t, err = %v, unread = %d", body, oversized, err, reader.Len())
 	}
 }
 

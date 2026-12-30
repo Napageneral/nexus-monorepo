@@ -23,10 +23,11 @@ import (
 )
 
 const (
-	officialMercuryBaseURL = "https://api.mercury.com/api/v1"
-	maxResponseBodyBytes   = 16 << 20
-	maxPages               = 100
-	maxGETAttempts         = 3
+	officialMercuryBaseURL    = "https://api.mercury.com/api/v1"
+	maxResponseBodyBytes      = 16 << 20
+	maxAggregateResponseBytes = 64 << 20
+	maxPages                  = 100
+	maxGETAttempts            = 3
 )
 
 type mercuryConnectionRole string
@@ -62,13 +63,14 @@ var (
 )
 
 type mercuryClient struct {
-	connectionID  string
-	credentialRef string
-	role          mercuryConnectionRole
-	token         string
-	baseURL       string
-	httpClient    *http.Client
-	sleep         func(context.Context, time.Duration) error
+	connectionID      string
+	credentialRef     string
+	role              mercuryConnectionRole
+	token             string
+	baseURL           string
+	httpClient        *http.Client
+	sleep             func(context.Context, time.Duration) error
+	responseByteLimit int
 }
 
 type mercuryMethodPage struct {
@@ -89,6 +91,15 @@ type mercuryMethodResponse struct {
 	Complete               bool                `json:"complete"`
 	ProviderCalls          int                 `json:"provider_calls"`
 	ProviderWriteAttempted bool                `json:"provider_write_attempted"`
+}
+
+type mercuryResponseBudgetError struct {
+	OperationID string
+	LimitBytes  int
+}
+
+func (err *mercuryResponseBudgetError) Error() string {
+	return fmt.Sprintf("Mercury GET %s exhausted the aggregate response budget of %d bytes", err.OperationID, err.LimitBytes)
 }
 
 type mercuryHTTPError struct {
@@ -284,9 +295,10 @@ func (client *mercuryClient) invoke(
 		Complete:               true,
 		ProviderWriteAttempted: false,
 	}
+	remaining := client.aggregateResponseLimit()
 	seenCursors := map[string]struct{}{}
 	for pageIndex := 0; pageIndex < pageLimit; pageIndex++ {
-		page, calls, err := client.getPage(ctx, operation, resolvedPath, query)
+		page, calls, err := client.getPage(ctx, operation, resolvedPath, query, &remaining)
 		response.ProviderCalls += calls
 		if err != nil {
 			return nil, err
@@ -439,12 +451,26 @@ func optionalInt(payload map[string]any, name string, fallback int) (int, error)
 	}
 }
 
+func (client *mercuryClient) aggregateResponseLimit() int {
+	if client.responseByteLimit > 0 {
+		return client.responseByteLimit
+	}
+	return maxAggregateResponseBytes
+}
+
 func (client *mercuryClient) getPage(
 	ctx context.Context,
 	operation catalog.Operation,
 	resolvedPath string,
 	query url.Values,
+	remaining *int,
 ) (mercuryMethodPage, int, error) {
+	budgetError := func() error {
+		return &mercuryResponseBudgetError{OperationID: operation.OperationID, LimitBytes: client.aggregateResponseLimit()}
+	}
+	if *remaining == 0 {
+		return mercuryMethodPage{}, 0, budgetError()
+	}
 	endpoint := client.baseURL + resolvedPath
 	if encoded := query.Encode(); encoded != "" {
 		endpoint += "?" + encoded
@@ -464,7 +490,14 @@ func (client *mercuryClient) getPage(
 		if err != nil {
 			return mercuryMethodPage{}, attempt, fmt.Errorf("Mercury GET %s network failure", operation.OperationID)
 		}
-		body, readErr := io.ReadAll(io.LimitReader(result.Body, maxResponseBodyBytes+1))
+		// Only successful page bodies are retained. Keep HTTP errors and retries
+		// independent of the remaining pagination budget.
+		success := result.StatusCode >= 200 && result.StatusCode <= 299
+		bodyLimit := maxResponseBodyBytes
+		if success {
+			bodyLimit = min(bodyLimit, *remaining)
+		}
+		body, oversized, readErr := readMercuryBody(result.Body, bodyLimit)
 		closeErr := result.Body.Close()
 		if readErr != nil {
 			return mercuryMethodPage{}, attempt, fmt.Errorf("Mercury GET %s response read failure", operation.OperationID)
@@ -472,11 +505,15 @@ func (client *mercuryClient) getPage(
 		if closeErr != nil {
 			return mercuryMethodPage{}, attempt, fmt.Errorf("Mercury GET %s response close failure", operation.OperationID)
 		}
-		if len(body) > maxResponseBodyBytes {
+		if oversized {
+			if bodyLimit < maxResponseBodyBytes {
+				return mercuryMethodPage{}, attempt, budgetError()
+			}
 			return mercuryMethodPage{}, attempt, fmt.Errorf("Mercury GET %s response exceeded %d bytes", operation.OperationID, maxResponseBodyBytes)
 		}
 
-		if result.StatusCode >= 200 && result.StatusCode <= 299 {
+		if success {
+			*remaining -= len(body)
 			page, err := methodPage(result.StatusCode, result.Header.Get("Content-Type"), body, attempt)
 			return page, attempt, err
 		}
@@ -496,6 +533,20 @@ func (client *mercuryClient) getPage(
 		}
 	}
 	return mercuryMethodPage{}, maxGETAttempts, lastError
+}
+
+func readMercuryBody(reader io.Reader, limit int) ([]byte, bool, error) {
+	body, err := io.ReadAll(io.LimitReader(reader, int64(limit)))
+	if err != nil || len(body) < limit {
+		return body, false, err
+	}
+	// Probe separately so even an exact fit never buffers an extra body byte.
+	var probe [1]byte
+	_, err = io.ReadFull(reader, probe[:])
+	if err == io.EOF {
+		return body, false, nil
+	}
+	return nil, err == nil, err
 }
 
 func methodPage(status int, contentType string, body []byte, attempts int) (mercuryMethodPage, error) {
