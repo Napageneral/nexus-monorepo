@@ -462,6 +462,57 @@ test("replays at 10,000 reviews but refuses incomplete history before replay or 
   assert.equal(memory.ingestCalls(), 1);
 });
 
+test("requires each review parent in the same workspace before coverage, replay or append", async () => {
+  const source = fixture("source-review-parent", 1_785_000_000_000, "ETA question");
+  const { ctx, reviewRecords, ingestCalls } = reviewContext(source);
+  const commit = (overrides = {}) =>
+    commitReviewedCohort({ ...ctx, params: reviewParams(source, overrides) } as never);
+  const current = () => getCurrentReview({ ...ctx, params: { workspace_key: "surewal-commercial" } } as never);
+  const index = () => listReviewedWorkspaces({ ...ctx, params: {} } as never);
+  const inbox = () => listSourceInbox({ ...ctx, params: { provider: "alibaba" } } as never);
+
+  const first = await commit() as { review: { revision_sha256: string } };
+  const next = {
+    review_idempotency_key: "review-surewal-moq-0002",
+    previous_revision_sha256: first.review.revision_sha256,
+    review_note: "Confirmed after supplier follow-up",
+  };
+  const second = await commit(next) as { review: { revision_sha256: string } };
+  const [parent, child] = reviewRecords;
+  for (const order of [[parent, child], [child, parent]]) {
+    reviewRecords.splice(0, 2, ...order);
+    assert.deepEqual((await current() as Record<string, unknown>).review, second.review);
+    const { workspaces } = await index() as { workspaces: Array<{ revision_sha256: string }> };
+    assert.deepEqual(workspaces.map((entry) => entry.revision_sha256), [second.review.revision_sha256]);
+    assert.equal((await inbox() as { coverage_counts: { reviewed: number } }).coverage_counts.reviewed, 1);
+    assert.equal((await commit(next) as Record<string, unknown>).state, "review_replayed");
+  }
+
+  reviewRecords.splice(0, 2, child);
+  const missing = /review history is missing a previous revision/;
+  await assert.rejects(current(), missing);
+  await assert.rejects(index(), missing);
+  await assert.rejects(inbox(), missing);
+  await assert.rejects(commit(next), missing);
+  await assert.rejects(commit({
+    review_idempotency_key: "review-surewal-moq-0003",
+    previous_revision_sha256: second.review.revision_sha256,
+  }), missing);
+  assert.equal(ingestCalls(), 2);
+
+  // Give the child a valid digest pointing to a real revision in another workspace.
+  const foreign = await commit({ workspace_key: "surewal-logistics" }) as { review: { revision_sha256: string } };
+  const payload = child.payload as Record<string, unknown>;
+  payload.previous_revision_sha256 = foreign.review.revision_sha256;
+  delete payload.revision_sha256;
+  payload.revision_sha256 = canonicalDigest(payload);
+  (child.metadata as Record<string, unknown>).revision_hash = payload.revision_sha256;
+  child.id = `partner-desk:review:${payload.revision_sha256}`;
+  await assert.rejects(index(), missing);
+  await assert.rejects(inbox(), missing);
+  assert.equal(ingestCalls(), 3);
+});
+
 test("requires the exact current review head and exposes divergent revisions instead of choosing one", async () => {
   const sourceRecord = fixture("source-review-2", 1_785_000_000_000, "ETA question");
   const memory = reviewContext(sourceRecord);

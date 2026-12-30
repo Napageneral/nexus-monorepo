@@ -132,7 +132,8 @@ async function listReviewHistory(ctx: NexAppMethodContext, scope?: { workspaceKe
   const reviews = scope
     ? records
     : records.filter((record) => text(row(record.metadata).family) === REVIEW_FAMILY);
-  return reviews.map((record) => {
+  const revisionsByWorkspace = new Map<string, Set<string>>();
+  const history = reviews.map((record) => {
     const metadata = row(record.metadata);
     const threadId = text(record.thread_id);
     const connection = text(metadata.source_connection_id);
@@ -145,8 +146,19 @@ async function listReviewHistory(ctx: NexAppMethodContext, scope?: { workspaceKe
     if (!bound || text(metadata.revision_hash) !== review.revision_sha256) {
       throw new Error("review history binding is invalid");
     }
+    const revisions = revisionsByWorkspace.get(review.workspace_key) ?? new Set<string>();
+    revisions.add(review.revision_sha256);
+    revisionsByWorkspace.set(review.workspace_key, revisions);
     return { record, review };
   });
+  // The bounded read may return children before their parents.
+  for (const { review } of history) {
+    const parent = review.previous_revision_sha256;
+    if (parent !== null && !revisionsByWorkspace.get(review.workspace_key)?.has(parent)) {
+      throw new Error("review history is missing a previous revision in this workspace");
+    }
+  }
+  return history;
 }
 
 function currentHeads(history: Array<{ record: Row; review: StoredReview }>): Array<{ record: Row; review: StoredReview }> {
