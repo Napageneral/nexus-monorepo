@@ -332,6 +332,11 @@ describe("MoonSleep Gmail classification backfill controller", () => {
     expect(getRecord).toHaveBeenCalledExactlyOnceWith("gmail:message:provider-only");
     expect(vi.mocked(ctx.derivedRecords.lookup).mock.calls.map(([r]) => r.source_record_id))
       .toEqual(records.map((r) => r.id));
+    expect(invoke.mock.calls.filter(([method]) => method === "jobs.invoke").map(([, p]) => p))
+      .toMatchObject(records.map(({ id }) => ({
+        job_id: "job-classifier",
+        input: { event: { properties: { record_id: id } } },
+      })));
 
     await expect(executeMoonSleepGmailClassificationBackfill(ctx)).resolves.toMatchObject({
       canonical_duplicates_skipped: 2,
@@ -349,6 +354,31 @@ describe("MoonSleep Gmail classification backfill controller", () => {
     const lookup = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(outage);
     const ctx = baseContext({ invoke, derivedRecords: { lookup, commit: vi.fn() } });
     await expect(executeMoonSleepGmailClassificationBackfill(ctx)).rejects.toBe(outage);
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
+  it.each([
+    {},
+    { record: null },
+    { record: { id: "gmail:message:other", platform: "gmail" } },
+    { record: { id: "gmail:message:shared", platform: "outlook" } },
+  ])("rejects a broken shared canonical read %j before admitting the wave", async (response) => {
+    const getRecord = vi.fn().mockResolvedValue(response);
+    const invoke = invokeRouter([
+      message("ready", 100),
+      observation("shared", 1),
+      observation("shared", 2),
+    ], getRecord);
+    const ctx = baseContext({
+      input: { ...baseContext().input, max_outstanding: 3, page_size: 3 },
+      invoke,
+      derivedRecords: { lookup: vi.fn().mockResolvedValue(null), commit: vi.fn() },
+    });
+
+    await expect(executeMoonSleepGmailClassificationBackfill(ctx)).rejects.toThrow(
+      "records.get did not return the requested canonical Gmail message",
+    );
+    expect(getRecord).toHaveBeenCalledExactlyOnceWith("gmail:message:shared");
     expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
   });
 
