@@ -64,6 +64,13 @@ export function evidenceRecord(record: RuntimeRecord): Record<string, unknown> {
   };
 }
 
+function fitsEvidenceBudget(records: Array<Record<string, unknown>>): boolean {
+  return (
+    Buffer.byteLength(canonicalJson(records), "utf8") <=
+    MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_CONTEXT_BYTES
+  );
+}
+
 function selectBoundedEvidence(
   evidence: Array<Record<string, unknown>>,
   sourceRecordId: string,
@@ -71,6 +78,9 @@ function selectBoundedEvidence(
   const source = evidence.find((item) => asString(item.source_record_id) === sourceRecordId);
   if (!source) {
     throw nonRetryable(`Claims source evidence is unavailable: ${sourceRecordId}`);
+  }
+  if (!fitsEvidenceBudget([source])) {
+    throw nonRetryable("Claims source evidence exceeds the context byte limit");
   }
   const sourceTime = asInteger(source.observed_at_ms, 0);
   const byProximity = evidence
@@ -86,11 +96,7 @@ function selectBoundedEvidence(
     });
   const accepted = [source];
   for (const item of byProximity) {
-    const candidate = [...accepted, item];
-    if (
-      Buffer.byteLength(canonicalJson(candidate), "utf8") <=
-      MOONSLEEP_CLAIMS_INVESTIGATOR_MAX_CONTEXT_BYTES
-    ) {
+    if (fitsEvidenceBudget([...accepted, item])) {
       accepted.push(item);
     }
   }

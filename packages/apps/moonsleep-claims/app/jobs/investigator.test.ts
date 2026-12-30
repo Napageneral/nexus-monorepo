@@ -194,6 +194,80 @@ function rehearsal(scenario: Scenario = "normal") {
   return { ctx, invoke, accepted };
 }
 
+describe("Claims investigator evidence budget", () => {
+  const limit = 262_144;
+  type Message = ReturnType<typeof sourceRecord>;
+
+  function sizedSource(bytes: number, field: "subject" | "filename") {
+    const source = {
+      ...sourceRecord(sourceId, 20, "private-body"),
+      attachments: [{ filename: "private-file🌙.pdf" }],
+    };
+    source.metadata.subject = 'private-subject "é"\n\\';
+    const size = () => Buffer.byteLength(JSON.stringify([evidenceRecord(source)]), "utf8");
+    const padding = "x".repeat(bytes - size());
+    if (field === "subject") source.metadata.subject += padding;
+    else source.attachments[0].filename += padding;
+    expect(size()).toBe(bytes);
+    return source;
+  }
+
+  function investigation(source: Message, ...neighbors: Message[]) {
+    const sent: string[] = [];
+    const ctx = context({
+      async invoke(method, params) {
+        if (method === "records.get" && params.id === classifierId) {
+          return { record: classifierRecord("candidate") };
+        }
+        if (method === "records.get" && params.id === sourceId) return { record: source };
+        if (method === "records.list") return { records: [source, ...neighbors] };
+        if (method === "agents.sessions.send") {
+          sent.push(String(params.message).split("Evidence records (chronological):\n")[1]);
+          return { status: "queued" };
+        }
+        throw new Error("unexpected method");
+      },
+    });
+    return { ctx, sent };
+  }
+
+  it("sends the complete source once at exactly 262,144 UTF-8 bytes", async () => {
+    const source = sizedSource(limit, "subject");
+    const { ctx, sent } = investigation(source);
+    await executeMoonSleepClaimsInvestigator(ctx);
+    expect(sent).toEqual([canonicalJson([evidenceRecord(source)])]);
+  });
+
+  it.each(["subject", "filename"] as const)(
+    "refuses a 262,145-byte source with a large %s without disclosing content or queuing",
+    async (field) => {
+      const { ctx, sent } = investigation(sizedSource(limit + 1, field));
+      await expect(executeMoonSleepClaimsInvestigator(ctx)).rejects.toMatchObject({
+        message: "Claims source evidence exceeds the context byte limit",
+        retryable: false,
+      });
+      expect(sent).toHaveLength(0);
+      expect(ctx.log.info).not.toHaveBeenCalled();
+      expect(ctx.log.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("skips a neighbor one byte over budget and keeps a farther one that fits exactly", async () => {
+    const near = sourceRecord("gmail:message:message-2", 21, "ab");
+    const far = sourceRecord("gmail:message:message-0", 10, "a");
+    // Appending a second record also costs the separating comma.
+    const nearBytes = Buffer.byteLength(JSON.stringify(evidenceRecord(near)));
+    const source = sizedSource(limit - nearBytes, "subject");
+    const oversized = canonicalJson([evidenceRecord(source), evidenceRecord(near)]);
+    const expected = canonicalJson([evidenceRecord(far), evidenceRecord(source)]);
+    expect(Buffer.byteLength(oversized)).toBe(limit + 1);
+    expect(Buffer.byteLength(expected)).toBe(limit);
+    const { ctx, sent } = investigation(source, near, far);
+    await executeMoonSleepClaimsInvestigator(ctx);
+    expect(sent).toEqual([expected]);
+  });
+});
+
 describe("MoonSleep persistent Claims investigator", () => {
   it("sends a proposal-only chronological thread review into one persistent session", async () => {
     const { ctx, invoke, accepted } = rehearsal();
