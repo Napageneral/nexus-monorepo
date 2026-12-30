@@ -186,11 +186,9 @@ func (s *ServeSession) Serve(ctx context.Context, handlers ServeHandlers) error 
 			}
 			reply, err := handlers.OnInvoke(ctx, req)
 			if err != nil {
-				_ = s.EmitInvokeResult(AdapterServeInvokeResultFrame{
-					RequestID: req.RequestID,
-					Error:     &AdapterServeInvokeError{Message: err.Error()},
-				})
-				continue
+				reply = &AdapterServeInvokeResultFrame{
+					Error: &AdapterServeInvokeError{Message: err.Error()},
+				}
 			}
 			if reply == nil {
 				continue
