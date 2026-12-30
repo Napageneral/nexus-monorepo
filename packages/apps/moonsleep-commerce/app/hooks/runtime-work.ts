@@ -176,14 +176,27 @@ async function listJobs(runtime: NexClient): Promise<RuntimeRow[]> {
   return listEveryPage("jobs.list", async (page) => unwrapPayload(await runtime.jobs.list(page)));
 }
 
-// Find-or-create needs one answer per name: with two definitions of one owned
-// job, updating either would leave the other running under the old contract.
-function findOwnedJob(jobs: RuntimeRow[], name: string): RuntimeRow | undefined {
-  const matches = jobs.filter((row) => asString(row.name) === name);
-  if (matches.length > 1) {
-    throw new Error(`MoonSleep commerce job ${name} has duplicate definitions`);
+// Validate every owned name before the first write. Ignore duplicates outside this app.
+function indexOwnedRows(
+  rows: RuntimeRow[],
+  names: string[],
+  resource: "job" | "schedule",
+): Map<string, RuntimeRow> {
+  const owned = new Set(names);
+  const byName = new Map<string, RuntimeRow>();
+  for (const row of rows) {
+    const name = asString(row.name);
+    if (!owned.has(name)) continue;
+    if (byName.has(name)) {
+      throw new Error(
+        resource === "job"
+          ? `MoonSleep commerce job ${name} has duplicate definitions`
+          : "MoonSleep commerce source job has duplicate schedules",
+      );
+    }
+    byName.set(name, row);
   }
-  return matches[0];
+  return byName;
 }
 
 async function listSubscriptions(
@@ -218,10 +231,9 @@ async function ensureJob(
   runtime: NexClient,
   appId: string,
   spec: OwnedJobSpec,
+  existing: RuntimeRow | undefined,
   projectorLive = false,
 ): Promise<string> {
-  const existing = findOwnedJob(await listJobs(runtime), spec.name);
-  const configJson = "config" in spec ? JSON.stringify(spec.config) : "";
   const isPaidOrderEffects = spec.name === PAID_ORDER_EFFECTS_JOB_NAME;
   const laneId =
     "config" in spec || isPaidOrderEffects ? SOURCE_JOB_LANE_ID : PROJECTOR_JOB_LANE_ID;
@@ -257,18 +269,9 @@ async function ensureJob(
       !("config" in spec) && (asString(existing.status) === "active" || projectorLive)
         ? "active"
         : spec.status;
-    let configNeedsUpdate = false;
-    if (configJson !== "") {
-      if ("schedule" in spec) {
-        sourceJobHasConfiguredConnection(existing, spec.config.family);
-      } else {
-        configNeedsUpdate = asString(existing.config_json) !== configJson;
-      }
-    }
     const needsUpdate =
       asString(existing.description) !== spec.description ||
       asString(existing.script_path) !== spec.scriptPath ||
-      configNeedsUpdate ||
       asString(existing.lane_id) !== laneId ||
       (timeoutMs !== null && asInteger(existing.timeout_ms) !== timeoutMs) ||
       asString(existing.execution_profile_revision_id) !== executionProfileRevisionId ||
@@ -281,7 +284,6 @@ async function ensureJob(
       id,
       description: spec.description,
       script_path: spec.scriptPath,
-      ...(configNeedsUpdate ? { config_json: configJson } : {}),
       ...settings,
       status,
       created_by: appId,
@@ -293,7 +295,7 @@ async function ensureJob(
     name: spec.name,
     description: spec.description,
     script_path: spec.scriptPath,
-    ...(configJson ? { config_json: configJson } : {}),
+    ...("config" in spec ? { config_json: JSON.stringify(spec.config) } : {}),
     ...settings,
     status: spec.status,
     created_by: appId,
@@ -305,15 +307,9 @@ async function ensureSourceSchedule(
   runtime: NexClient,
   jobDefinitionId: string,
   scheduleSpec: { name: string; expression: string },
+  existing: RuntimeRow | undefined,
   preserveEnabled: boolean,
 ): Promise<string> {
-  const matches = (await listSchedules(runtime)).filter(
-    (row) => asString(row.name) === scheduleSpec.name,
-  );
-  if (matches.length > 1) {
-    throw new Error("MoonSleep commerce source job has duplicate schedules");
-  }
-  const existing = matches[0];
   if (existing) {
     if (asString(existing.job_definition_id) !== jobDefinitionId) {
       throw new Error("MoonSleep commerce source schedule is bound to a different job");
@@ -407,8 +403,8 @@ async function ensureSubscriptions(
 async function projectorIsLive(
   runtime: NexClient,
   spec: (typeof JOB_SPECS)[number],
+  existing: RuntimeRow | undefined,
 ): Promise<boolean> {
-  const existing = findOwnedJob(await listJobs(runtime), spec.name);
   if (!existing) {
     return false;
   }
@@ -433,9 +429,22 @@ export async function ensureMoonSleepCommerceRuntimeWork(params: {
   sourceJobDefinitionIds: string[];
   sourceScheduleIds: string[];
 }> {
+  const [jobs, schedules] = await Promise.all([
+    listJobs(params.runtime),
+    listSchedules(params.runtime),
+  ]);
+  const sources = JOB_SPECS.filter((spec) => "schedule" in spec);
+  const jobsByName = indexOwnedRows(jobs, ownedJobSpecs().map((spec) => spec.name), "job");
+  const schedulesByName = indexOwnedRows(
+    schedules,
+    sources.map((spec) => spec.schedule.name),
+    "schedule",
+  );
+
   async function ensureProjector(spec: (typeof JOB_SPECS)[number]) {
-    const live = await projectorIsLive(params.runtime, spec);
-    const id = await ensureJob(params.runtime, params.appId, spec, live);
+    const existing = jobsByName.get(spec.name);
+    const live = await projectorIsLive(params.runtime, spec, existing);
+    const id = await ensureJob(params.runtime, params.appId, spec, existing, live);
     const subscriptions = await ensureSubscriptions(params.runtime, id, spec.matches, live);
     return { id, subscriptions };
   }
@@ -446,21 +455,26 @@ export async function ensureMoonSleepCommerceRuntimeWork(params: {
     params.runtime,
     params.appId,
     PAID_ORDER_EFFECTS_JOB_SPEC,
+    jobsByName.get(PAID_ORDER_EFFECTS_JOB_NAME),
   );
   const sourceJobDefinitionIds: string[] = [];
   const sourceScheduleIds: string[] = [];
-  for (const spec of JOB_SPECS.slice(2) as ReturnType<typeof sourceJob>[]) {
-    const existing = findOwnedJob(await listJobs(params.runtime), spec.name);
+  for (const spec of sources) {
+    const existing = jobsByName.get(spec.name);
     const preserveEnabled = existing
       ? sourceJobHasConfiguredConnection(existing, spec.config.family)
       : false;
-    const jobId = await ensureJob(params.runtime, params.appId, spec);
+    const jobId = await ensureJob(params.runtime, params.appId, spec, existing);
     sourceJobDefinitionIds.push(jobId);
-    if ("schedule" in spec) {
-      sourceScheduleIds.push(
-        await ensureSourceSchedule(params.runtime, jobId, spec.schedule, preserveEnabled),
-      );
-    }
+    sourceScheduleIds.push(
+      await ensureSourceSchedule(
+        params.runtime,
+        jobId,
+        spec.schedule,
+        schedulesByName.get(spec.schedule.name),
+        preserveEnabled,
+      ),
+    );
   }
   return {
     jobDefinitionId: customer.id,
