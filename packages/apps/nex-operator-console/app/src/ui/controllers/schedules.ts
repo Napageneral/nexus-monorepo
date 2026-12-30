@@ -67,133 +67,201 @@ function computeScheduleStatus(schedules: ScheduleJob[]): ScheduleStatus {
   };
 }
 
-async function loadJobDefinitions(state: ScheduleState) {
-  const response = await state.client!.request<{ jobs?: JobDefinition[] }>("jobs.list", {
-    limit: 500,
-  });
-  state.scheduleJobDefinitions = Array.isArray(response.jobs) ? response.jobs : [];
+type ScheduleOwner = {
+  client: RuntimeBrowserClient;
+  refresh?: Promise<void>;
+  trailing: boolean;
+  selection: number;
+  errorRequest: number;
+};
+
+const owners = new WeakMap<ScheduleState, ScheduleOwner>();
+
+function clearRuns(state: ScheduleState) {
+  state.scheduleRunsJobId = null;
+  state.scheduleRuns = [];
 }
 
-export async function loadScheduleJobs(state: ScheduleState) {
-  if (!state.client || !state.connected || state.scheduleLoading) {
-    return;
+// Retire the whole session together, including on a disconnect that keeps the
+// same client object. An old completion must never clean up a newer session.
+function current(state: ScheduleState, owner: ScheduleOwner) {
+  if (owners.get(state) !== owner) return false;
+  if (state.connected && state.client === owner.client) return true;
+  owners.delete(state);
+  state.scheduleLoading = false;
+  state.scheduleBusy = false;
+  state.scheduleError = null;
+  clearRuns(state);
+  return false;
+}
+
+function scheduleOwner(state: ScheduleState): ScheduleOwner | undefined {
+  const active = owners.get(state);
+  if (active && current(state, active)) return active;
+  if (!state.client || !state.connected) return;
+  const owner = { client: state.client, trailing: false, selection: 0, errorRequest: 0 };
+  owners.set(state, owner);
+  return owner;
+}
+
+async function readSchedules(client: RuntimeBrowserClient) {
+  const [schedules, jobs] = await Promise.all([
+    client.request<{ schedules?: ScheduleJob[] }>("schedules.list", { limit: 500 }),
+    client.request<{ jobs?: JobDefinition[] }>("jobs.list", { limit: 500 }),
+  ]);
+  const definitions = Array.isArray(jobs.jobs) ? jobs.jobs : [];
+  const rows = joinSchedulesWithJobs(
+    Array.isArray(schedules.schedules) ? schedules.schedules : [],
+    definitions,
+  );
+  return { definitions, rows, status: computeScheduleStatus(rows) };
+}
+
+export function loadScheduleJobs(state: ScheduleState): Promise<void> {
+  const owner = scheduleOwner(state);
+  if (!owner) return Promise.resolve();
+  if (owner.refresh) {
+    owner.trailing = true;
+    return owner.refresh;
   }
+
   state.scheduleLoading = true;
   state.scheduleError = null;
-  try {
-    const [schedulesResponse] = await Promise.all([
-      state.client.request<{ schedules?: ScheduleJob[] }>("schedules.list", { limit: 500 }),
-      loadJobDefinitions(state),
-    ]);
-    const schedules = Array.isArray(schedulesResponse.schedules) ? schedulesResponse.schedules : [];
-    state.scheduleJobs = joinSchedulesWithJobs(schedules, state.scheduleJobDefinitions);
-    state.scheduleStatus = computeScheduleStatus(state.scheduleJobs);
-  } catch (err) {
-    state.scheduleError = String(err);
-  } finally {
-    state.scheduleLoading = false;
-  }
+  const request = ++owner.errorRequest;
+  owner.trailing = false;
+  const refresh: Promise<void> = readSchedules(owner.client)
+    .then(({ definitions, rows, status }) => {
+      if (!current(state, owner) || owner.refresh !== refresh || owner.trailing) return;
+      state.scheduleJobDefinitions = definitions;
+      state.scheduleJobs = rows;
+      state.scheduleStatus = status;
+    })
+    .catch((err) => {
+      if (current(state, owner) && owner.refresh === refresh && !owner.trailing &&
+          owner.errorRequest === request) {
+        state.scheduleError = String(err);
+      }
+    })
+    .finally(() => {
+      if (!current(state, owner)) return;
+      // A successful write can replace this pass before either list settles.
+      if (owner.refresh !== refresh) return owner.refresh;
+      owner.refresh = undefined;
+      if (owner.trailing) return loadScheduleJobs(state);
+      state.scheduleLoading = false;
+    });
+  owner.refresh = refresh;
+  return refresh;
 }
 
-export async function addScheduleJob(state: ScheduleState) {
-  if (!state.client || !state.connected || state.scheduleBusy) {
-    return;
-  }
-  state.scheduleBusy = true;
-  state.scheduleError = null;
-  try {
-    const jobDefinitionId = state.scheduleForm.jobDefinitionId.trim();
-    const expression = state.scheduleForm.expression.trim();
-    if (!jobDefinitionId) {
-      throw new Error("Job definition is required.");
-    }
-    if (!expression) {
-      throw new Error("Schedule expression is required.");
-    }
-    await state.client.request("schedules.create", {
-      job_definition_id: jobDefinitionId,
-      expression,
-      name: state.scheduleForm.name.trim() || undefined,
-      timezone: state.scheduleForm.timezone.trim() || undefined,
-      active_from: state.scheduleForm.activeFrom.trim() || undefined,
-      active_until: state.scheduleForm.activeUntil.trim() || undefined,
-      enabled: state.scheduleForm.enabled,
-    });
-    state.scheduleForm = {
-      ...state.scheduleForm,
-      name: "",
-      activeFrom: "",
-      activeUntil: "",
-    };
-    await loadScheduleJobs(state);
-  } catch (err) {
-    state.scheduleError = String(err);
-  } finally {
-    state.scheduleBusy = false;
-  }
+export function addScheduleJob(state: ScheduleState) {
+  return changeScheduleJob(state, { method: "schedules.create" });
 }
 
 export function toggleScheduleJob(state: ScheduleState, job: ScheduleJob, enabled: boolean) {
-  return changeScheduleJob(state, job, { method: "schedules.update", enabled });
+  return changeScheduleJob(state, { method: "schedules.update", id: job.id, enabled });
 }
 
 export function runScheduleJob(state: ScheduleState, job: ScheduleJob) {
-  return changeScheduleJob(state, job, { method: "schedules.trigger" });
+  return changeScheduleJob(state, { method: "schedules.trigger", id: job.id });
 }
 
 export function removeScheduleJob(state: ScheduleState, job: ScheduleJob) {
-  return changeScheduleJob(state, job, { method: "schedules.delete" });
+  return changeScheduleJob(state, { method: "schedules.delete", id: job.id });
 }
 
 async function changeScheduleJob(
   state: ScheduleState,
-  job: ScheduleJob,
   action:
-    | { method: "schedules.update"; enabled: boolean }
-    | { method: "schedules.trigger" }
-    | { method: "schedules.delete" },
+    | { method: "schedules.create" }
+    | { method: "schedules.update"; id: string; enabled: boolean }
+    | { method: "schedules.trigger"; id: string }
+    | { method: "schedules.delete"; id: string },
 ) {
-  if (!state.client || !state.connected || state.scheduleBusy) {
-    return;
-  }
+  const owner = scheduleOwner(state);
+  if (!owner || state.scheduleBusy) return;
+  const { client } = owner;
+  const selection = action.method === "schedules.trigger" ? selectRuns(state, owner, action.id) : null;
+  const request = ++owner.errorRequest;
   state.scheduleBusy = true;
   state.scheduleError = null;
   try {
-    if (action.method === "schedules.update") {
-      await state.client.request(action.method, { id: job.id, enabled: action.enabled });
+    if (action.method === "schedules.create") {
+      const form = state.scheduleForm;
+      const jobDefinitionId = form.jobDefinitionId.trim();
+      const expression = form.expression.trim();
+      if (!jobDefinitionId) throw new Error("Job definition is required.");
+      if (!expression) throw new Error("Schedule expression is required.");
+      await client.request(action.method, {
+        job_definition_id: jobDefinitionId,
+        expression,
+        name: form.name.trim() || undefined,
+        timezone: form.timezone.trim() || undefined,
+        active_from: form.activeFrom.trim() || undefined,
+        active_until: form.activeUntil.trim() || undefined,
+        enabled: form.enabled,
+      });
+    } else if (action.method === "schedules.update") {
+      await client.request(action.method, { id: action.id, enabled: action.enabled });
     } else if (action.method === "schedules.trigger") {
-      await state.client.request(action.method, { id: job.id, mode: "force" });
-      await loadScheduleRuns(state, job.id);
+      await client.request(action.method, { id: action.id, mode: "force" });
     } else {
-      await state.client.request(action.method, { id: job.id });
-      if (state.scheduleRunsJobId === job.id) {
-        state.scheduleRunsJobId = null;
-        state.scheduleRuns = [];
-      }
+      await client.request(action.method, { id: action.id });
     }
-    await loadScheduleJobs(state);
+    if (!current(state, owner)) return;
+    if (action.method === "schedules.create") {
+      state.scheduleForm = { ...state.scheduleForm, name: "", activeFrom: "", activeUntil: "" };
+    } else if (action.method === "schedules.delete") {
+      if (state.scheduleRunsJobId === action.id) {
+        owner.selection++;
+        clearRuns(state);
+      }
+      state.scheduleJobs = state.scheduleJobs.filter((job) => job.id !== action.id);
+      state.scheduleStatus = computeScheduleStatus(state.scheduleJobs);
+    }
+
+    // Replace pre-write reads immediately. The new pair also covers any queued refresh.
+    owner.refresh = undefined;
+    const refresh = loadScheduleJobs(state);
+    if (action.method === "schedules.trigger" && owner.selection === selection) {
+      await readRuns(state, owner, action.id);
+    }
+    await refresh;
   } catch (err) {
-    state.scheduleError = String(err);
+    if (current(state, owner) && owner.errorRequest === request) state.scheduleError = String(err);
   } finally {
-    state.scheduleBusy = false;
+    if (current(state, owner)) state.scheduleBusy = false;
   }
 }
 
 export async function loadScheduleRuns(state: ScheduleState, jobId: string) {
-  if (!state.client || !state.connected) {
-    return;
-  }
+  const owner = scheduleOwner(state);
+  if (!owner) return;
+  owner.errorRequest++;
+  state.scheduleError = null;
+  selectRuns(state, owner, jobId);
+  await readRuns(state, owner, jobId);
+}
+
+function selectRuns(state: ScheduleState, owner: ScheduleOwner, jobId: string) {
+  if (state.scheduleRunsJobId !== jobId) state.scheduleRuns = [];
+  state.scheduleRunsJobId = jobId;
+  return ++owner.selection;
+}
+
+async function readRuns(state: ScheduleState, owner: ScheduleOwner, jobId: string) {
+  const { selection, errorRequest } = owner;
   try {
-    const response = await state.client.request<{ runs?: ScheduleRunLogEntry[] }>(
+    const response = await owner.client.request<{ runs?: ScheduleRunLogEntry[] }>(
       "jobs.runs.list",
-      {
-        job_schedule_id: jobId,
-        limit: 50,
-      },
+      { job_schedule_id: jobId, limit: 50 },
     );
-    state.scheduleRunsJobId = jobId;
-    state.scheduleRuns = Array.isArray(response.runs) ? response.runs : [];
+    if (current(state, owner) && owner.selection === selection) {
+      state.scheduleRuns = Array.isArray(response.runs) ? response.runs : [];
+    }
   } catch (err) {
-    state.scheduleError = String(err);
+    if (current(state, owner) && owner.selection === selection && owner.errorRequest === errorRequest) {
+      state.scheduleError = String(err);
+    }
   }
 }
