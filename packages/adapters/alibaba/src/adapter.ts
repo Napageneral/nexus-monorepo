@@ -525,15 +525,25 @@ function providerEvidence(json: string) {
   };
 }
 
-function parseMessageJsonl(bytes: Buffer): AlibabaMessage[] {
-  return jsonLines(bytes).map((line) => {
+function parseMessagesById(bytes: Buffer): Map<string, AlibabaMessage> {
+  const messagesById = new Map<string, AlibabaMessage>();
+  for (const line of jsonLines(bytes)) {
     const message = JSON.parse(line) as Omit<
       AlibabaMessage, "timestamp" | "provider_object_json" | "provider_object_sha256"
     >;
+    const messageId = textValue(message?.messageId);
+    const cid = textValue(message?.cid);
+    if (!messageId || !cid) {
+      throw new Error("Alibaba message identity requires nonblank messageId and cid");
+    }
+    if (messagesById.has(messageId)) {
+      throw new Error("Alibaba message identity is duplicated");
+    }
     const timestamp = parseTimestamp(message.sendTime) || parseTimestamp(message.sentAt);
     if (!timestamp) throw new Error(`Alibaba message ${message.messageId} has no timestamp`);
-    return { ...message, timestamp, ...providerEvidence(line) };
-  });
+    messagesById.set(messageId, { ...message, messageId, cid, timestamp, ...providerEvidence(line) });
+  }
+  return messagesById;
 }
 
 function parseAttachmentJsonl(bytes: Buffer): AlibabaAttachment[] {
@@ -716,12 +726,11 @@ function loadSnapshot(ref: SnapshotRef): LoadedSnapshot {
       .filter((row) => textValue(row.cid))
       .map((row) => [row.cid, row]),
   );
-  const messages = parseMessageJsonl(messageBytes)
-    .filter((row) => textValue(row.messageId) && textValue(row.cid))
+  const messagesById = parseMessagesById(messageBytes);
+  const messages = [...messagesById.values()]
     .sort((left, right) => left.timestamp - right.timestamp);
   const attachmentsByMessage = new Map<string, AlibabaAttachment[]>();
   const attachments = parseAttachmentJsonl(attachmentBytes);
-  const messagesById = new Map(messages.map((message) => [message.messageId, message]));
   const orphanAttachments: AlibabaAttachment[] = [];
   const attachmentIdentities = new Set<string>();
   for (const attachment of attachments) {
@@ -1213,9 +1222,8 @@ function buildAttachmentRecord(
 ): AdapterInboundRecord {
   const conversationId = textValue(attachment.cid) ?? "unresolved-conversation";
   const conversation = snapshot.conversations.get(conversationId);
-  const parentMessage = textValue(attachment.messageId)
-    ? snapshot.messagesById.get(String(attachment.messageId))
-    : undefined;
+  const messageId = textValue(attachment.messageId);
+  const parentMessage = messageId ? snapshot.messagesById.get(messageId) : undefined;
   const linkedToProviderMessage = attachment.parentMessageCaptured === true || Boolean(parentMessage);
   const parentDirection = textValue(parentMessage?.direction)
     ?? textValue(attachment.parentMessageDirection);
@@ -1289,7 +1297,7 @@ function buildAttachmentRecord(
       payload: {
         provider_object_json: attachment.provider_object_json,
         provider_object_sha256: attachment.provider_object_sha256,
-        source_message_id: textValue(attachment.messageId) ?? null,
+        source_message_id: messageId ?? null,
         source_conversation_id: textValue(attachment.cid) ?? null,
         source_coverage_disposition: sourceCoverageDisposition,
         extraction_status: textValue(snapshot.textByFile.get(fileName)?.status) ?? "not_available",
