@@ -333,9 +333,49 @@ test("out-of-order shipment and network responses emit the serial backfill bytes
   });
 });
 
+function shipmentPage(fake: FakeFlexport, data: Record<string, unknown>[], next: string | null = null) {
+  fake.inject({ path: "/shipments", status: 200, body: { data: { next, data } } });
+}
+
+function bundleRequests(fake: FakeFlexport) {
+  return fake.requests.filter(({ path }) => path.startsWith("/shipments/")).map(({ path }) => path);
+}
+
+test("backfill and monitor fetch each valid shipment once per pass in first selected order across pages", async () => {
+  await withHarness(async (harness) => {
+    const { fake } = harness;
+    fake.fixtures.shipments.push({ ...fake.fixtures.shipments[0], id: 2000002 });
+    function overlapPages() {
+      // The first listing of 1234567 is outside both windows. Its later listing still qualifies.
+      const old = { id: 1234567, updated_at: "2000-01-01", actual_delivered_in_full_date: "2000-01-01" };
+      shipmentPage(fake, [old, {}, { id: " " }, { id: 2000002 }, { id: " 2000002 " }], "/shipments?page=2");
+      shipmentPage(fake, [{ id: "bad/id" }, { id: 2000002 }, { id: 1234567 }, { id: 1234567 }]);
+    }
+
+    overlapPages();
+    const records = await backfill(harness);
+    const expected = ["/shipments/2000002", "/shipments/1234567"];
+    assert.deepEqual(bundleRequests(fake), expected);
+    assert.deepEqual(records.map((record) => record.payload.external_record_id), [
+      "shipment:2000002",
+      "shipment:1234567",
+      "network:me",
+    ]);
+
+    overlapPages();
+    const monitored: AdapterInboundRecord[] = [];
+    await monitorOnePass(harness, monitored);
+    assert.deepEqual(bundleRequests(fake), [...expected, ...expected]);
+    assert.deepEqual(monitored, [], "the monitor rechecks both bundles and suppresses unchanged records");
+    assert.equal(statusFile(harness).shipments_listed, 9);
+    assert.equal(statusFile(harness).bundles_read, 2);
+  });
+});
+
 test("one failing shipment does not stop the pass, and the backfill still fails loudly", async () => {
   await withHarness(async (harness) => {
     harness.fake.fixtures.shipments.push({ ...harness.fake.fixtures.shipments[0], id: 2000002, name: "second" });
+    shipmentPage(harness.fake, [{ id: 1234567 }, { id: 1234567 }, { id: 2000002 }]);
     harness.fake.inject({ path: "/shipments/1234567", status: 500, times: 1 });
     const records: AdapterInboundRecord[] = [];
     await assert.rejects(
@@ -347,6 +387,7 @@ test("one failing shipment does not stop the pass, and the backfill still fails 
         ),
       /^Error: 1 Flexport shipment bundle\(s\) failed; first: shipment 1234567: Flexport GET \/shipments\/1234567 failed \(HTTP 500\)$/,
     );
+    assert.deepEqual(bundleRequests(harness.fake), ["/shipments/1234567", "/shipments/2000002"]);
     assert.deepEqual(records.map((record) => record.payload.external_record_id), ["shipment:2000002", "network:me"]);
   });
 });
