@@ -2,7 +2,7 @@
 // SSH/SCP helper for app delivery to tenant VPSes
 // ---------------------------------------------------------------------------
 
-import { Client as SshClient } from "ssh2";
+import { Client as SshClient, type ClientChannel } from "ssh2";
 import fs from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -117,36 +117,83 @@ export function scpFile(opts: ScpFileOpts): Promise<void> {
 // execCommand — run a command on remote host
 // ---------------------------------------------------------------------------
 
+const MAX_EXEC_OUTPUT_BYTES = 64 * 1024;
+
+// A retired channel can still emit errors, including during destroy(). Keep
+// only this stateless handler, so neither stream retains the command or output.
+function ignoreLateError() {}
+
+function retireChannel(stream: ClientChannel) {
+  stream.on("error", ignoreLateError);
+  stream.stderr.on("error", ignoreLateError);
+  stream.destroy();
+}
+
 export function execCommand(opts: ExecCommandOpts): Promise<ExecResult> {
-  const timeoutMs = opts.timeoutMs ?? 30_000;
-
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error(`ssh_exec_timeout: ${opts.command.slice(0, 80)} (${timeoutMs}ms)`));
-    }, timeoutMs);
+    let channel: ClientChannel | undefined;
+    let settled = false;
+    let remaining = MAX_EXEC_OUTPUT_BYTES;
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    const timer = setTimeout(() => finish("ssh_exec_timeout"), opts.timeoutMs ?? 30_000);
 
-    opts.client.exec(opts.command, (err, stream) => {
-      if (err) {
-        clearTimeout(timer);
-        reject(new Error(`ssh_exec_failed: ${err.message}`));
-        return;
+    function finish(failure?: string) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (channel) {
+        channel.off("data", onStdout);
+        channel.stderr.off("data", onStderr);
+        channel.off("error", onError);
+        channel.stderr.off("error", onError);
+        channel.off("close", onClose);
+        retireChannel(channel);
       }
+      if (failure) {
+        reject(new Error(failure));
+      } else {
+        resolve({
+          stdout: Buffer.concat(stdout).toString(),
+          stderr: Buffer.concat(stderr).toString(),
+          code: 0,
+        });
+      }
+    }
 
-      let stdout = "";
-      let stderr = "";
+    function append(output: Buffer[], data: Buffer | string) {
+      const bytes = Buffer.byteLength(data);
+      if (bytes > remaining) return finish("ssh_exec_output_limit");
+      remaining -= bytes;
+      // Decode only at completion: a UTF-8 character may span chunks.
+      if (bytes) output.push(Buffer.from(data));
+    }
+    const onStdout = (data: Buffer | string) => append(stdout, data);
+    const onStderr = (data: Buffer | string) => append(stderr, data);
+    const onError = () => finish("ssh_exec_failed");
+    function onClose(code?: number | null, signal?: string | null) {
+      if (code === 0 && signal == null) finish();
+      else finish("ssh_exec_exit_failed");
+    }
 
-      stream.on("data", (data: Buffer) => {
-        stdout += data.toString();
-      });
-      stream.stderr.on("data", (data: Buffer) => {
-        stderr += data.toString();
-      });
+    try {
+      opts.client.exec(opts.command, (err, stream) => {
+        if (settled) {
+          if (stream) retireChannel(stream);
+          return;
+        }
+        channel = stream;
+        if (err || !stream) return onError();
 
-      stream.on("close", (code: number) => {
-        clearTimeout(timer);
-        resolve({ stdout, stderr, code: code ?? 0 });
+        stream.on("error", onError);
+        stream.stderr.on("error", onError);
+        stream.on("close", onClose);
+        stream.on("data", onStdout);
+        stream.stderr.on("data", onStderr);
       });
-    });
+    } catch {
+      onError();
+    }
   });
 }
 
@@ -237,31 +284,21 @@ async function stagePackage(
     const remoteTarball = `${stagingDir}/${filename}`;
     const tempTarball = `/tmp/${operationId}-${filename}`;
     const mkdir = sshUsername === "root" ? "mkdir" : "sudo mkdir";
-    const created = await execCommand({ client, command: `${mkdir} -p ${stagingDir}` });
-    if (created.code !== 0) {
-      client.end();
-      return { ok: false as const, error: "mkdir_failed", detail: created.stderr };
-    }
+    await execCommand({ client, command: `${mkdir} -p ${stagingDir}` });
     await scpFile({
       client,
       localPath: opts.localTarballPath,
       remotePath: sshUsername === "root" ? remoteTarball : tempTarball,
     });
     if (sshUsername !== "root") {
-      const moved = await execCommand({
+      await execCommand({
         client,
         command: `sudo mv ${tempTarball} ${remoteTarball} && sudo chown nex:nex ${remoteTarball}`,
       });
-      if (moved.code !== 0) {
-        client.end();
-        return { ok: false as const, error: "stage_move_failed", detail: moved.stderr };
-      }
     }
+    return remoteTarball;
+  } finally {
     client.end();
-    return { ok: true as const, remoteTarball };
-  } catch (error) {
-    client.end();
-    throw error;
   }
 }
 
@@ -335,15 +372,10 @@ export async function installPackageViaSSH(opts: SshInstallOptions): Promise<Pac
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      const staged = await stagePackage(opts, sshUsername, operationId, opts.version);
-      if (!staged.ok) {
-        lastError = `${staged.error}: ${staged.detail}`;
-        continue;
-      }
-
+      const remoteTarball = await stagePackage(opts, sshUsername, operationId, opts.version);
       const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
       return postPackage(`${runtimeUrl}/api/operator/packages/install`, "install", deliveryRequest(
-        opts, operationId, staged.remoteTarball, sha256, stats.size, { version: opts.version },
+        opts, operationId, remoteTarball, sha256, stats.size, { version: opts.version },
       ), operationId);
     } catch (err) {
       lastError = String(err);
@@ -414,14 +446,10 @@ export async function upgradePackageViaSSH(opts: SshUpgradeOptions): Promise<Pac
   const sha256 = await hashFileSha256(opts.localTarballPath);
   const stats = fs.statSync(opts.localTarballPath);
   try {
-    const staged = await stagePackage(opts, sshUsername, operationId, opts.targetVersion);
-    if (!staged.ok) {
-      return staged;
-    }
-
+    const remoteTarball = await stagePackage(opts, sshUsername, operationId, opts.targetVersion);
     const runtimeUrl = `http://${opts.host}:${opts.runtimePort}`;
     return postPackage(`${runtimeUrl}/api/operator/packages/upgrade`, "upgrade", deliveryRequest(
-      opts, operationId, staged.remoteTarball, sha256, stats.size, { target_version: opts.targetVersion },
+      opts, operationId, remoteTarball, sha256, stats.size, { target_version: opts.targetVersion },
     ), operationId);
   } catch (err) {
     return { ok: false, error: "ssh_delivery_failed", detail: String(err) };
