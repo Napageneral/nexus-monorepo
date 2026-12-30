@@ -297,8 +297,9 @@ export function createMcpServer(): McpServer {
         servers = servers.filter((s) => s.status === statusFilter);
       }
 
+      const installsByServer = ctx.store.getEffectiveAppInstallsForServers(servers.map((s) => s.serverId));
       const items = servers.map((s) => {
-        const installs = ctx.store.getServerEffectiveAppInstalls(s.serverId);
+        const installs = installsByServer.get(s.serverId) ?? [];
         return {
           serverId: s.serverId,
           displayName: s.displayName,
