@@ -3,25 +3,35 @@ package main
 import (
 	"context"
 	"encoding/json"
-	nexadapter "github.com/nexus-project/adapter-sdk-go"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	nexadapter "github.com/nexus-project/adapter-sdk-go"
 )
 
-func TestCaptureShopifyInventoryPageIsOneProviderPageAndExact(t *testing.T) {
+func captureInventoryFixture(t *testing.T, includeAll bool, pageInfo string, items ...string) ([]nexadapter.AdapterInboundRecord, string, bool, error) {
+	t.Helper()
+	edges := make([]string, len(items))
+	for i, item := range items {
+		edges[i] = fmt.Sprintf(`{"cursor":"inventory-%d","node":%s}`, i+1, item)
+	}
+	body := `{"data":{"inventoryItems":{"edges":[` + strings.Join(edges, ",") + `],"pageInfo":` + pageInfo + `}}}`
 	t.Cleanup(resetShopifyGlobals)
-	requests := 0
+	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/admin/oauth/access_token":
 			_, _ = response.Write([]byte(`{"access_token":"token"}`))
 		case "/admin/api/2026-01/graphql.json":
-			requests++
+			requests.Add(1)
 			var payload struct {
+				Query     string         `json:"query"`
 				Variables map[string]any `json:"variables"`
 			}
 			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
@@ -32,7 +42,10 @@ func TestCaptureShopifyInventoryPageIsOneProviderPageAndExact(t *testing.T) {
 				http.Error(response, "wrong page size", http.StatusBadRequest)
 				return
 			}
-			_, _ = response.Write([]byte(`{"data":{"inventoryItems":{"edges":[{"cursor":"inventory-1","node":{"id":"gid://shopify/InventoryItem/900719925474099312345","sku":"MOON-1","updatedAt":"2026-07-22T11:00:00Z","tracked":true,"variants":{"edges":[{"node":{"id":"gid://shopify/ProductVariant/900719925474099399999","inventoryPolicy":"CONTINUE","inventoryQuantity":7}}],"pageInfo":{"hasNextPage":false,"endCursor":"variant-1"}},"inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/2","updatedAt":"2026-07-22T11:01:00Z","location":{"id":"gid://shopify/Location/3","name":"Borden"},"quantities":[{"name":"available","quantity":7}]}}]}}}],"pageInfo":{"hasNextPage":true,"endCursor":"inventory-next"}}}}`))
+			if !strings.Contains(payload.Query, "inventoryLevels(first: 21)") || strings.Count(payload.Query, "pageInfo") != 2 {
+				t.Errorf("expected level lookahead and pageInfo only for items and variants: %s", payload.Query)
+			}
+			_, _ = response.Write([]byte(body))
 		default:
 			http.NotFound(response, request)
 		}
@@ -48,16 +61,27 @@ func TestCaptureShopifyInventoryPageIsOneProviderPageAndExact(t *testing.T) {
 		context.Background(), state,
 		time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC),
 		time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC),
-		"", false,
+		"", includeAll,
 	)
+	if requests.Load() != 1 {
+		t.Fatalf("got %d GraphQL requests, want one", requests.Load())
+	}
+	return records, next, complete, err
+}
+
+const inventoryFinalPage = `{"hasNextPage":false,"endCursor":"inventory-1"}`
+
+func TestCaptureShopifyInventoryPageIsOneProviderPageAndExact(t *testing.T) {
+	const item = `{"id":"gid://shopify/InventoryItem/900719925474099312345","sku":"MOON-1","updatedAt":"2026-07-22T11:00:00Z","tracked":true,"variants":{"edges":[{"node":{"id":"gid://shopify/ProductVariant/900719925474099399999","inventoryPolicy":"CONTINUE","inventoryQuantity":7}}],"pageInfo":{"hasNextPage":false,"endCursor":"variant-1"}},"inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/2","updatedAt":"2026-07-22T11:01:00Z","location":{"id":"gid://shopify/Location/3","name":"Borden"},"quantities":[{"name":"available","quantity":7}]}}]}}`
+	records, next, complete, err := captureInventoryFixture(t, false, `{"hasNextPage":true,"endCursor":"inventory-next"}`, item)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requests != 1 || len(records) != 1 || next != "inventory-next" || complete {
-		t.Fatalf("requests=%d records=%d next=%q complete=%v", requests, len(records), next, complete)
+	if len(records) != 1 || next != "inventory-next" || complete {
+		t.Fatalf("records=%d next=%q complete=%v", len(records), next, complete)
 	}
 	payloadJSON, _ := records[0].Payload.Payload["provider_object_json"].(string)
-	if !strings.Contains(payloadJSON, `"id":"gid://shopify/InventoryItem/900719925474099312345"`) {
+	if payloadJSON != item {
 		t.Fatalf("exact provider inventory object missing: %q", payloadJSON)
 	}
 	if _, present := records[0].Payload.Metadata["raw_provider_payload"]; present {
@@ -71,19 +95,8 @@ func TestCaptureShopifyInventoryPageIsOneProviderPageAndExact(t *testing.T) {
 }
 
 func TestCaptureShopifyInventoryReconcileIncludesUnchangedRows(t *testing.T) {
-	t.Cleanup(resetShopifyGlobals)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/admin/oauth/access_token":
-			_, _ = response.Write([]byte(`{"access_token":"token"}`))
-		case "/admin/api/2026-01/graphql.json":
-			_, _ = response.Write([]byte(`{"data":{"inventoryItems":{"edges":[{"cursor":"inventory-1","node":{"id":"gid://shopify/InventoryItem/1","sku":"MOON-1","updatedAt":"2020-01-01T00:00:00Z","tracked":true,"inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/2","updatedAt":"2020-01-01T00:00:00Z","location":{"id":"gid://shopify/Location/3","name":"Borden"},"quantities":[{"name":"available","quantity":7}]}}]}}}],"pageInfo":{"hasNextPage":false,"endCursor":"inventory-1"}}}}`))
-		}
-	}))
-	defer server.Close()
-	shopifyHTTPClient = server.Client()
-	state := &shopifyState{ConnectionID: "shopify-primary", ShopDomain: strings.TrimPrefix(server.URL, "https://"), ClientID: "client", ClientSecret: "secret", APIVersion: "2026-01"}
-	records, _, complete, err := captureShopifyInventoryPage(context.Background(), state, time.Now().Add(-time.Minute), time.Now(), "", true)
+	const item = `{"id":"gid://shopify/InventoryItem/1","sku":"MOON-1","updatedAt":"2020-01-01T00:00:00Z","tracked":true,"variants":{"edges":[],"pageInfo":{"hasNextPage":false}},"inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/2","updatedAt":"2020-01-01T00:00:00Z","location":{"id":"gid://shopify/Location/3","name":"Borden"},"quantities":[{"name":"available","quantity":7}]}}]}}`
+	records, _, complete, err := captureInventoryFixture(t, true, inventoryFinalPage, item)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,28 +106,89 @@ func TestCaptureShopifyInventoryReconcileIncludesUnchangedRows(t *testing.T) {
 }
 
 func TestCaptureShopifyInventoryPageRejectsTruncatedVariantBindings(t *testing.T) {
-	t.Cleanup(resetShopifyGlobals)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/admin/oauth/access_token":
-			_, _ = response.Write([]byte(`{"access_token":"token"}`))
-		case "/admin/api/2026-01/graphql.json":
-			_, _ = response.Write([]byte(`{"data":{"inventoryItems":{"edges":[{"cursor":"inventory-1","node":{"id":"gid://shopify/InventoryItem/1","sku":"MOON-1","updatedAt":"2026-07-22T11:00:00Z","tracked":true,"variants":{"edges":[],"pageInfo":{"hasNextPage":true,"endCursor":"variant-10"}},"inventoryLevels":{"edges":[]}}}],"pageInfo":{"hasNextPage":false,"endCursor":"inventory-1"}}}}`))
-		default:
-			http.NotFound(response, request)
-		}
-	}))
-	defer server.Close()
-	shopifyHTTPClient = server.Client()
-	state := &shopifyState{ConnectionID: "shopify-primary", ShopDomain: strings.TrimPrefix(server.URL, "https://"), ClientID: "client", ClientSecret: "secret", APIVersion: "2026-01"}
-	_, _, _, err := captureShopifyInventoryPage(
-		context.Background(), state,
-		time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC),
-		time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC),
-		"", false,
-	)
+	const item = `{"id":"gid://shopify/InventoryItem/1","sku":"MOON-1","updatedAt":"2026-07-22T11:00:00Z","tracked":true,"variants":{"edges":[],"pageInfo":{"hasNextPage":true,"endCursor":"variant-10"}},"inventoryLevels":{"edges":[]}}`
+	_, _, _, err := captureInventoryFixture(t, false, inventoryFinalPage, item)
 	if err == nil || !strings.Contains(err.Error(), "more than 10 variant bindings") {
 		t.Fatalf("expected truncated binding rejection, got %v", err)
+	}
+}
+
+func inventoryItemWithLevels(count, changedLevel int) string {
+	levels := make([]string, count)
+	for i := range levels {
+		updated := "2020-01-01T00:00:00Z"
+		if i+1 == changedLevel {
+			updated = "2026-07-22T11:00:00Z"
+		}
+		levels[i] = fmt.Sprintf(`{"node":{"id":"gid://shopify/InventoryLevel/%d","updatedAt":"%s","location":{"id":"gid://shopify/Location/%d"}}}`, i+1, updated, i+1)
+	}
+	return `{"id":"gid://shopify/InventoryItem/2", "updatedAt":"2020-01-01T00:00:00Z","variants":{"edges":[],"pageInfo":{"hasNextPage":false}},"inventoryLevels":{"edges":[` + strings.Join(levels, ",") + `]}}`
+}
+
+func TestCaptureShopifyInventoryLevelBounds(t *testing.T) {
+	for _, count := range []int{0, 20} {
+		item := inventoryItemWithLevels(count, count)
+		raw, err := decodeProviderJSONObject([]byte(item))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFingerprint := snapshotFingerprint(raw)
+		for mode, includeAll := range map[string]bool{"hot": false, "reconcile": true} {
+			t.Run(fmt.Sprintf("%s/%d", mode, count), func(t *testing.T) {
+				records, next, complete, err := captureInventoryFixture(t, includeAll, inventoryFinalPage, item)
+				if err != nil || len(records) != count || next != "" || !complete {
+					t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+				}
+				for i, record := range records {
+					if record.Payload.Payload["provider_object_json"] != item || record.Payload.Metadata["snapshot_fingerprint_sha256"] != wantFingerprint {
+						t.Fatalf("record %d changed inventory evidence or fingerprint", i)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCaptureShopifyInventoryRejectsLevelOverflow(t *testing.T) {
+	const valid = `{"id":"gid://shopify/InventoryItem/1","updatedAt":"2026-07-22T11:00:00Z","variants":{"edges":[],"pageInfo":{"hasNextPage":false}},"inventoryLevels":{"edges":[{"node":{"id":"gid://shopify/InventoryLevel/99"}}]}}`
+	const more = `{"hasNextPage":true,"endCursor":"inventory-next"}`
+	for mode, includeAll := range map[string]bool{"hot": false, "reconcile": true} {
+		for _, changed := range []int{0, 21} {
+			t.Run(fmt.Sprintf("%s/changed-%d", mode, changed), func(t *testing.T) {
+				records, next, complete, err := captureInventoryFixture(t, includeAll, more, valid, inventoryItemWithLevels(21, changed))
+				if err == nil || !strings.Contains(err.Error(), "more than 20 inventory levels") || len(records) != 0 || next != "" || complete {
+					t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+				}
+			})
+		}
+	}
+}
+
+func TestCaptureShopifyInventoryRejectsMalformedConnections(t *testing.T) {
+	const variants = `"variants":{"edges":[],"pageInfo":{"hasNextPage":false}}`
+	const levels = `"inventoryLevels":{"edges":[]}`
+	for name, fields := range map[string]string{
+		"absent levels":           variants,
+		"null levels":             variants + `,"inventoryLevels":null`,
+		"non-object levels":       variants + `,"inventoryLevels":[]`,
+		"absent edges":            variants + `,"inventoryLevels":{}`,
+		"null edges":              variants + `,"inventoryLevels":{"edges":null}`,
+		"non-array edges":         variants + `,"inventoryLevels":{"edges":{}}`,
+		"absent variants":         levels,
+		"absent pageInfo":         levels + `,"variants":{"edges":[]}`,
+		"null pageInfo":           levels + `,"variants":{"edges":[],"pageInfo":null}`,
+		"non-object pageInfo":     levels + `,"variants":{"edges":[],"pageInfo":[]}`,
+		"absent hasNextPage":      levels + `,"variants":{"edges":[],"pageInfo":{}}`,
+		"null hasNextPage":        levels + `,"variants":{"edges":[],"pageInfo":{"hasNextPage":null}}`,
+		"non-boolean hasNextPage": levels + `,"variants":{"edges":[],"pageInfo":{"hasNextPage":"false"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			item := `{"id":"gid://shopify/InventoryItem/1","updatedAt":"2020-01-01T00:00:00Z",` + fields + `}`
+			records, next, complete, err := captureInventoryFixture(t, false, inventoryFinalPage, item)
+			if err == nil || len(records) != 0 || next != "" || complete {
+				t.Fatalf("records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+			}
+		})
 	}
 }
 

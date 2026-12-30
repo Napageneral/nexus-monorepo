@@ -28,7 +28,7 @@ const shopifyInventorySourceDocument = `query SourceInventory($first: Int!, $aft
           }
           pageInfo { hasNextPage endCursor }
         }
-        inventoryLevels(first: 20) {
+        inventoryLevels(first: 21) {
           edges {
             node {
               id
@@ -43,6 +43,32 @@ const shopifyInventorySourceDocument = `query SourceInventory($first: Int!, $aft
     pageInfo { hasNextPage endCursor }
   }
 }`
+
+// Request one extra level to detect overflow without adding pagination fields
+// to the provider object used for inventory fingerprints.
+const shopifyInventoryLevelLimit = 20
+
+func validateInventoryConnections(item shopifyGraphQLInventoryItem) error {
+	// The typed bool alone cannot distinguish false from missing or null.
+	variants, _ := item.rawProviderPayload["variants"].(map[string]any)
+	pageInfo, _ := variants["pageInfo"].(map[string]any)
+	hasNextPage, ok := pageInfo["hasNextPage"].(bool)
+	if !ok {
+		return fmt.Errorf("Shopify inventory item %s variants.pageInfo.hasNextPage must be a boolean", item.ID)
+	}
+	if hasNextPage {
+		return fmt.Errorf("Shopify inventory item %s has more than 10 variant bindings", item.ID)
+	}
+	levels, _ := item.rawProviderPayload["inventoryLevels"].(map[string]any)
+	edges, ok := levels["edges"].([]any)
+	if !ok {
+		return fmt.Errorf("Shopify inventory item %s inventoryLevels.edges must be an array", item.ID)
+	}
+	if len(edges) > shopifyInventoryLevelLimit {
+		return fmt.Errorf("Shopify inventory item %s has more than %d inventory levels", item.ID, shopifyInventoryLevelLimit)
+	}
+	return nil
+}
 
 func captureShopifyInventoryPage(
 	ctx context.Context,
@@ -65,6 +91,12 @@ func captureShopifyInventoryPage(
 	if err != nil {
 		return nil, "", false, err
 	}
+	// Check the entire page before filtering. A missing level may be the only change.
+	for _, edge := range connection.Edges {
+		if err := validateInventoryConnections(edge.Node); err != nil {
+			return nil, "", false, err
+		}
+	}
 	sourceRequest := sourceGraphQLRequest(state, "SourceInventory", since, through, after, true)
 	sourceRequest.Request["query"] = nil
 	records := make([]nexadapter.AdapterInboundRecord, 0, len(connection.Edges))
@@ -76,9 +108,6 @@ func captureShopifyInventoryPage(
 		item := edge.Node
 		if strings.TrimSpace(item.ID) == "" {
 			continue
-		}
-		if item.Variants.PageInfo.HasNextPage {
-			return nil, "", false, fmt.Errorf("Shopify inventory item %s has more than 10 variant bindings", item.ID)
 		}
 		include := includeAll || inWindow(item.UpdatedAt)
 		for _, level := range item.InventoryLevels.Edges {
