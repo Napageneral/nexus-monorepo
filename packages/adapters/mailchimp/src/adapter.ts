@@ -17,7 +17,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { parse as parseCsv } from "csv-parse";
+import { CsvError, parse as parseCsv } from "csv-parse";
 import { Unzip, UnzipInflate, UnzipPassThrough } from "fflate";
 import {
   defineAdapter,
@@ -340,9 +340,10 @@ function connectionIdentity(client: MailchimpClient) {
 }
 
 function campaignTimestamp(campaign: UnknownRecord): number {
-  const source = textValue(campaign.send_time) ?? textValue(campaign.create_time);
+  const source = textValue(campaign.send_time ?? campaign.create_time);
   const parsed = source ? Date.parse(source) : NaN;
-  return Number.isFinite(parsed) ? parsed : Date.now();
+  if (!Number.isFinite(parsed)) throw new Error("Mailchimp invalid campaign timestamp");
+  return parsed;
 }
 
 const INVALID_SEARCH_MESSAGE = "Mailchimp Transactional search returned an invalid message";
@@ -535,12 +536,15 @@ function transactionalDeliveryState(value: unknown): string {
   return "uncertain";
 }
 
+const INVALID_EXPORT_TIMESTAMP = "Mailchimp Transactional export has an invalid timestamp";
+
 function exportTimestamp(row: UnknownRecord): number {
   const source = textValue(row.Date) ?? textValue(row.date);
-  if (!source) return Date.now();
+  if (!source) throw new Error(INVALID_EXPORT_TIMESTAMP);
   const utc = /(?:Z|[+-]\d\d:?\d\d)$/u.test(source) ? source : `${source.replace(" ", "T")}Z`;
   const parsed = Date.parse(utc);
-  return Number.isFinite(parsed) ? parsed : Date.now();
+  if (!Number.isFinite(parsed)) throw new Error(INVALID_EXPORT_TIMESTAMP);
+  return parsed;
 }
 
 function exportRowRecipientHash(row: UnknownRecord): string | undefined {
@@ -666,6 +670,8 @@ async function listAllCampaigns(
   })) {
     rows.push(...campaigns);
   }
+  // Check timestamps after pagination succeeds. A singleton never reaches the comparator.
+  for (const campaign of rows) campaignTimestamp(campaign);
   return rows.sort(compareCampaigns);
 }
 
@@ -927,16 +933,24 @@ async function exportTransactionalHistory(
     }
     pending.set(id, record);
   };
-  await pipeline(activityCsvChunks(client, resultUrl), parseCsv({
-    columns: true,
-    bom: true,
-    relax_column_count: true,
-    skip_empty_lines: true,
-    on_record(row) {
-      acceptRow(asRecord(row));
-      return null;
-    },
-  }));
+  try {
+    await pipeline(activityCsvChunks(client, resultUrl), parseCsv({
+      columns: true,
+      bom: true,
+      skip_empty_lines: true,
+      on_record(row) {
+        acceptRow(asRecord(row));
+        return null;
+      },
+    }));
+  } catch (error) {
+    // CsvError can include the raw record and provider column names.
+    if (!(error instanceof CsvError)) throw error;
+    if (error.code === "CSV_QUOTE_NOT_CLOSED") {
+      throw new Error("Mailchimp Transactional export has an unclosed CSV quote");
+    }
+    throw new Error("Mailchimp Transactional export has an invalid CSV row");
+  }
   if (options.coverage && rowCount < options.coverage.minimumRows) {
     throw new Error(
       `Mailchimp Transactional export does not cover the window (${options.coverage.reason}): the export returned ${rowCount} rows but the search found ${options.coverage.minimumRows} messages, so the provider's export retention no longer reaches this window`,
