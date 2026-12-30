@@ -121,6 +121,8 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
   function eventsRuntime(opts: {
     paused?: boolean;
     busy?: string;
+    pages?: Record<string, unknown>;
+    acknowledgement?: Row;
     previousCursor?: number;
     previousRoundup?: number;
     now?: string;
@@ -129,6 +131,10 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
     const invoke = mockInvoke(async (method: string, params: Record<string, unknown>) => {
       calls.push({ method, params });
       if (method === "jobs.runs.list") {
+        const page = String(
+          params.job_definition_id === "job-turn" ? params.status : params.job_definition_id,
+        );
+        if (opts.pages && Object.hasOwn(opts.pages, page)) return opts.pages[page];
         if (params.job_definition_id === "job-events") {
           return {
             runs:
@@ -192,7 +198,7 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
         }
       }
       if (method === "jobs.invoke") {
-        return { run: { id: "jobrun-turn-events" } };
+        return opts.acknowledgement ?? { run: { id: "jobrun-turn-events" } };
       }
       throw new Error(`unexpected ${method}`);
     });
@@ -241,6 +247,148 @@ describe("MoonSleep dedicated Customer Operations agent", () => {
       turn_run_id: "jobrun-turn-events",
       cursor_ms: Date.parse("2026-09-23T20:25:00Z"),
     });
+  });
+
+  const cursor = Date.parse("2026-09-23T20:10:00Z");
+  const morning = Date.parse("2026-09-23T12:00:00Z");
+  const afternoon = Date.parse("2026-09-23T20:00:00Z");
+
+  function messages(count: number, tied = false) {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `intake-${i + 1}`,
+      created_at: cursor + (tied ? 1 : i + 1),
+      output_json: { admitted: true, logical_message_id: `lm_${i + 1}` },
+    })).reverse();
+  }
+
+  function sourcePages(intake: Row[], watch: Row[] = []) {
+    return { "job-intake": { runs: intake }, "job-watch": { runs: watch } };
+  }
+
+  async function pass(pages: Row, previous: Row = { cursor_ms: cursor }) {
+    const { ctx, calls } = eventsRuntime({
+      pages: { ...pages, "job-events": { runs: [{ id: "prior", output_json: previous }] } },
+    });
+    const result = await execute(ctx);
+    const turns = calls.filter((call) => call.method === "jobs.invoke");
+    expect(turns).toHaveLength(1);
+    const { input, idempotency_key } = turns[0].params;
+    return { result, events: (input as { events: string[] }).events, key: idempotency_key };
+  }
+
+  it("drains 201 newest-first messages as 200 + 1 using only the covered cursor in each key", async () => {
+    const pages = sourcePages(messages(201));
+    const first = await pass(pages);
+    expect(first.result).toMatchObject({ events: 200, cursor_ms: cursor + 200 });
+    expect(first.key).toBe(`moonsleep:customer-agent-events:${cursor}:${cursor + 200}`);
+    const second = await pass(pages, first.result);
+    expect(second.result).toMatchObject({ events: 1, cursor_ms: cursor + 201 });
+    expect(second.key).toBe(`moonsleep:customer-agent-events:${cursor + 200}:${cursor + 201}`);
+    expect([...first.events, ...second.events]).toEqual(
+      Array.from({ length: 201 }, (_, i) =>
+        `New message from an unknown sender to our mail (message lm_${i + 1}).`,
+      ),
+    );
+  });
+
+  it("keeps intake and watch ties together even when a later row would fit", async () => {
+    const pages = sourcePages(messages(201), [
+      {
+        created_at: cursor + 200,
+        output_json: { input_events: [{ wake: true, order_reference: "#42", summary: "shipped" }] },
+      },
+    ]);
+    const first = await pass(pages);
+    expect(first.result).toMatchObject({ events: 199, cursor_ms: cursor + 199 });
+    const second = await pass(pages, first.result);
+    expect(second.events).toEqual([
+      expect.stringContaining("lm_200)"),
+      "#42: shipped.",
+      expect.stringContaining("lm_201)"),
+    ]);
+  });
+
+  it("reserves the roundup slot once and charges duplicate lines only once", async () => {
+    const intake = messages(200);
+    intake.splice(199, 0, { ...intake[199], id: "copy", created_at: cursor + 2 });
+    const pages = sourcePages(intake);
+    const first = await pass(pages, { cursor_ms: cursor, roundup_ms: morning });
+    expect(first.events[0]).toMatch(/^Scheduled roundup/);
+    expect(first.result).toMatchObject({ events: 200, cursor_ms: cursor + 199, roundup_ms: afternoon });
+    expect(first.key).toBe(
+      `moonsleep:customer-agent-events:${cursor}:${cursor + 199}:roundup-${afternoon}`,
+    );
+    const second = await pass(pages, first.result);
+    expect(second.events).toEqual([expect.stringContaining("lm_200)")]);
+  });
+
+  async function refusePage(pages: Row, error: RegExp, previousRoundup = morning) {
+    const { ctx, calls } = eventsRuntime({ pages, previousCursor: cursor, previousRoundup });
+    await expect(execute(ctx)).rejects.toThrow(error);
+    expect(calls.some((call) => call.method === "jobs.invoke")).toBe(false);
+  }
+
+  it("refuses an indivisible first group, including when a roundup reduces the budget", async () => {
+    await refusePage(sourcePages(messages(201, true)), /200-line budget/, afternoon);
+    await refusePage(sourcePages(messages(200, true)), /199-line budget/);
+  });
+
+  it.each(["job-events", "queued", "running", "job-intake", "job-watch"])(
+    "rejects missing or malformed runs on the %s page before requesting a turn",
+    async (page) => {
+      for (const payload of [{}, { records: [] }, { runs: {} }, { runs: [null] }]) {
+        await refusePage({ [page]: payload }, /jobs\.runs\.list/);
+      }
+    },
+  );
+
+  it("rejects incomplete watch events and unplaceable source rows", async () => {
+    for (const output_json of [
+      {},
+      { input_events: {} },
+      { input_events: [], input_events_truncated: true },
+    ]) {
+      const watch = [{ created_at: cursor + 2, output_json }];
+      await refusePage(sourcePages(messages(1), watch), /input_events/);
+    }
+    await refusePage(sourcePages([{ created_at: "invalid" }]), /created_at/);
+  });
+
+  it("refuses a full intake or watch page until it reaches the prior cursor", async () => {
+    await refusePage(sourcePages(messages(400)), /coverage at 400/);
+    const watch = Array.from({ length: 24 }, (_, i) => ({
+      created_at: cursor + 24 - i,
+      output_json: { input_events: [] },
+    }));
+    await refusePage(sourcePages(messages(1), watch), /coverage at 24/);
+    watch[23].created_at = cursor;
+    const covered = await pass(sourcePages(messages(1), watch));
+    expect(covered.result).toMatchObject({ events: 1, cursor_ms: cursor + 24 });
+  });
+
+  it.each([{}, { run: {} }, { run: { id: "  " } }, { run: { id: 123 } }])(
+    "returns no progress without an acknowledged turn ID in %j",
+    async (acknowledgement) => {
+      const { ctx, calls } = eventsRuntime({
+        acknowledgement,
+        previousCursor: cursor,
+        previousRoundup: morning,
+      });
+      await expect(execute(ctx)).rejects.toThrow(/nonblank run\.id/);
+      expect(calls.filter((call) => call.method === "jobs.invoke")).toHaveLength(1);
+    },
+  );
+
+  it("covers quiet rows without invoking a turn", async () => {
+    const { ctx, calls } = eventsRuntime({
+      previousCursor: cursor,
+      pages: sourcePages(
+        [{ created_at: cursor + 1, output_json: { admitted: false } }],
+        [{ created_at: cursor + 2, output_json: { input_events: [{ wake: false }] } }],
+      ),
+    });
+    expect(await execute(ctx)).toMatchObject({ events: 0, cursor_ms: cursor + 2 });
+    expect(calls.some((call) => call.method === "jobs.invoke")).toBe(false);
   });
 
   it("stays paused by default, and leaves events for the next pass while a turn is running", async () => {

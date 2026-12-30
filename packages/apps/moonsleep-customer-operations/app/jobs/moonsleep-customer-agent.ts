@@ -690,7 +690,11 @@ const TURN_BUSY_STATUSES = ["queued", "running"];
 
 function runCreatedMs(run: Record<string, unknown>): number {
   const value = run.created_at;
-  return typeof value === "number" ? value : Date.parse(asString(value)) || 0;
+  const at = typeof value === "number" ? value : Date.parse(asString(value));
+  if (!Number.isSafeInteger(at)) {
+    throw new Error("customer agent source run requires a valid created_at");
+  }
+  return at;
 }
 
 function runJson(
@@ -710,7 +714,15 @@ function runJson(
 
 function runsOf(payload: unknown): Record<string, unknown>[] {
   const runs = asObject(payload).runs;
-  return Array.isArray(runs) ? runs.map((run) => asObject(run)) : [];
+  if (!Array.isArray(runs)) {
+    throw new Error("jobs.runs.list must return a runs array");
+  }
+  return runs.map((run) => {
+    if (!run || typeof run !== "object" || Array.isArray(run)) {
+      throw new Error("jobs.runs.list returned an invalid run");
+    }
+    return asObject(run);
+  });
 }
 
 /** One intake run as an event line for the agent, or null when it is nothing the agent acts on. */
@@ -807,58 +819,73 @@ export async function executeMoonSleepCustomerAgentEvents(
       };
     }
   }
-  let nextCursor = cursorMs;
-  const found: Array<{ at: number; line: string }> = [];
-  for (const run of runsOf(
-    await ctx.invoke("jobs.runs.list", {
-      job_definition_id: intakeJobId,
-      status: "completed",
-      limit: EVENTS_INTAKE_SCAN,
-    }),
-  )) {
-    const at = runCreatedMs(run);
-    if (at <= cursorMs) {
-      continue;
+  const groups = new Map<number, Set<string>>();
+  async function scan(
+    jobId: string,
+    limit: number,
+    collect: (run: Record<string, unknown>, lines: Set<string>) => void,
+  ) {
+    const runs = runsOf(
+      await ctx.invoke("jobs.runs.list", { job_definition_id: jobId, status: "completed", limit }),
+    );
+    // Runs are newest first. A full page entirely after the cursor may hide older events or ties.
+    let reachedCursor = false;
+    for (const run of runs) {
+      const at = runCreatedMs(run);
+      if (at <= cursorMs) {
+        reachedCursor = true;
+        continue;
+      }
+      const lines = groups.get(at) ?? new Set<string>();
+      collect(run, lines);
+      groups.set(at, lines);
     }
-    nextCursor = Math.max(nextCursor, at);
-    const line = moonSleepAgentEventFromIntake(run);
-    if (line) {
-      found.push({ at, line });
+    if (runs.length > limit || (runs.length === limit && !reachedCursor)) {
+      throw new Error(`customer agent scan of ${jobId} cannot prove coverage at ${limit} runs`);
     }
   }
-  for (const run of runsOf(
-    await ctx.invoke("jobs.runs.list", {
-      job_definition_id: watchJobId,
-      status: "completed",
-      limit: EVENTS_WATCH_SCAN,
-    }),
-  )) {
-    const at = runCreatedMs(run);
-    if (at <= cursorMs) {
-      continue;
+
+  await scan(intakeJobId, EVENTS_INTAKE_SCAN, (run, lines) => {
+    const line = moonSleepAgentEventFromIntake(run);
+    if (line) lines.add(line);
+  });
+  await scan(watchJobId, EVENTS_WATCH_SCAN, (run, lines) => {
+    const output = runJson(run, "output_json");
+    if (!Array.isArray(output.input_events) || output.input_events_truncated === true) {
+      throw new Error("customer agent watch run requires a complete input_events array");
     }
-    nextCursor = Math.max(nextCursor, at);
-    const changes = runJson(run, "output_json").input_events;
-    for (const change of Array.isArray(changes) ? changes : []) {
+    for (const change of output.input_events) {
       const event = asObject(change);
       if (event.wake !== true) {
         continue;
       }
       const order = asString(event.order_reference) || "An order";
       const loop = asString(event.loop_id);
-      found.push({
-        at,
-        line: `${order}: ${clip(asString(event.summary) || asString(event.change), 300)}${loop ? ` (loop ${loop})` : ""}.`,
-      });
+      lines.add(
+        `${order}: ${clip(asString(event.summary) || asString(event.change), 300)}${loop ? ` (loop ${loop})` : ""}.`,
+      );
     }
+  });
+
+  // A timestamp is indivisible across both sources. Quiet and duplicate-only groups cost no slots.
+  const budget = MAX_EVENTS - Number(roundupDue);
+  const included = new Set<string>();
+  let nextCursor = cursorMs;
+  for (const [at, lines] of [...groups].sort(([a], [b]) => a - b)) {
+    const fresh = [...lines].filter((line) => !included.has(line));
+    if (included.size + fresh.length > budget) {
+      if (!included.size) {
+        throw new Error(`customer agent events at ${at} exceed the ${budget}-line budget`);
+      }
+      break;
+    }
+    for (const line of fresh) included.add(line);
+    nextCursor = at;
   }
-  if (found.length === 0 && !roundupDue) {
+  if (!included.size && !roundupDue) {
     return { ok: true, no_effect: true, events: 0, cursor_ms: nextCursor, roundup_ms: roundupMs };
   }
-  const events = [
-    ...(roundupDue ? [roundupLine(dueRoundup)] : []),
-    ...new Set(found.toSorted((a, b) => a.at - b.at).map((entry) => entry.line)),
-  ].slice(0, MAX_EVENTS);
+  const events = [...(roundupDue ? [roundupLine(dueRoundup)] : []), ...included];
   const invoked = asObject(
     await ctx.invoke("jobs.invoke", {
       job_id: turnJobId,
@@ -870,11 +897,15 @@ export async function executeMoonSleepCustomerAgentEvents(
         (roundupDue ? `:roundup-${dueRoundup}` : ""),
     }),
   );
+  const turnRunId = asString(asObject(invoked.run).id).trim();
+  if (!turnRunId) {
+    throw new Error("customer agent turn invocation requires a nonblank run.id");
+  }
   return {
     ok: true,
     no_effect: true,
     events: events.length,
-    turn_run_id: asString(asObject(invoked.run).id) || null,
+    turn_run_id: turnRunId,
     cursor_ms: nextCursor,
     roundup_ms: roundupDue ? dueRoundup : roundupMs,
     sample: events.slice(0, 5),
