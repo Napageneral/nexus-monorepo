@@ -16,9 +16,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { type AdapterInboundRecord, AdapterInboundRecordSchema } from "@nexus-project/adapter-sdk-ts";
+import { type AdapterInboundRecord, AdapterInboundRecordSchema, runAdapter } from "@nexus-project/adapter-sdk-ts";
 import { __test__, alibabaAdapter } from "./adapter.ts";
 
 const PDF_BYTES = Buffer.from("%PDF-1.7\nimmutable pdf fixture\n%%EOF\n", "ascii");
@@ -268,7 +269,7 @@ function monitorFixture(t: TestContext) {
   t.mock.method(Date, "now", () => now);
   t.mock.timers.enable({ apis: ["setTimeout"] });
 
-  async function start(onEmit?: (row: AdapterInboundRecord, controller: AbortController) => void) {
+  async function start(onEmit?: (row: AdapterInboundRecord, controller: AbortController) => void | Promise<void>) {
     const monitor = alibabaAdapter.operations["adapter.monitor.start"];
     assert.ok(monitor);
     const controller = new AbortController();
@@ -286,8 +287,8 @@ function monitorFixture(t: TestContext) {
         error(_format: string, message: unknown) { errors.push(String(message)); },
       },
     };
-    const running = monitor(ctx, { connection_id }, (row) => {
-      onEmit?.(row, controller);
+    const running = monitor(ctx, { connection_id }, async (row) => {
+      await onEmit?.(row, controller);
       emitted.push(row);
     });
     async function stop() {
@@ -330,6 +331,53 @@ function reviseProjection(
   writeJson(join(adapterDir, "complete.json"), receipt);
   writeJson(join(snapshotPath, "complete.json"), receipt);
 }
+
+for (const command of ["records.backfill", "adapter.monitor.start"]) {
+  test(`${command} waits for stdout and stops at the first broken pipe`, async (t) => {
+    const { root } = monitorFixture(t);
+    const context = join(root, "context.json");
+    writeJson(context, { platform: "alibaba", connection_id: "test", config: { snapshot_root: root } });
+    const stdout = new PassThrough({ highWaterMark: 1 });
+    const stderr = new PassThrough();
+    const writes = t.mock.method(stdout, "write");
+    const running = runAdapter(alibabaAdapter, {
+      argv: ["node", "adapter", command, "--connection", "test", "--since", "2026-01-01"],
+      env: { NEXUS_ADAPTER_CONTEXT_PATH: context },
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stderr: stderr as unknown as NodeJS.WriteStream,
+      patchConsole: false,
+      installSignalHandlers: false,
+    });
+    await nextTurn();
+    assert.equal(writes.mock.callCount(), 1);
+    assert.equal(stdout.writableNeedDrain, true);
+    const first = JSON.parse(stdout.read().toString());
+    assert.equal(first.payload.source_record_type, "alibaba.attachment");
+    await nextTurn();
+    assert.equal(writes.mock.callCount(), 2);
+    assert.equal(stdout.listenerCount("drain"), 1);
+    stdout.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    assert.equal(await running, 1);
+    assert.match(stderr.read().toString(), /write EPIPE/);
+    assert.equal(writes.mock.callCount(), 2);
+    assert.equal(stdout.listenerCount("drain"), 0);
+  });
+}
+
+test("a rejected emission leaves the failed row and later rows eligible on the next scan", async (t) => {
+  let attempts = 0;
+  const { initial, errors, poll } = await monitorFixture(t).start(async () => {
+    await Promise.resolve();
+    if (++attempts === 2) throw new Error("delivery failed");
+  });
+  assert.equal(initial.length, 1);
+  assert.equal(errors.shift(), "delivery failed");
+  const retried = await poll();
+  assert.equal(retried.length, 3);
+  assert.equal(retried[0]!.payload.external_record_id, "message:m-1");
+  assert.equal(attempts, 5);
+  assert.deepEqual(await poll(), []);
+});
 
 test("monitor replays unchanged records every six hours across 288 quarter-hour scans", async (t) => {
   const { initial, poll } = await monitorFixture(t).start();

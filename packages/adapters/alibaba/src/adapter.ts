@@ -23,6 +23,7 @@ import {
   type AdapterContext,
   type AdapterHealth,
   type AdapterInboundRecord,
+  type BackfillHandler,
   defineAdapter,
   sleepWithSignal,
 } from "@nexus-project/adapter-sdk-ts";
@@ -1393,11 +1394,14 @@ function health(config: AlibabaRuntimeConfig): Omit<AdapterHealth, "connection_i
   };
 }
 
+type RecordEmitter = Parameters<BackfillHandler>[2];
+
 async function backfill(
   ctx: RuntimeContextLike,
   args: Omit<AdapterBackfillWindow, "connection_id">,
-  emit: (record: AdapterInboundRecord) => void,
+  output: RecordEmitter,
 ): Promise<void> {
+  const emit = output.async ?? output;
   const config = readRuntimeConfig(ctx);
   const snapshot = loadSnapshot(latestSnapshot(config.snapshot_root));
   const rows = recordsForWindow(
@@ -1412,13 +1416,17 @@ async function backfill(
     snapshot.ref,
     connectionId(ctx),
     config.adapter_state_dir,
-  )) emit(row);
+  )) {
+    ctx.signal.throwIfAborted();
+    await emit(row);
+  }
 }
 
 async function monitor(
   ctx: RuntimeContextLike,
-  emit: (record: AdapterInboundRecord) => void,
+  output: RecordEmitter,
 ): Promise<void> {
+  const emit = output.async ?? output;
   const config = readRuntimeConfig(ctx);
   const emitted = new Map<string, { digest: string; emittedAtMs: number }>();
   while (!ctx.signal.aborted) {
@@ -1437,7 +1445,8 @@ async function monitor(
         if (previous?.digest === digest && Date.now() - previous.emittedAtMs < MONITOR_REPLAY_MS) {
           continue;
         }
-        emit(row);
+        await emit(row);
+        if (ctx.signal.aborted) return;
         emitted.set(key, { digest, emittedAtMs: Date.now() });
       }
       // A failed or interrupted scan cannot establish which records left the window.
@@ -1446,6 +1455,8 @@ async function monitor(
         if (!seen.has(key)) emitted.delete(key);
       }
     } catch (error) {
+      // Snapshot errors can be retried. A failed stdout cannot recover on the next poll.
+      if (ctx.signal.aborted || asRecord(error).code === "EPIPE") throw error;
       ctx.log.error(
         "Alibaba snapshot monitor failed: %s",
         error instanceof Error ? error.message : String(error),

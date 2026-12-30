@@ -2,7 +2,6 @@ import type {
   AdapterConnectionIdentity,
   AdapterAuthManifest,
   AdapterHealth,
-  AdapterInboundRecord,
   AdapterInfo,
   AdapterMethod,
   AdapterMethodCatalog,
@@ -16,6 +15,7 @@ import type {
   AdapterDefinition,
   AdapterMethodInvokeRequest,
   AdapterOperations,
+  RecordEmitter,
   AdapterSetupRequest,
   AdapterBackfillWindow,
 } from "./run.js";
@@ -68,12 +68,12 @@ export type DefineAdapterConfig<TClient> = {
   ingest?: {
     monitor?: (
       ctx: DefinedAdapterContext<TClient>,
-      emit: (record: AdapterInboundRecord) => void,
+      emit: RecordEmitter,
     ) => MaybePromise<void>;
     backfill?: (
       ctx: DefinedAdapterContext<TClient>,
       args: Omit<AdapterBackfillWindow, "connection_id">,
-      emit: (record: AdapterInboundRecord) => void,
+      emit: RecordEmitter,
     ) => MaybePromise<void>;
   };
   setup?: {

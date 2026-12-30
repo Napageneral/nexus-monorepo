@@ -1,6 +1,6 @@
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
 import { createAdapterLogger, patchConsoleToStderr, type AdapterLogger } from "./logger.js";
-import { writeJSONLine } from "./io.js";
+import { serializeJSONLine, writeJSONLine } from "./io.js";
 import { createAdapterServeSession, type AdapterServeSession } from "./serve.js";
 import {
   AdapterConnectionIdentitySchema,
@@ -45,17 +45,23 @@ export type AdapterBackfillWindow = {
   to?: Date;
 };
 
+export type RecordEmitter = {
+  (record: AdapterInboundRecord): void;
+  /** Await before advancing state. Plain callbacks supplied by direct callers still work. */
+  async?: (record: AdapterInboundRecord) => Promise<void>;
+};
+
 export type AdapterOperations = {
   "adapter.info"?: (ctx: AdapterContext) => AdapterInfo | Promise<AdapterInfo>;
   "adapter.monitor.start"?: (
     ctx: AdapterContext,
     args: { connection_id: string },
-    emit: (record: AdapterInboundRecord) => void,
+    emit: RecordEmitter,
   ) => void | Promise<void>;
   "records.backfill"?: (
     ctx: AdapterContext,
     args: AdapterBackfillWindow,
-    emit: (record: AdapterInboundRecord) => void,
+    emit: RecordEmitter,
   ) => void | Promise<void>;
   "adapter.health"?: (
     ctx: AdapterContext,
@@ -165,12 +171,23 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
     return handler;
   }
 
-  const emit = (record: AdapterInboundRecord) => {
-    const payload = validateOutput ? AdapterInboundRecordSchema.parse(record) : record;
-    writeJSONLine(stdout, payload);
+  const payloadFor = (record: AdapterInboundRecord) =>
+    validateOutput ? AdapterInboundRecordSchema.parse(record) : record;
+  // Synchronous adapters can write a checkpoint immediately after emit. Never queue
+  // their records behind a promise, which would let the checkpoint overtake them.
+  const emit: RecordEmitter = (record) => writeJSONLine(stdout, payloadFor(record));
+  emit.async = async (record) => {
+    const line = serializeJSONLine(payloadFor(record));
+    try {
+      await writeRecord(stdout, line, ctx.signal);
+    } catch (error) {
+      controller.abort(error);
+      throw error;
+    }
   };
 
-  const onSignal = () => controller.abort();
+  const shutdown = new DOMException("Adapter shutdown requested", "AbortError");
+  const onSignal = () => controller.abort(shutdown);
   if (installSignalHandlers) {
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
@@ -270,6 +287,7 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
       }
     }
   } catch (err) {
+    if (err === shutdown && command === "adapter.monitor.start") return 0;
     log.error("%s", errorToString(err));
     return 1;
   } finally {
@@ -278,6 +296,45 @@ export async function runAdapter(adapter: AdapterDefinition, opts: RunAdapterOpt
       process.off("SIGTERM", onSignal);
     }
   }
+}
+
+// A true write result only means there is room in the buffer. Even that write
+// can fail asynchronously (e.g. EPIPE), so also wait for its completion callback.
+async function writeRecord(stdout: NodeJS.WriteStream, line: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (stdout.errored) throw stdout.errored;
+  if (stdout.destroyed || stdout.closed || stdout.writableEnded) throw new Error("stdout is closed");
+
+  let cleanup: () => void;
+  await new Promise<void>((resolve, reject) => {
+    let written = false;
+    let drained = false;
+    const onDrain = () => {
+      drained = true;
+      if (written) resolve();
+    };
+    const onClose = () => reject(stdout.errored ?? new Error("stdout closed during record write"));
+    const onAbort = () => reject(signal.reason);
+    cleanup = () => {
+      stdout.off("drain", onDrain);
+      stdout.off("error", reject);
+      stdout.off("close", onClose);
+      stdout.off("finish", onClose);
+      signal.removeEventListener("abort", onAbort);
+    };
+    stdout.on("error", reject);
+    stdout.on("close", onClose);
+    stdout.on("finish", onClose);
+    signal.addEventListener("abort", onAbort);
+    const accepted = stdout.write(line, (error) => {
+      // Node calls this before emitting "error". Keep the listener through that event.
+      if (error) return process.nextTick(reject, error);
+      written = true;
+      if (drained) resolve();
+    });
+    if (accepted) onDrain();
+    else stdout.once("drain", onDrain);
+  }).finally(() => cleanup());
 }
 
 function printUsage(name: string, stderr: NodeJS.WriteStream): void {
