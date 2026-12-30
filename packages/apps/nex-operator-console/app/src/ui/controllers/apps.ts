@@ -28,31 +28,30 @@ export type AppsState = {
   appMethods: InstalledAppMethod[];
 };
 
-function syncSelectedApp(state: AppsState) {
+const pendingMethods = new WeakMap<AppsState, object>();
+
+function selectedAppId(state: AppsState) {
   const selected = state.selectedAppId.trim();
   if (selected && state.installedApps.some((app) => app.id === selected)) {
-    return;
+    return selected;
   }
-  state.selectedAppId = state.installedApps[0]?.id ?? "";
+  return state.installedApps[0]?.id ?? "";
 }
 
 export async function loadInstalledApps(state: AppsState) {
-  if (!state.client || !state.connected || state.appsLoading) {
+  const client = state.client;
+  if (!client || !state.connected || state.appsLoading) {
     return;
   }
   state.appsLoading = true;
   state.appsError = null;
   try {
-    const result = await state.client.request<{ apps?: InstalledApp[] }>("apps.list", {});
+    const result = await client.request<{ apps?: InstalledApp[] }>("apps.list", {});
+    if (state.client !== client || !state.connected) return;
     state.installedApps = Array.isArray(result?.apps) ? result.apps : [];
-    syncSelectedApp(state);
-    if (state.selectedAppId) {
-      await loadInstalledAppMethods(state, state.selectedAppId);
-    } else {
-      state.appMethods = [];
-      state.appMethodsError = null;
-    }
+    await loadInstalledAppMethods(state, selectedAppId(state));
   } catch (error) {
+    if (state.client !== client || !state.connected) return;
     state.appsError = error instanceof Error ? error.message : String(error);
   } finally {
     state.appsLoading = false;
@@ -60,27 +59,47 @@ export async function loadInstalledApps(state: AppsState) {
 }
 
 export async function loadInstalledAppMethods(state: AppsState, id: string) {
-  if (!state.client || !state.connected) {
-    return;
-  }
   const trimmed = id.trim();
   if (!trimmed) {
-    state.appMethods = [];
+    pendingMethods.delete(state);
     state.selectedAppId = "";
+    state.appMethods = [];
+    state.appMethodsError = null;
+    state.appMethodsLoading = false;
     return;
   }
+  const client = state.client;
+  if (!client || !state.connected) {
+    return;
+  }
+  const token = {};
+  pendingMethods.set(state, token);
+  const current = () =>
+    pendingMethods.get(state) === token &&
+    state.client === client &&
+    state.connected &&
+    state.selectedAppId === trimmed;
+
+  if (state.selectedAppId !== trimmed) state.appMethods = [];
   state.selectedAppId = trimmed;
   state.appMethodsLoading = true;
   state.appMethodsError = null;
   try {
-    const result = await state.client.request<{ methods?: InstalledAppMethod[] }>(
+    const result = await client.request<{ methods?: InstalledAppMethod[] }>(
       "apps.methods",
       { id: trimmed },
     );
-    state.appMethods = Array.isArray(result?.methods) ? result.methods : [];
+    if (current()) {
+      state.appMethods = Array.isArray(result?.methods) ? result.methods : [];
+    }
   } catch (error) {
-    state.appMethodsError = error instanceof Error ? error.message : String(error);
+    if (current()) {
+      state.appMethodsError = error instanceof Error ? error.message : String(error);
+    }
   } finally {
-    state.appMethodsLoading = false;
+    if (pendingMethods.get(state) === token) {
+      pendingMethods.delete(state);
+      state.appMethodsLoading = false;
+    }
   }
 }
