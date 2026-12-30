@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import type { MailWorker } from "./runtime.js";
 import executeMoonSleepGmailClassificationBackfill from "./moonsleep-gmail-classification-backfill.js";
@@ -28,6 +29,14 @@ function baseContext(overrides: Partial<MailWorker> = {}): MailWorker {
   };
 }
 
+function observation(messageId: string, mailbox: number) {
+  return {
+    id: `gmail:message-observation:${messageId}:${mailbox}`,
+    platform: "gmail",
+    metadata: { message_id: messageId },
+  };
+}
+
 function invokeRouter(
   records: Array<{
     id: string;
@@ -36,6 +45,7 @@ function invokeRouter(
     received_at?: number;
     metadata?: Record<string, unknown>;
   }>,
+  getRecord?: (id: string) => Promise<unknown>,
 ) {
   let nextRun = 0;
   return vi.fn(async (method: string, params: Record<string, unknown>) => {
@@ -44,6 +54,9 @@ function invokeRouter(
     }
     if (method === "records.list") {
       return { records };
+    }
+    if (method === "records.get" && getRecord) {
+      return getRecord(String(params.id));
     }
     if (method === "jobs.invoke") {
       nextRun += 1;
@@ -202,74 +215,135 @@ describe("MoonSleep Gmail classification backfill controller", () => {
     });
   });
 
-  it("classifies an observation when its canonical Gmail message is absent", async () => {
-    let nextRun = 0;
-    const invoke = vi.fn(async (method: string, params: Record<string, unknown>) => {
-      if (method === "jobs.runs.list") {
-        return { runs: [] };
+  it("shares in-flight and completed canonical reads and admits in scan order", async () => {
+    const getRecord = vi.fn(async (id: string) => ({ record: { id, platform: "gmail" } }));
+    const first = { id: "gmail:message:first", platform: "gmail" };
+    const second = { id: "gmail:message:second", platform: "gmail", timestamp: 20, received_at: 21 };
+    const invoke = invokeRouter([
+      observation("shared", 1),
+      observation("shared", 2),
+      observation("shared", 3),
+      { id: "gmail:message:done", platform: "gmail" },
+      first,
+      second,
+      { id: "gmail:message:later", platform: "gmail", timestamp: 10, received_at: 11 },
+    ], getRecord);
+    const completed: string[] = [];
+    const lookup = vi.fn<MailWorker["derivedRecords"]["lookup"]>(async ({ source_record_id }) => {
+      if (source_record_id === "gmail:message:done") {
+        return { record_id: "derived", assertion: {} };
       }
-      if (method === "records.list") {
-        return {
-          records: [
-            {
-              id: "gmail:message-observation:provider-only:observation-1",
-              platform: "gmail",
-              metadata: { message_id: "provider-only" },
-            },
-          ],
-        };
-      }
-      if (method === "records.get") {
-        expect(params).toEqual({ id: "gmail:message:provider-only" });
-        throw new Error("record not found");
-      }
-      if (method === "jobs.invoke") {
-        nextRun += 1;
-        return { run: { id: `queued-${nextRun}` } };
-      }
-      throw new Error(`unexpected method ${method}`);
+      if (source_record_id === first.id) await nextTurn();
+      completed.push(source_record_id);
+      return null;
     });
     const result = await executeMoonSleepGmailClassificationBackfill(
-      baseContext({
-        input: {
-          ...baseContext().input,
-          remaining_enqueue_budget: 1,
-        },
-        invoke,
-        derivedRecords: { lookup: vi.fn().mockResolvedValue(null), commit: vi.fn() },
-      }),
+      baseContext({ invoke, derivedRecords: { lookup, commit: vi.fn() } }),
     );
+
+    expect(getRecord).toHaveBeenCalledExactlyOnceWith("gmail:message:shared");
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(completed).toEqual([second.id, first.id]);
+    expect(invoke.mock.calls.filter(([method]) => method === "jobs.invoke").map(([, p]) => p))
+      .toMatchObject([
+        { job_id: "job-classifier", input: { event: { properties: { record_id: first.id } } } },
+        { job_id: "job-classifier", input: { event: { properties: { record_id: second.id } } } },
+        { job_id: "job-backfill", input: { scan_offset: 6, scan_before_id: second.id } },
+      ]);
     expect(result).toMatchObject({
-      records_examined: 1,
-      canonical_duplicates_skipped: 0,
-      enqueued: 1,
-      remaining_enqueue_budget: 0,
+      records_examined: 6,
+      canonical_duplicates_skipped: 3,
+      already_classified: 1,
+      enqueued: 2,
+      remaining_enqueue_budget: 48,
+      next_scan_offset: 6,
+      next_scan_cursor: { timestamp: 20, receivedAt: 21, id: second.id },
     });
   });
 
-  it("fails closed when canonical Gmail message lookup is unavailable", async () => {
-    const invoke = vi.fn(async (method: string) => {
-      if (method === "jobs.runs.list") {
-        return { runs: [] };
-      }
-      if (method === "records.list") {
-        return {
-          records: [
-            {
-              id: "gmail:message-observation:provider-1:observation-1",
-              platform: "gmail",
-              metadata: { message_id: "provider-1" },
-            },
-          ],
-        };
-      }
-      if (method === "records.get") {
-        throw new Error("records.get failed: database unavailable");
-      }
-      throw new Error(`unexpected method ${method}`);
+  it.each(["canonical", "classification"])("bounds concurrent %s reads", async (stage) => {
+    let active = 0;
+    let peak = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
     });
-    await expect(
-      executeMoonSleepGmailClassificationBackfill(baseContext({ invoke })),
-    ).rejects.toThrow("records.get failed: database unavailable");
+    async function read() {
+      active += 1;
+      peak = Math.max(peak, active);
+      await gate;
+      active -= 1;
+    }
+    const records = Array.from({ length: 17 }, (_, i) =>
+      stage === "canonical" ? observation(String(i), 1) : { id: `gmail:message:${i}`, platform: "gmail" },
+    );
+    const invoke = invokeRouter(records, async (id) => {
+      await read();
+      return { record: { id, platform: "gmail" } };
+    });
+    const lookup = vi.fn(async () => {
+      await read();
+      return { record_id: "derived", assertion: {} };
+    });
+    const pass = executeMoonSleepGmailClassificationBackfill(baseContext({
+      input: { ...baseContext().input, max_outstanding: 8 },
+      invoke,
+      derivedRecords: { lookup, commit: vi.fn() },
+    }));
+    await nextTurn();
+    release();
+    await expect(pass).resolves.toMatchObject({ records_examined: 17, enqueued: 0 });
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+  });
+
+  it("shares a genuine miss but checks each observation and refreshes on the next page", async () => {
+    const getRecord = vi.fn(async (id: string) => ({ record: { id, platform: "gmail" } }))
+      .mockRejectedValueOnce(new Error("record not found"));
+    const records = [observation("provider-only", 1), observation("provider-only", 2)];
+    const invoke = invokeRouter(records, getRecord);
+    const ctx = baseContext({
+      input: { ...baseContext().input, remaining_enqueue_budget: 2 },
+      invoke,
+      derivedRecords: { lookup: vi.fn().mockResolvedValue(null), commit: vi.fn() },
+    });
+    await expect(executeMoonSleepGmailClassificationBackfill(ctx)).resolves.toMatchObject({
+      records_examined: 2,
+      canonical_duplicates_skipped: 0,
+      enqueued: 2,
+      remaining_enqueue_budget: 0,
+    });
+    expect(getRecord).toHaveBeenCalledExactlyOnceWith("gmail:message:provider-only");
+    expect(vi.mocked(ctx.derivedRecords.lookup).mock.calls.map(([r]) => r.source_record_id))
+      .toEqual(records.map((r) => r.id));
+
+    await expect(executeMoonSleepGmailClassificationBackfill(ctx)).resolves.toMatchObject({
+      canonical_duplicates_skipped: 2,
+      enqueued: 0,
+    });
+    expect(getRecord).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops before admitting a wave if a classification read fails", async () => {
+    const invoke = invokeRouter([
+      { id: "gmail:message:first", platform: "gmail" },
+      { id: "gmail:message:second", platform: "gmail" },
+    ]);
+    const outage = new Error("classification lookup unavailable");
+    const lookup = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(outage);
+    const ctx = baseContext({ invoke, derivedRecords: { lookup, commit: vi.fn() } });
+    await expect(executeMoonSleepGmailClassificationBackfill(ctx)).rejects.toBe(outage);
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
+  });
+
+  it("propagates a shared canonical outage without admitting work or a continuation", async () => {
+    const outage = new Error("records.get failed: database unavailable");
+    const getRecord = vi.fn().mockRejectedValue(outage);
+    const invoke = invokeRouter([observation("provider-1", 1), observation("provider-1", 2)], getRecord);
+    const ctx = baseContext({ invoke });
+    await expect(executeMoonSleepGmailClassificationBackfill(ctx)).rejects.toBe(outage);
+    expect(getRecord).toHaveBeenCalledExactlyOnceWith("gmail:message:provider-1");
+    expect(ctx.derivedRecords.lookup).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("jobs.invoke", expect.anything());
   });
 });

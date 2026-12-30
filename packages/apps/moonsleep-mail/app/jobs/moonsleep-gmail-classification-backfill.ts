@@ -1,4 +1,9 @@
-import { mailHandler, isIdempotencyPayloadMismatch, type JobScriptContext } from "./runtime.js";
+import {
+  mailHandler,
+  isIdempotencyPayloadMismatch,
+  type DerivedRecordLookupRequest,
+  type JobScriptContext,
+} from "./runtime.js";
 import { asBoolean, asObject, asString, boundedInteger, nonRetryable, sha256 } from "./mail-evidence.js";
 import {
   activeRunCount,
@@ -23,6 +28,8 @@ import {
   isMoonSleepGmailMessageSourceRecordId,
   moonSleepGmailClassifierAssertionIdentity,
 } from "./moonsleep-gmail-classifier.js";
+
+const LOOKUP_CONCURRENCY = 8;
 
 type GmailRecord = {
   id?: unknown;
@@ -124,19 +131,7 @@ function classifierIdempotencyKey(sourceRecordId: string): string {
   return `moonsleep:gmail-classifier:${MOONSLEEP_GMAIL_CLASSIFIER_PRODUCER_VERSION}:${sha256(sourceRecordId)}`;
 }
 
-async function canonicalMessageExistsForObservation(
-  ctx: JobScriptContext,
-  record: GmailRecord,
-  sourceRecordId: string,
-): Promise<boolean> {
-  if (!sourceRecordId.startsWith("gmail:message-observation:")) {
-    return false;
-  }
-  const messageId = asString(asObject(record.metadata).message_id);
-  if (!messageId) {
-    return false;
-  }
-  const canonicalId = `gmail:message:${messageId}`;
+async function canonicalMessageExists(ctx: JobScriptContext, canonicalId: string): Promise<boolean> {
   try {
     const read = await ctx.invoke<{ record?: GmailRecord }>("records.get", { id: canonicalId });
     return asString(read.record?.id) === canonicalId && asString(read.record?.platform) === "gmail";
@@ -151,6 +146,39 @@ async function canonicalMessageExistsForObservation(
     }
     throw error;
   }
+}
+
+async function checkRecord(
+  ctx: JobScriptContext,
+  record: GmailRecord,
+  canonicalReads: Map<string, Promise<boolean>>,
+): Promise<"non_message" | "draft" | "duplicate" | "classified" | DerivedRecordLookupRequest> {
+  const sourceRecordId = asString(record.id);
+  if (asString(record.platform) !== "gmail" || !isMoonSleepGmailMessageSourceRecordId(sourceRecordId)) {
+    return "non_message";
+  }
+  if (isMoonSleepGmailDraftRecord(record)) {
+    return "draft";
+  }
+  const messageId = asString(asObject(record.metadata).message_id);
+  if (sourceRecordId.startsWith("gmail:message-observation:") && messageId) {
+    const canonicalId = `gmail:message:${messageId}`;
+    let exists = canonicalReads.get(canonicalId);
+    if (!exists) {
+      exists = canonicalMessageExists(ctx, canonicalId);
+      canonicalReads.set(canonicalId, exists);
+    }
+    if (await exists) {
+      return "duplicate";
+    }
+  }
+  const classification = {
+    source_record_id: sourceRecordId,
+    producer_id: MOONSLEEP_GMAIL_CLASSIFIER_PRODUCER_ID,
+    producer_version: MOONSLEEP_GMAIL_CLASSIFIER_PRODUCER_VERSION,
+    assertion_id: moonSleepGmailClassifierAssertionIdentity(sourceRecordId),
+  };
+  return (await ctx.derivedRecords.lookup(classification)) ? "classified" : classification;
 }
 
 function controllerIdempotencyKey(runToken: string, step: number): string {
@@ -179,63 +207,55 @@ async function executeMoonSleepGmailClassificationBackfill(
       ...scanWindow(input),
     });
     records = Array.isArray(listed.records) ? listed.records : [];
-    for (const record of records) {
-      if (capacity <= 0 || enqueued >= input.remainingEnqueueBudget) {
-        break;
-      }
-      examined += 1;
-      nextScanCursor = advanceCursor(nextScanCursor, record);
-      const sourceRecordId = asString(record.id);
-      if (!sourceRecordId || asString(record.platform) !== "gmail") {
-        nonMessageSkipped += 1;
-        continue;
-      }
-      if (!isMoonSleepGmailMessageSourceRecordId(sourceRecordId)) {
-        nonMessageSkipped += 1;
-        continue;
-      }
-      if (isMoonSleepGmailDraftRecord(record)) {
-        gmailDraftSkipped += 1;
-        continue;
-      }
-      if (await canonicalMessageExistsForObservation(ctx, record, sourceRecordId)) {
-        canonicalDuplicatesSkipped += 1;
-        continue;
-      }
-      const classification = {
-        source_record_id: sourceRecordId,
-        producer_id: MOONSLEEP_GMAIL_CLASSIFIER_PRODUCER_ID,
-        producer_version: MOONSLEEP_GMAIL_CLASSIFIER_PRODUCER_VERSION,
-        assertion_id: moonSleepGmailClassifierAssertionIdentity(sourceRecordId),
-      };
-      if (await ctx.derivedRecords.lookup(classification)) {
-        alreadyClassified += 1;
-        continue;
-      }
-      try {
-        await ctx.invoke("jobs.invoke", {
-          job_id: input.classifierJobId,
-          trigger_source: MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_TRIGGER,
-          input: classifierInput(sourceRecordId),
-          max_attempts: 4,
-          idempotency_key: classifierIdempotencyKey(sourceRecordId),
-        });
-      } catch (error) {
-        if (!isIdempotencyPayloadMismatch(error)) {
-          throw error;
+    const canonicalReads = new Map<string, Promise<boolean>>();
+    while (examined < records.length && capacity > 0 && enqueued < input.remainingEnqueueBudget) {
+      // Even if every record needs admission, the whole wave fits before the scan must stop.
+      const width = Math.min(LOOKUP_CONCURRENCY, capacity, input.remainingEnqueueBudget - enqueued);
+      const wave = records.slice(examined, examined + width);
+      const checks = await Promise.all(wave.map((record) => checkRecord(ctx, record, canonicalReads)));
+      for (const classification of checks) {
+        nextScanCursor = advanceCursor(nextScanCursor, records[examined]);
+        examined += 1;
+        switch (classification) {
+          case "non_message":
+            nonMessageSkipped += 1;
+            continue;
+          case "draft":
+            gmailDraftSkipped += 1;
+            continue;
+          case "duplicate":
+            canonicalDuplicatesSkipped += 1;
+            continue;
+          case "classified":
+            alreadyClassified += 1;
+            continue;
         }
-        // Another run already admitted this classifier run: an earlier attempt of this step, or
-        // another pass over the same records. The classification is covered, whether it has landed
-        // yet or not; the scan moves on and never waits on that run.
-        if (await ctx.derivedRecords.lookup(classification)) {
-          alreadyClassified += 1;
-        } else {
-          alreadyAdmitted += 1;
+        const sourceRecordId = classification.source_record_id;
+        try {
+          await ctx.invoke("jobs.invoke", {
+            job_id: input.classifierJobId,
+            trigger_source: MOONSLEEP_GMAIL_CLASSIFICATION_BACKFILL_TRIGGER,
+            input: classifierInput(sourceRecordId),
+            max_attempts: 4,
+            idempotency_key: classifierIdempotencyKey(sourceRecordId),
+          });
+        } catch (error) {
+          if (!isIdempotencyPayloadMismatch(error)) {
+            throw error;
+          }
+          // Another run already admitted this classifier run: an earlier attempt of this step, or
+          // another pass over the same records. The classification is covered, whether it has landed
+          // yet or not; the scan moves on and never waits on that run.
+          if (await ctx.derivedRecords.lookup(classification)) {
+            alreadyClassified += 1;
+          } else {
+            alreadyAdmitted += 1;
+          }
+          continue;
         }
-        continue;
+        enqueued += 1;
+        capacity -= 1;
       }
-      enqueued += 1;
-      capacity -= 1;
     }
   }
 
