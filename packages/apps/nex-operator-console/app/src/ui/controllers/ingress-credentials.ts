@@ -97,36 +97,54 @@ function revealToken(label: string, token: string) {
   window.prompt(`${label} (copy and store securely):`, token);
 }
 
+type PendingRead = { client: RuntimeBrowserClient; entityId: string };
+const pendingReads = new WeakMap<IngressCredentialsState, PendingRead>();
+
 export async function loadIngressCredentials(
   state: IngressCredentialsState,
-  opts?: { quiet?: boolean },
+  opts?: { quiet?: boolean; force?: boolean },
 ) {
-  if (!state.client || !state.connected) {
+  const client = state.client;
+  if (!client || !state.connected) {
     return;
   }
-  if (state.ingressCredentialsLoading) {
+  const entityId = state.ingressCredentialsEntityIdFilter.trim();
+  const previous = pendingReads.get(state);
+  if (!opts?.force && previous?.client === client && previous.entityId === entityId) {
     return;
   }
+  const read = { client, entityId };
+  pendingReads.set(state, read);
+  const ownsRequest = () => pendingReads.get(state) === read;
+  const current = () =>
+    ownsRequest() &&
+    state.connected &&
+    state.client === client &&
+    state.ingressCredentialsEntityIdFilter.trim() === entityId;
   state.ingressCredentialsLoading = true;
   if (!opts?.quiet) {
     state.ingressCredentialsError = null;
   }
   try {
-    const entityId = state.ingressCredentialsEntityIdFilter.trim();
-    const res = await state.client.request<IngressCredentialsListPayload>("auth.tokens.list", {
+    const res = await client.request<IngressCredentialsListPayload>("auth.tokens.list", {
       entityId: entityId || undefined,
       includeRevoked: false,
       includeExpired: false,
       limit: 500,
       offset: 0,
     });
-    state.ingressCredentials = normalizeCredentials(res);
+    if (current()) {
+      state.ingressCredentials = normalizeCredentials(res);
+    }
   } catch (err) {
-    if (!opts?.quiet) {
+    if (current() && !opts?.quiet) {
       state.ingressCredentialsError = String(err);
     }
   } finally {
-    state.ingressCredentialsLoading = false;
+    if (ownsRequest()) {
+      pendingReads.delete(state);
+      state.ingressCredentialsLoading = false;
+    }
   }
 }
 
@@ -166,7 +184,7 @@ export async function createIngressCredential(state: IngressCredentialsState) {
     state.ingressCredentialCreateLabel = "";
     state.ingressCredentialCreateScopes = "";
     state.ingressCredentialCreateExpiresAt = "";
-    await loadIngressCredentials(state, { quiet: true });
+    await loadIngressCredentials(state, { quiet: true, force: true });
   } catch (err) {
     state.ingressCredentialsError = String(err);
   } finally {
@@ -205,7 +223,7 @@ async function updateIngressCredential(
         revealToken("Rotated ingress token", res.token);
       }
     }
-    await loadIngressCredentials(state, { quiet: true });
+    await loadIngressCredentials(state, { quiet: true, force: true });
   } catch (err) {
     state.ingressCredentialsError = String(err);
   } finally {
