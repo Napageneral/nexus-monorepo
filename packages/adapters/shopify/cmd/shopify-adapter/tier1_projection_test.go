@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -304,6 +307,117 @@ func TestProductsRejectMalformedSecondPage(t *testing.T) {
 			rows, _, latest, err := fetchProductsSince(context.Background(), state, time.Time{}, shopifySyncModeBackfill)
 			if calls != 2 || err == nil || !strings.Contains(err.Error(), tc.wantErr) || rows != nil || !latest.IsZero() {
 				t.Fatalf("expected %q without partial results, got calls=%d rows=%v latest=%v err=%v", tc.wantErr, calls, rows, latest, err)
+			}
+		})
+	}
+}
+
+func tier1PageResponse(field, node, next string) *http.Response {
+	body := fmt.Sprintf(`{"data":{%q:{"edges":[{"node":%s}],"pageInfo":{"hasNextPage":%t,"endCursor":%q}}}}`, field, node, next != "", next)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestTier1InventoryLevelLimit(t *testing.T) {
+	firstLevels := regexp.MustCompile(`inventoryLevels\s*\(\s*first\s*:\s*(\d+)`)
+	for _, count := range []int{20, 21} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			calls := 0
+			state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls > 1 {
+					t.Fatal("requested another page after inventory overflow")
+				}
+				var payload struct{ Query string }
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				match := firstLevels.FindStringSubmatch(payload.Query)
+				if match == nil {
+					t.Fatal("missing inventoryLevels first argument")
+				}
+				first, err := strconv.Atoi(match[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Like Shopify, return only the requested prefix, even when more levels exist.
+				var levels []string
+				for i := 0; i < min(first, count); i++ {
+					levels = append(levels, fmt.Sprintf(`{"node":{"id":"gid://shopify/InventoryLevel/%d"}}`, i+1))
+				}
+				node := fmt.Sprintf(`{"id":"item","updatedAt":"2026-07-22T11:00:00Z","inventoryLevels":{"edges":[%s]}}`, strings.Join(levels, ","))
+				next := ""
+				if count == 21 {
+					next = "more"
+				}
+				return tier1PageResponse("inventoryItems", node, next), nil
+			})
+			rows, _, latest, err := fetchInventoryItemsSince(context.Background(), state, time.Time{}, shopifySyncModeBackfill)
+			if count == 20 {
+				if err != nil || len(rows) != 1 || len(rows[0].InventoryLevels.Edges) != 20 || !latest.Equal(mustParseRFC3339(t, "2026-07-22T11:00:00Z")) {
+					t.Fatalf("expected all 20 levels, got rows=%v latest=%v err=%v", rows, latest, err)
+				}
+			} else if calls != 1 || err == nil || !strings.Contains(err.Error(), "more than 20 inventory levels") || rows != nil || !latest.IsZero() {
+				t.Fatalf("expected overflow without partial results, got calls=%d rows=%v latest=%v err=%v", calls, rows, latest, err)
+			}
+		})
+	}
+}
+
+func TestTier1InventoryRejectsIncompleteStaleSecondPage(t *testing.T) {
+	const fresh = `{"id":"first","updatedAt":"2026-07-22T11:00:00Z","inventoryLevels":{"edges":[]}}`
+	const stale = `"updatedAt":"2026-07-21T11:00:00Z"`
+	const item = `{"id":"second",` + stale + `,"inventoryLevels":`
+	for _, tc := range []struct{ name, node, wantErr string }{
+		{"blank item id", `{"id":"  ",` + stale + `,"inventoryLevels":{"edges":[]}}`, "inventoryItems.edges[0].node.id"},
+		{"missing levels", `{"id":"second",` + stale + `}`, "inventoryLevels.edges"},
+		{"null edges", item + `{"edges":null}}`, "inventoryLevels.edges"},
+		{"blank level id", item + `{"edges":[{"node":{"id":"  "}}]}}`, "inventoryLevels.edges[0].node.id"},
+		{"missing level id", item + `{"edges":[{"node":{}}]}}`, "inventoryLevels.edges[0].node.id"},
+		{"null level id", item + `{"edges":[{"node":{"id":null}}]}}`, "inventoryLevels.edges[0].node.id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					return tier1PageResponse("inventoryItems", fresh, "p1"), nil
+				}
+				if calls > 2 {
+					t.Fatal("requested another page after incomplete inventory")
+				}
+				return tier1PageResponse("inventoryItems", tc.node, "p2"), nil
+			})
+			since := mustParseRFC3339(t, "2026-07-22T10:00:00Z")
+			rows, _, latest, err := fetchInventoryItemsSince(context.Background(), state, since, shopifySyncModeMonitor)
+			if calls != 2 || err == nil || !strings.Contains(err.Error(), tc.wantErr) || rows != nil || !latest.IsZero() {
+				t.Fatalf("expected %q without partial results, got calls=%d rows=%v latest=%v err=%v", tc.wantErr, calls, rows, latest, err)
+			}
+		})
+	}
+}
+
+func TestTier1DiscountsRejectBlankIDAfterValidCodeDiscount(t *testing.T) {
+	const valid = `{"id":"code","codeDiscount":{"updatedAt":"2026-07-22T11:00:00Z"}}`
+	for _, field := range []string{"codeDiscountNodes", "automaticDiscountNodes"} {
+		t.Run(field, func(t *testing.T) {
+			calls := 0
+			state := projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					next := ""
+					if field == "codeDiscountNodes" {
+						next = "p1"
+					}
+					return tier1PageResponse("codeDiscountNodes", valid, next), nil
+				}
+				if calls > 2 {
+					t.Fatal("continued discount scan after blank id")
+				}
+				return tier1PageResponse(field, `{"id":"  "}`, "more"), nil
+			})
+			rows, _, latest, err := fetchDiscountsSince(context.Background(), state, time.Time{})
+			if calls != 2 || err == nil || !strings.Contains(err.Error(), field+".edges[0].node.id") || rows != nil || !latest.IsZero() {
+				t.Fatalf("expected blank id failure without partial results, got calls=%d rows=%v latest=%v err=%v", calls, rows, latest, err)
 			}
 		})
 	}
