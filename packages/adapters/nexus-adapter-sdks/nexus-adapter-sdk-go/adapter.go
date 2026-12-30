@@ -355,7 +355,7 @@ func runControl(adapter Adapter, args []string) error {
 	}
 
 	ctx := signalContext()
-	session := NewServeSession(os.Stdin, os.Stdout)
+	session := NewServeSession(os.Stdin, serveStdout{})
 
 	LogInfo("serve session starting for connection %q", connection)
 	if err := adapter.Operations.ServeStart(ctx, strings.TrimSpace(connection), session); err != nil {
@@ -467,10 +467,29 @@ func signalContext() context.Context {
 	return ctx
 }
 
-// emitRecord writes adapter records as JSONL to stdout.
+// EmitFunc has no error return. A failed CLI emit must never return to a
+// handler that could advance its cursor or send a checkpoint. Keep the lock
+// through failure so a concurrent emitter cannot write past the failed line.
 func emitRecord(record any) {
-	if err := writeJSON(record); err != nil {
+	stdoutMu.Lock()
+	defer stdoutMu.Unlock()
+	exitOnEmitError(json.NewEncoder(os.Stdout).Encode(record))
+}
+
+// Serve handlers can ignore frame write errors, including on error replies.
+// Enforce the same terminal stdout contract at the CLI session boundary.
+type serveStdout struct{}
+
+func (serveStdout) Write(p []byte) (int, error) {
+	n, err := os.Stdout.Write(p)
+	exitOnEmitError(err)
+	return n, err
+}
+
+func exitOnEmitError(err error) {
+	if err != nil {
 		LogError("emit error: %v", err)
+		os.Exit(1)
 	}
 }
 

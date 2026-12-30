@@ -2,6 +2,8 @@ package nexadapter
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -77,4 +79,30 @@ func TestRunBackfillRefusesToDropUpperBoundForLegacyHandler(t *testing.T) {
 	if called {
 		t.Fatal("legacy handler ran after an upper bound was supplied")
 	}
+}
+
+func TestBackfillEmitFailure(t *testing.T) {
+	args := []string{"records.backfill", "--since", "2026-07-21"}
+	t.Run("poll", func(t *testing.T) {
+		testCLIEmitFailures(t, args, func(record any) AdapterOperations {
+			return AdapterOperations{RecordsBackfill: PollBackfill(PollBackfillConfig[any]{
+				Fetch: func(_ context.Context, cursor, since time.Time) ([]any, time.Time, bool, error) {
+					if !cursor.Equal(since) {
+						return nil, time.Time{}, false, fmt.Errorf("advanced backfill cursor to %v", cursor)
+					}
+					next := cursor.Add(time.Second)
+					return []any{record, NewCheckpoint("backfill", "cursor", next)}, next, false, nil
+				},
+			})}
+		})
+	})
+	t.Run("window", func(t *testing.T) {
+		testCLIEmitFailures(t, append(args, "--to", "2026-07-22"), func(record any) AdapterOperations {
+			return AdapterOperations{RecordsBackfillWindow: func(_ context.Context, _ string, window BackfillWindow, emit EmitFunc) error {
+				emit(record)
+				fmt.Fprintln(os.Stderr, "advanced to checkpoint")
+				return EmitCheckpoint(emit, NewCheckpoint("backfill", "cursor", window.To))
+			}}
+		})
+	})
 }

@@ -8,7 +8,8 @@ import (
 )
 
 // EmitFunc is called by monitor/backfill handlers to emit adapter-facing JSON
-// records to stdout. The SDK handles JSONL serialization and writing. Thread-safe.
+// records to stdout. The CLI emitter is thread-safe and returns only after
+// a successful JSONL write. Serialization or write failure exits the process.
 type EmitFunc func(record any)
 
 // PollConfig configures a polling-based monitor.
