@@ -174,7 +174,7 @@ function runtimeFixture(
     },
     events: {
       subscriptions: {
-        list: vi.fn(async (params: Record<string, unknown>) => ({
+        list: vi.fn(async (params: Record<string, unknown>): Promise<unknown> => ({
           payload: {
             subscriptions: subscriptions.filter(
               (entry) =>
@@ -798,6 +798,68 @@ describe("MoonSleep commerce runtime work", () => {
     }
   });
 
+  const legacy = {
+    id: "legacy",
+    job_definition_id: "job-1",
+    event_type: "record.ingested",
+    match_json: JSON.stringify({ platform: "shopify" }),
+    enabled: 0,
+  };
+  const customerJob = { id: "job-1", name: "moonsleep-commerce.shopify-customer-identity" };
+
+  it.each([
+    ["failed envelope", { ok: false, payload: { subscriptions: [] } }],
+    ["null response", null],
+    ["non-object response", "unavailable"],
+    ["missing list", { payload: {} }],
+    ["non-array list", { payload: { subscriptions: {} } }],
+    ["null row", { subscriptions: [legacy, null] }],
+    ["array row", { subscriptions: [legacy, []] }],
+    ["missing ID", { subscriptions: [{}] }],
+    ["numeric ID", { subscriptions: [{ ...legacy, id: 1 }] }],
+    ["blank ID", { subscriptions: [{ ...legacy, id: "  " }] }],
+    ["wrong job", { subscriptions: [legacy, { ...legacy, id: "other", job_definition_id: "job-2" }] }],
+    ["wrong event", { subscriptions: [legacy, { ...legacy, id: "other", event_type: "other" }] }],
+  ] as const)("rejects a %s before reconciling or removing subscriptions", async (_, response) => {
+    const { runtime } = runtimeFixture({ jobs: [{ ...customerJob, status: "active" }] });
+    const subscriptions = runtime.events.subscriptions;
+    subscriptions.list.mockResolvedValue(response);
+
+    await expect(
+      ensureMoonSleepCommerceRuntimeWork({ runtime, appId: "moonsleep-commerce" }),
+    ).rejects.toThrow(/events\.subscriptions\.list/);
+    await expect(removeMoonSleepCommerceRuntimeWork(runtime)).rejects.toThrow(/events\.subscriptions\.list/);
+    expect(subscriptions.create).not.toHaveBeenCalled();
+    expect(subscriptions.update).not.toHaveBeenCalled();
+    expect(subscriptions.delete).not.toHaveBeenCalled();
+    expect(runtime.jobs.delete).not.toHaveBeenCalled();
+  });
+
+  it("rejects a foreign enabled binding before it can reactivate a projector", async () => {
+    const { runtime } = runtimeFixture({ jobs: [{ ...customerJob, status: "inactive" }] });
+    runtime.events.subscriptions.list.mockResolvedValueOnce({
+      subscriptions: [{
+        ...legacy,
+        job_definition_id: "job-2",
+        match_json: JSON.stringify({ platform: "shopify", container_id: "customer" }),
+        enabled: 1,
+      }],
+    });
+    await expect(
+      ensureMoonSleepCommerceRuntimeWork({ runtime, appId: "moonsleep-commerce" }),
+    ).rejects.toThrow(/another job or event/);
+    expectNoWrites(runtime);
+  });
+
+  it("checks later subscription lists before removing the first job", async () => {
+    const { runtime } = liveProjectors();
+    runtime.events.subscriptions.list
+      .mockResolvedValueOnce({ subscriptions: [{ ...legacy, job_definition_id: "job-c" }] })
+      .mockResolvedValueOnce({ ok: false });
+    await expect(removeMoonSleepCommerceRuntimeWork(runtime)).rejects.toThrow(/events\.subscriptions\.list/);
+    expectNoWrites(runtime);
+  });
+
   it("replaces only the disabled legacy broad subscriptions", async () => {
     const fixture = runtimeFixture({
       jobs: [
@@ -810,15 +872,7 @@ describe("MoonSleep commerce runtime work", () => {
           status: "inactive",
         },
       ],
-      subscriptions: [
-        {
-          id: "legacy",
-          job_definition_id: "job-1",
-          event_type: "record.ingested",
-          match_json: JSON.stringify({ platform: "shopify" }),
-          enabled: 0,
-        },
-      ],
+      subscriptions: [legacy],
     });
     await ensureMoonSleepCommerceRuntimeWork({
       runtime: fixture.runtime,

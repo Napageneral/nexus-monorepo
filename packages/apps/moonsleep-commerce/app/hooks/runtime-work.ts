@@ -129,14 +129,6 @@ function ownedJobSpecs(): readonly OwnedJobSpec[] {
   return [JOB_SPECS[0]!, JOB_SPECS[1]!, PAID_ORDER_EFFECTS_JOB_SPEC, ...JOB_SPECS.slice(2)];
 }
 
-function asArray(value: unknown): RuntimeRow[] {
-  return Array.isArray(value)
-    ? (value.filter(
-        (entry) => entry && typeof entry === "object" && !Array.isArray(entry),
-      ) as RuntimeRow[])
-    : [];
-}
-
 function asInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) ? value : null;
 }
@@ -203,14 +195,27 @@ async function listSubscriptions(
   runtime: NexClient,
   jobDefinitionId: string,
 ): Promise<RuntimeRow[]> {
-  return asArray(
-    unwrapPayload(
-      await runtime.events.subscriptions.list({
-        event_type: EVENT_TYPE,
-        job_definition_id: jobDefinitionId,
-      }),
-    ).subscriptions,
+  const response = asRecord(
+    await runtime.events.subscriptions.list({
+      event_type: EVENT_TYPE,
+      job_definition_id: jobDefinitionId,
+    }),
   );
+  const payload = "payload" in response ? asRecord(response.payload) : response;
+  if (response.ok === false || payload.ok === false || !Array.isArray(payload.subscriptions)) {
+    throw new Error("Nex events.subscriptions.list did not return a successful subscriptions list");
+  }
+  for (const entry of payload.subscriptions) {
+    const row = asRecord(entry);
+    const prototype = Object.getPrototypeOf(row);
+    if ((prototype !== Object.prototype && prototype !== null) || !asString(row.id)) {
+      throw new Error("Nex events.subscriptions.list returned an invalid subscription");
+    }
+    if (row.job_definition_id !== jobDefinitionId || row.event_type !== EVENT_TYPE) {
+      throw new Error("Nex events.subscriptions.list returned a subscription for another job or event");
+    }
+  }
+  return payload.subscriptions;
 }
 
 async function listSchedules(runtime: NexClient): Promise<RuntimeRow[]> {
@@ -367,10 +372,7 @@ async function ensureSubscriptions(
   const ids: string[] = [];
   for (const [index, match] of matches.entries()) {
     const matchesForContract = subscriptions.filter(
-      (row) =>
-        asString(row.event_type) === EVENT_TYPE &&
-        asString(row.job_definition_id) === jobDefinitionId &&
-        asString(row.match_json) === expectedJson[index],
+      (row) => asString(row.match_json) === expectedJson[index],
     );
     if (matchesForContract.length > 1) {
       throw new Error("MoonSleep commerce job has duplicate event subscriptions");
@@ -506,18 +508,22 @@ export async function disableMoonSleepCommerceRuntimeWork(runtime: NexClient): P
 export async function removeMoonSleepCommerceRuntimeWork(runtime: NexClient): Promise<void> {
   const jobs = await listJobs(runtime);
   const schedules = await listSchedules(runtime);
+  const owned = [];
   for (const spec of ownedJobSpecs()) {
     const job = jobs.find((row) => asString(row.name) === spec.name);
     if (!job) {
       continue;
     }
     const jobId = asString(job.id);
+    owned.push({ jobId, subscriptions: await listSubscriptions(runtime, jobId) });
+  }
+  for (const { jobId, subscriptions } of owned) {
     for (const schedule of schedules) {
       if (asString(schedule.job_definition_id) === jobId) {
         await runtime.schedules.delete({ id: asString(schedule.id) });
       }
     }
-    for (const subscription of await listSubscriptions(runtime, jobId)) {
+    for (const subscription of subscriptions) {
       await runtime.events.subscriptions.delete({ id: asString(subscription.id) });
     }
     await runtime.jobs.delete({ id: jobId });
