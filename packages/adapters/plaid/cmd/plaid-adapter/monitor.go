@@ -129,9 +129,7 @@ func pollPlaidSource(
 	}
 	packetRecord := buildTransactionSyncPacketRecord(connectionID, item.Item, syncResult)
 	emit(packetRecord)
-	for _, pageRecord := range buildTransactionSyncPageRecords(connectionID, item.Item, syncResult) {
-		emit(pageRecord)
-	}
+	emitTransactionSyncPages(connectionID, item.Item, &syncResult, emit)
 	if syncResult.CompletionState != "complete" || !syncResult.CursorCommitAllowed || syncResult.TerminalError != nil {
 		return cursor, fmt.Errorf("Plaid transaction sync did not complete; cursor was not advanced")
 	}
@@ -242,43 +240,57 @@ func buildTransactionSyncPacketRecord(
 	)
 }
 
-func buildTransactionSyncPageRecords(
+func emitTransactionSyncPages(
+	connectionID string,
+	item provider.ItemSummary,
+	result *provider.TransactionSyncResult,
+	emit nexadapter.EmitFunc,
+) {
+	for index := range result.PageEvidence {
+		emit(buildTransactionSyncPageRecord(connectionID, item, *result, index))
+		// The record owns its JSON string and evidence value. Release both
+		// the raw and base64 page bodies before building the next record.
+		if index < len(result.RawPages) {
+			result.RawPages[index] = nil
+		}
+		result.PageEvidence[index] = provider.SourceEvidence{}
+	}
+}
+
+func buildTransactionSyncPageRecord(
 	connectionID string,
 	item provider.ItemSummary,
 	result provider.TransactionSyncResult,
-) []nexadapter.AdapterInboundRecord {
-	records := make([]nexadapter.AdapterInboundRecord, 0, len(result.PageEvidence))
-	for index, evidence := range result.PageEvidence {
-		externalRecordID := transactionSyncPageExternalID(result, index)
-		updateStatus := ""
-		if index < len(result.RawPages) {
-			updateStatus = transactionsUpdateStatus(result.RawPages[index])
-		}
-		snapshot := map[string]any{
-			"page_number":                index + 1,
-			"page_count":                 len(result.PageEvidence),
-			"transactions_update_status": updateStatus,
-			"evidence":                   evidence,
-		}
-		if index < len(result.RawPages) {
-			snapshot = completeProviderSnapshot(result.RawPages[index], snapshot)
-		}
-		records = append(records, sourceRecord(
-			connectionID,
-			item,
-			externalRecordID,
-			evidenceTimestamp(evidence),
-			"transaction_sync_page",
-			fmt.Sprintf(
-				"Plaid transaction sync page=%d/%d update_status=%s",
-				index+1,
-				len(result.PageEvidence),
-				updateStatus,
-			),
-			snapshot,
-		))
+	index int,
+) nexadapter.AdapterInboundRecord {
+	evidence := result.PageEvidence[index]
+	updateStatus := ""
+	if index < len(result.RawPages) {
+		updateStatus = transactionsUpdateStatus(result.RawPages[index])
 	}
-	return records
+	snapshot := map[string]any{
+		"page_number":                index + 1,
+		"page_count":                 len(result.PageEvidence),
+		"transactions_update_status": updateStatus,
+		"evidence":                   evidence,
+	}
+	if index < len(result.RawPages) {
+		snapshot = completeProviderSnapshot(result.RawPages[index], snapshot)
+	}
+	return sourceRecord(
+		connectionID,
+		item,
+		transactionSyncPageExternalID(result, index),
+		evidenceTimestamp(evidence),
+		"transaction_sync_page",
+		fmt.Sprintf(
+			"Plaid transaction sync page=%d/%d update_status=%s",
+			index+1,
+			len(result.PageEvidence),
+			updateStatus,
+		),
+		snapshot,
+	)
 }
 
 func transactionSyncPageExternalIDs(

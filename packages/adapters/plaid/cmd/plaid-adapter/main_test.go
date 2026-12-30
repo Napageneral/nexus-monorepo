@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -512,6 +515,141 @@ func TestPollPlaidSourceRetainsCursorAndEmitsTerminalPacket(t *testing.T) {
 	}
 }
 
+func TestPollPlaidSourceMultiPageRestart(t *testing.T) {
+	t.Parallel()
+	const pageCount = 12
+	const failure = `{"error_code":"ITEM_LOGIN_REQUIRED", "request_id":"request-failure"}`
+	for _, state := range []string{"complete", "terminal_error"} {
+		t.Run(state, func(t *testing.T) {
+			complete := state == "complete"
+			wantRequests := int32(pageCount + 2) // Discarded page and mutation, then a fresh sync.
+			if !complete {
+				wantRequests++
+			}
+			var pages, changes []string
+			for n := 1; n <= pageCount; n++ {
+				next := fmt.Sprintf("cursor-%d", n)
+				change := fmt.Sprintf(`{"transaction_id": "removed-%d"}`, n)
+				changes = append(changes, change)
+				pages = append(pages, fmt.Sprintf(`{
+					"removed": [%s], "next_cursor": %q, "has_more": %t,
+					"request_id": "request-%d", "transactions_update_status": "HISTORICAL_UPDATE_COMPLETE"
+				}`+"\n", change, next, n < pageCount || !complete, n))
+			}
+
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/item/get":
+					fmt.Fprint(w, `{"item":{"item_id":"item-test"}}`)
+				case "/accounts/get":
+					fmt.Fprint(w, `{"accounts":[]}`)
+				case "/transactions/sync":
+					var body struct {
+						Cursor string `json:"cursor"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+						http.Error(w, "bad request", http.StatusBadRequest)
+						return
+					}
+					call := int(requests.Add(1))
+					wantCursor := "cursor-0"
+					switch call {
+					case 1:
+						fmt.Fprint(w, `{"removed":[{"transaction_id":"discarded"}],"has_more":true,"next_cursor":"stale"}`)
+					case 2:
+						wantCursor = "stale"
+						w.WriteHeader(http.StatusBadRequest)
+						fmt.Fprint(w, `{"error_code":"TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"}`)
+					default:
+						wantCursor = fmt.Sprintf("cursor-%d", call-3)
+						if call > pageCount+2 {
+							w.WriteHeader(http.StatusBadRequest)
+							fmt.Fprint(w, failure)
+						} else {
+							fmt.Fprint(w, pages[call-3])
+						}
+					}
+					if body.Cursor != wantCursor {
+						t.Errorf("sync request %d cursor = %q, want %q", call, body.Cursor, wantCursor)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			client, err := provider.NewClient(provider.Config{
+				BaseURL:     server.URL,
+				ClientID:    "synthetic-client",
+				Secret:      "synthetic-secret",
+				AccessToken: "synthetic-token",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var records []nexadapter.AdapterInboundRecord
+			cursor, err := pollPlaidSource(context.Background(), client, "connection", "cursor-0", func(value any) {
+				if len(records) >= 2 && requests.Load() != wantRequests {
+					t.Fatalf("sync record emitted after only %d requests", requests.Load())
+				}
+				records = append(records, value.(nexadapter.AdapterInboundRecord))
+			})
+			wantCursor, wantChanges := "cursor-0", 0
+			if complete {
+				wantCursor, wantChanges = fmt.Sprintf("cursor-%d", pageCount), pageCount
+			}
+			if (err == nil) != complete || cursor != wantCursor || len(records) != 3+pageCount+wantChanges {
+				t.Fatalf("poll returned cursor %q, error %v after %d records", cursor, err, len(records))
+			}
+			packet := records[2].Payload
+			summary := packet.Payload["sync_result"].(map[string]any)
+			if packet.Metadata["family"] != "transaction_sync_packet" || summary["completion_state"] != state ||
+				summary["cursor_commit_allowed"] != complete || summary["next_cursor"] != wantCursor ||
+				summary["restarts"] != 1 || summary["pages"] != pageCount || summary["change_count"] != wantChanges {
+				t.Fatalf("unexpected sync packet: %+v", packet)
+			}
+			terminal := summary["terminal_error"].(*provider.SyncTerminalError)
+			if complete {
+				if terminal != nil {
+					t.Fatalf("unexpected terminal error: %+v", terminal)
+				}
+			} else if terminal == nil || terminal.Stage != "provider_response" || terminal.PageNumber != pageCount+1 ||
+				terminal.ErrorCode != "ITEM_LOGIN_REQUIRED" || terminal.StatusCode != http.StatusBadRequest ||
+				string(terminal.Raw) != failure || terminal.Evidence == nil ||
+				terminal.Evidence.PayloadBodyBase64 != base64.StdEncoding.EncodeToString([]byte(failure)) {
+				t.Fatalf("terminal page evidence lost: %+v", terminal)
+			}
+			ids := summary["page_record_ids"].([]string)
+			if len(ids) != pageCount {
+				t.Fatalf("packet listed %d pages", len(ids))
+			}
+			for i, raw := range pages {
+				page := records[3+i].Payload
+				snapshot := page.Payload
+				evidence := snapshot["evidence"].(provider.SourceEvidence)
+				digest := fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+				if page.Metadata["family"] != "transaction_sync_page" || page.ExternalRecordID != ids[i] ||
+					ids[i] != fmt.Sprintf("transaction-sync:cursor-0:page:%04d", i+1) ||
+					snapshot["page_number"] != i+1 || snapshot["page_count"] != pageCount ||
+					snapshot["provider_object_json"] != raw || snapshot["provider_object_sha256"] != digest ||
+					evidence.PayloadSHA256 != digest || evidence.PayloadBodyBase64 != base64.StdEncoding.EncodeToString([]byte(raw)) {
+					t.Fatalf("page %d out of order or missing evidence: %+v", i+1, page)
+				}
+			}
+			for i, record := range records[3+pageCount:] {
+				change := record.Payload
+				if change.Metadata["family"] != "transaction_change" || change.Payload["provider_object_json"] != changes[i] ||
+					change.Payload["sync_packet_external_record_id"] != packet.ExternalRecordID {
+					t.Fatalf("unexpected change %d: %+v", i+1, change)
+				}
+			}
+		})
+	}
+}
+
 func TestTransactionSyncSummaryStaysBoundedForLargeHistory(t *testing.T) {
 	t.Parallel()
 	result := provider.TransactionSyncResult{
@@ -550,11 +688,18 @@ func TestTransactionSyncSummaryStaysBoundedForLargeHistory(t *testing.T) {
 	if len(packetRaw) > 16_000 {
 		t.Fatalf("bounded sync summary grew to %d bytes", len(packetRaw))
 	}
-	pages := buildTransactionSyncPageRecords("connection-large", item, result)
-	if len(pages) != 8 {
-		t.Fatalf("page records = %d, want 8", len(pages))
-	}
-	for index, page := range pages {
+	// The second page must be read only after the first emit returns.
+	secondPage := result.RawPages[1]
+	result.RawPages[1] = json.RawMessage(`{}`)
+	index := 0
+	emitTransactionSyncPages("connection-large", item, &result, func(value any) {
+		if index == 0 {
+			result.RawPages[1] = secondPage
+		}
+		if index > 0 && (result.RawPages[index-1] != nil || result.PageEvidence[index-1].PayloadBodyBase64 != "") {
+			t.Fatalf("still retaining page %d during the next emission", index)
+		}
+		page := value.(nexadapter.AdapterInboundRecord)
 		raw, marshalErr := json.Marshal(page)
 		if marshalErr != nil {
 			t.Fatal(marshalErr)
@@ -565,6 +710,10 @@ func TestTransactionSyncSummaryStaysBoundedForLargeHistory(t *testing.T) {
 		if page.Payload.Payload["transactions_update_status"] != "HISTORICAL_UPDATE_COMPLETE" {
 			t.Fatalf("page %d lost historical completion status", index+1)
 		}
+		index++
+	})
+	if index != result.Pages || result.RawPages[index-1] != nil || result.PageEvidence[index-1].PayloadBodyBase64 != "" {
+		t.Fatalf("emitted %d pages, expected 8 with all page bodies released", index)
 	}
 }
 
