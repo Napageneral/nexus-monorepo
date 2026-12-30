@@ -304,23 +304,22 @@ function parseStoredProposal(record: Row): StoredProposalBatch {
   return stored;
 }
 
-async function listAllProposalHistory(
-  ctx: NexAppMethodContext,
-): Promise<Array<{ record: Row; proposal: StoredProposalBatch }>> {
+async function listAllProposalHistory(ctx: NexAppMethodContext) {
   const records: Row[] = [];
-  for (let offset = 0; offset < MAX_HISTORY; offset += PAGE_SIZE) {
+  while (records.length <= MAX_HISTORY) {
+    const limit = Math.min(PAGE_SIZE, MAX_HISTORY + 1 - records.length);
     const response = unwrap(await ctx.nex.records.list({
       platform: PROPOSAL_PLATFORM,
-      limit: PAGE_SIZE,
-      offset,
+      limit,
+      offset: records.length,
     }));
     if (!Array.isArray(response.records)) throw new Error("records.list did not return records");
     const page = response.records.map(row);
     records.push(...page);
     if (records.length > MAX_HISTORY) throw new Error(`proposal history exceeds ${MAX_HISTORY} rows`);
-    if (page.length < PAGE_SIZE) break;
+    if (page.length < limit) break;
   }
-  return records
+  const history = records
     .filter((record) => text(row(record.metadata).family) === PROPOSAL_FAMILY)
     .map((record) => {
       const proposal = parseStoredProposal(record);
@@ -333,6 +332,7 @@ async function listAllProposalHistory(
       }
       return { record, proposal };
     });
+  return { history, rawCount: records.length };
 }
 
 function publicProposal(proposal: StoredProposalBatch): Row {
@@ -356,7 +356,7 @@ function publicProposal(proposal: StoredProposalBatch): Row {
 }
 
 export async function listProposalBatches(ctx: NexAppMethodContext): Promise<Row> {
-  const history = await listAllProposalHistory(ctx);
+  const { history } = await listAllProposalHistory(ctx);
   const batches = history
     .map(({ proposal }) => publicProposal(proposal))
     .sort((left, right) => text(right.proposed_at).localeCompare(text(left.proposed_at)));
@@ -372,7 +372,7 @@ export async function listProposalBatches(ctx: NexAppMethodContext): Promise<Row
 export async function proposalRecordIndex(
   ctx: NexAppMethodContext,
 ): Promise<Map<string, ProposalRecordIndexEntry[]>> {
-  const history = await listAllProposalHistory(ctx);
+  const { history } = await listAllProposalHistory(ctx);
   const index = new Map<string, ProposalRecordIndexEntry[]>();
   for (const { proposal } of history) {
     const coverage = new Map(
@@ -427,7 +427,7 @@ export async function commitProposalBatch(params: {
     proposer_id: proposerId,
     proposer_email: proposerEmail,
   });
-  const history = await listAllProposalHistory(ctx);
+  const { history, rawCount } = await listAllProposalHistory(ctx);
   const replay = history.find(
     ({ proposal }) => proposal.proposal_idempotency_key === params.proposalIdempotencyKey,
   );
@@ -448,6 +448,8 @@ export async function commitProposalBatch(params: {
       provider_write_authority: false,
     };
   }
+  // A new batch must also fit in the unfiltered platform scan used for readback.
+  if (rawCount >= MAX_HISTORY) throw new Error(`proposal ingest would exceed ${MAX_HISTORY} rows`);
   const proposalResponseSha256 = digest({
     open_loop_proposals: request.open_loop_proposals,
     source_coverage_proposals: request.source_coverage_proposals,
@@ -502,7 +504,7 @@ export async function commitProposalBatch(params: {
   if (ingest.status !== "completed" && text(row(ingest.result).status) !== "completed") {
     throw new Error("proposal record ingest did not complete");
   }
-  const after = await listAllProposalHistory(ctx);
+  const { history: after } = await listAllProposalHistory(ctx);
   const created = after.find(
     ({ proposal }) => proposal.proposal_batch_sha256 === proposalBatchSha256,
   );

@@ -105,6 +105,69 @@ function evidenceReads(records: Array<ReturnType<typeof fixture | typeof gmailFi
   };
 }
 
+function pagedRecords(platform: string, rows: Record<string, unknown>[]) {
+  const calls: Array<{ offset: number; limit: number }> = [];
+  const list = async (query: { platform: string; offset?: number; limit?: number }) => {
+    if (query.platform !== platform) return { records: [] };
+    const { offset = 0, limit = 1_000 } = query;
+    calls.push({ offset, limit });
+    return { records: rows.slice(offset, offset + limit) };
+  };
+  function assertScans(...sizes: number[]) {
+    const expected = sizes.flatMap((size) => {
+      const pages = Array.from({ length: 100 }, (_, i) => ({ offset: i * 1_000, limit: 1_000 }));
+      if (size >= 100_000) pages.push({ offset: 100_000, limit: 1 });
+      return pages;
+    });
+    assert.deepEqual(calls, expected);
+    calls.length = 0;
+  }
+  return { list, assertScans };
+}
+
+for (const size of [99_999, 100_000, 100_001]) {
+  test(`conversation hash requires a complete scan of ${size} raw Gmail rows`, async () => {
+    const local = gmailFixture("local", 1_785_000_000_000, "Local");
+    const other = gmailFixture("other", local.timestamp, "Other", { account: "other@example.com" });
+    const rows = Array(size).fill(other);
+    rows[Math.min(size, 100_000) - 1] = local;
+    const { list, assertScans } = pagedRecords("gmail", rows);
+    const result = inspectGmailConversation({
+      params: { connection_id: local.receiver_contact_id, provider_thread_id: local.thread_id },
+      nex: { records: { list } },
+    } as never);
+    if (size > 100_000) {
+      await assert.rejects(result, /gmail scan exceeds 100000 rows/);
+    } else {
+      const conversation = await result as Record<string, unknown>;
+      assert.equal(conversation.record_count, 1);
+      assert.equal(conversation.record_id_set_sha256, crypto.createHash("sha256").update("local\n").digest("hex"));
+    }
+    assertScans(size);
+  });
+
+  test(`inbox heads require a complete scan of ${size} raw Alibaba rows`, async () => {
+    const local = fixture("local", 1_785_000_000_000, "Local");
+    const other = fixture("other", local.timestamp, "Other");
+    other.metadata.source_connection_id = "alibaba-other";
+    const rows = Array(size).fill(other);
+    rows[Math.min(size, 100_000) - 1] = local;
+    const { list, assertScans } = pagedRecords("alibaba", rows);
+    const result = listSourceInbox({
+      params: { provider: "alibaba", connection_id: local.metadata.source_connection_id },
+      nex: { records: { list } },
+    } as never);
+    if (size > 100_000) {
+      await assert.rejects(result, /alibaba scan exceeds 100000 rows/);
+    } else {
+      const inbox = await result as Record<string, unknown>;
+      assert.equal(inbox.total_source_revisions, 1);
+      assert.deepEqual((inbox.records as Array<{ source_record_id: string }>).map((r) => r.source_record_id), [local.id]);
+    }
+    assertScans(size);
+  });
+}
+
 test("inspects a complete native conversation without returning source content", async () => {
   const records = [fixture("source-1", 1_785_000_000_000, "MOQ question"), fixture("source-2", 1_785_000_001_000, "ETA reply")];
   const result = await inspectAlibabaConversation({
@@ -652,6 +715,59 @@ test("rejects 51 IDs before reading any evidence", async () => {
   assert.equal(ctx.nex.records.get_many.mock.calls.length, 0);
   assert.equal(ctx.nex.records.get.mock.calls.length, 0);
   assert.equal(ingestCalls(), 0);
+});
+
+function nearlyFullProposalHistory() {
+  const source = fixture("source-limit", 1_785_000_000_000, "MOQ question");
+  const { ctx, committedRecords, ingestCalls } = proposalContext([source]);
+  // Evidence reads use get_many. Only non-proposal Partner Desk rows precede the new batch.
+  const unrelated = { platform: "partner-desk", metadata: { family: "workspace_review" } };
+  committedRecords.length = 99_999;
+  committedRecords.fill(unrelated);
+  const { list, assertScans } = pagedRecords("partner-desk", committedRecords);
+  ctx.nex.records.list = list;
+  const commit = (overrides = {}) =>
+    commitCoverageProposal({ ...ctx, params: proposalParams([source], overrides) } as never);
+  return { ctx, commit, ingestCalls, assertScans, addRow: () => committedRecords.push(unrelated) };
+}
+
+test("the last proposal slot permits a verified commit and replay but no further ingest", async () => {
+  const { ctx, commit, ingestCalls, assertScans, addRow } = nearlyFullProposalHistory();
+  const first = await commit() as Record<string, unknown>;
+  assert.equal(first.state, "proposal_committed");
+  assertScans(99_999, 100_000);
+
+  const replay = await commit() as Record<string, unknown>;
+  assert.equal(replay.state, "proposal_replayed");
+  assert.equal(replay.created, false);
+  assert.deepEqual(replay.proposal, first.proposal);
+  assertScans(100_000);
+
+  const next = { proposal_idempotency_key: "partner-proposal-surewal-next" };
+  await assert.rejects(commit(next), /proposal ingest would exceed 100000 rows/);
+  assertScans(100_000);
+  assert.equal(ingestCalls(), 1);
+
+  addRow();
+  const overflow = /proposal history exceeds 100000 rows/;
+  await assert.rejects(commit(), overflow);
+  await assert.rejects(commit(next), overflow);
+  await assert.rejects(listCoverageProposals({ ...ctx, params: {} } as never), overflow);
+  assertScans(100_001, 100_001, 100_001);
+  assert.equal(ingestCalls(), 1);
+});
+
+test("a proposal visible in an overflowing readback is never reported as committed", async () => {
+  const { ctx, commit, ingestCalls, assertScans, addRow } = nearlyFullProposalHistory();
+  const ingest = ctx.nex.record.ingest;
+  ctx.nex.record.ingest = async (input) => {
+    const result = await ingest(input);
+    addRow();
+    return result;
+  };
+  await assert.rejects(commit(), /proposal history exceeds 100000 rows/);
+  assertScans(99_999, 100_001);
+  assert.equal(ingestCalls(), 1);
 });
 
 test("commits and replays an immutable proposal batch without promoting model output", async () => {

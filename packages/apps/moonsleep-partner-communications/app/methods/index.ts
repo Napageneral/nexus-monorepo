@@ -279,28 +279,38 @@ function currentSourceHeads(prepared: PreparedRevision[]): CurrentCommunicationR
   return heads;
 }
 
-async function listConversationRecords(params: {
-  nex: unknown;
+async function* sourcePages(params: {
+  nex: NexAppMethodContext["nex"];
   provider: "alibaba" | "gmail";
-  connectionId: string;
-  providerThreadId: string;
-}): Promise<Row[]> {
-  const recordsClient = (params.nex as {
-    records: { list: (input: Row) => Promise<unknown> };
-  }).records;
-  const result: Row[] = [];
+  providerThreadId?: string;
+}) {
   let scanned = 0;
-  for (let offset = 0; offset < MAX_SCAN; offset += PAGE_SIZE) {
-    const response = unwrap(await recordsClient.list({
+  // Count every raw row. At the ceiling only an empty one-row probe proves completeness.
+  while (scanned <= MAX_SCAN) {
+    const limit = Math.min(PAGE_SIZE, MAX_SCAN + 1 - scanned);
+    const response = unwrap(await params.nex.records.list({
       platform: params.provider,
-      thread_id: params.providerThreadId,
-      limit: PAGE_SIZE,
-      offset,
+      ...(params.providerThreadId ? { thread_id: params.providerThreadId } : {}),
+      limit,
+      offset: scanned,
     }));
     if (!Array.isArray(response.records)) throw new Error("records.list did not return records");
     const page = response.records.map(row);
     scanned += page.length;
     if (scanned > MAX_SCAN) throw new Error(`${params.provider} scan exceeds ${MAX_SCAN} rows`);
+    yield page;
+    if (page.length < limit) break;
+  }
+}
+
+async function listConversationRecords(params: {
+  nex: NexAppMethodContext["nex"];
+  provider: "alibaba" | "gmail";
+  connectionId: string;
+  providerThreadId: string;
+}): Promise<Row[]> {
+  const result: Row[] = [];
+  for await (const page of sourcePages(params)) {
     for (const record of page) {
       if (text(record.platform) !== params.provider) throw new Error(`${params.provider} scan returned a foreign platform`);
       const sourceConnectionId = params.provider === "gmail"
@@ -312,34 +322,19 @@ async function listConversationRecords(params: {
       }
       if (text(record.thread_id) === params.providerThreadId) result.push(record);
     }
-    if (page.length < PAGE_SIZE) break;
   }
   result.sort((left, right) => text(left.id).localeCompare(text(right.id)));
   return result;
 }
 
 async function listPartnerSourceRecords(params: {
-  nex: unknown;
+  nex: NexAppMethodContext["nex"];
   provider: "alibaba" | "gmail";
   connectionId?: string;
   providerThreadId?: string;
 }): Promise<{ records: CurrentCommunicationRecord[]; scannedRevisions: number }> {
-  const recordsClient = (params.nex as {
-    records: { list: (input: Row) => Promise<unknown> };
-  }).records;
   const revisions: PreparedRevision[] = [];
-  let scanned = 0;
-  for (let offset = 0; offset < MAX_SCAN; offset += PAGE_SIZE) {
-    const response = unwrap(await recordsClient.list({
-      platform: params.provider,
-      ...(params.providerThreadId ? { thread_id: params.providerThreadId } : {}),
-      limit: PAGE_SIZE,
-      offset,
-    }));
-    if (!Array.isArray(response.records)) throw new Error("records.list did not return records");
-    const page = response.records.map(row);
-    scanned += page.length;
-    if (scanned > MAX_SCAN) throw new Error(`${params.provider} scan exceeds ${MAX_SCAN} rows`);
+  for await (const page of sourcePages(params)) {
     for (const record of page) {
       if (text(record.platform) !== params.provider) {
         throw new Error(`${params.provider} scan returned a foreign platform`);
@@ -358,7 +353,6 @@ async function listPartnerSourceRecords(params: {
         fallbackTimestamp: record.received_at ?? record.timestamp,
       });
     }
-    if (page.length < PAGE_SIZE) break;
   }
   return {
     records: currentSourceHeads(revisions),
