@@ -378,10 +378,14 @@ async function runPass(
   let bundlesRead = 0;
   let recordsEmitted = 0;
   let documentFailures = 0;
-  for (const shipment of shipments.filter(options.select)) {
+  const seen = new Set<string>();
+  for (const shipment of shipments) {
+    if (!options.select(shipment)) continue;
     if (ctx.signal.aborted) throw new Error("Flexport pass aborted");
     const shipmentId = textValue(shipment.id);
-    if (!shipmentId || !PROVIDER_ID.test(shipmentId)) continue;
+    if (!shipmentId || !PROVIDER_ID.test(shipmentId) || seen.has(shipmentId)) continue;
+    // Numbered pages can overlap. Even a failed bundle waits until the next pass for a retry.
+    seen.add(shipmentId);
     try {
       const outcome = await readShipmentRecord(ctx, client, shipmentId, state, options.emitUnchanged);
       bundlesRead += 1;
