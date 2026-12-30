@@ -1,10 +1,14 @@
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { linkedinAdapter } from "../src/adapter.js";
 
 const apiLimit = 4 * 1024 * 1024;
 const errorLimit = 8 * 1024;
+const imageLimit = 16 * 1024 * 1024;
 
-function createPost() {
+function createPost(image: { imagePath?: string; imageUrn?: string } = { imagePath: "package.json" }) {
   return linkedinAdapter.operations.methods!["linkedin.posts.create"]!(
     {
       runtime: null,
@@ -13,7 +17,7 @@ function createPost() {
       stdout: process.stdout,
       stderr: process.stderr,
     },
-    { payload: { organizationUrn: "123", imagePath: "package.json", commentary: "test" } },
+    { payload: { organizationUrn: "123", commentary: "test", ...image } },
   );
 }
 
@@ -75,6 +79,104 @@ describe("LinkedIn image post transport", () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     fetchMock.mockReset();
+  });
+
+  describe("local images", () => {
+    let directory: string;
+    let imagePath: string;
+
+    beforeEach(async () => {
+      directory = await fs.mkdtemp(path.join(tmpdir(), "linkedin-images-"));
+      imagePath = path.join(directory, "image.png");
+      return () => fs.rm(directory, { recursive: true, force: true });
+    });
+
+    it("uploads identical bytes once at exactly 16 MiB", async () => {
+      const bytes = Buffer.alloc(imageLimit, Buffer.from([0, 128, 255]));
+      await fs.writeFile(imagePath, bytes);
+      throughPublish(new Response(null, { status: 201 }));
+
+      await createPost({ imagePath });
+      expect(requests()).toEqual([initialize, upload, poll, publish]);
+      const body = fetchMock.mock.calls[1]![1]!.body;
+      expect(Buffer.isBuffer(body) && bytes.equals(body)).toBe(true);
+    });
+
+    it("rejects a file one byte over the limit before initialization", async () => {
+      await fs.writeFile(imagePath, "");
+      await fs.truncate(imagePath, imageLimit + 1);
+
+      await expect(createPost({ imagePath })).rejects.toThrow(/exceeds 16777216 bytes/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("detects growth past the limit after stat on the same descriptor", async () => {
+      await fs.writeFile(imagePath, "");
+      await fs.truncate(imagePath, imageLimit);
+      const file = await fs.open(imagePath, "r");
+      const open = vi.spyOn(fs, "open").mockResolvedValueOnce(file);
+      const stat = file.stat.bind(file);
+      vi.spyOn(file, "stat").mockImplementationOnce(async () => {
+        const snapshot = await stat();
+        await fs.appendFile(imagePath, "!");
+        return snapshot;
+      });
+
+      await expect(createPost({ imagePath })).rejects.toThrow(/size changed/);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(file.fd).toBe(-1);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects directories before initialization", async () => {
+      await expect(createPost({ imagePath: directory })).rejects.toThrow(/regular file/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("opens nonblocking and rejects devices before initialization", async () => {
+      const open = vi.spyOn(fs, "open");
+      await expect(createPost({ imagePath: "/dev/null" })).rejects.toThrow(/regular file/);
+      const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+      expect(open).toHaveBeenCalledWith("/dev/null", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects a final symlink to a regular file before initialization", async () => {
+      await fs.symlink(path.resolve("package.json"), imagePath);
+      await expect(createPost({ imagePath })).rejects.toMatchObject({ code: "ELOOP" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("closes the descriptor on a read error before initialization", async () => {
+      await fs.writeFile(imagePath, "image");
+      const file = await fs.open(imagePath, "r");
+      vi.spyOn(fs, "open").mockResolvedValueOnce(file);
+      vi.spyOn(file, "read").mockRejectedValueOnce(new Error("read failed"));
+
+      await expect(createPost({ imagePath })).rejects.toThrow("read failed");
+      expect(file.fd).toBe(-1);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("publishes a supplied image URN without opening the supplied path", async () => {
+    const open = vi.spyOn(fs, "open");
+    const imageUrn = "urn:li:image:existing";
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    await expect(createPost({ imageUrn, imagePath: "missing.png" })).resolves.toMatchObject({
+      payload: { content: { media: { id: imageUrn } } },
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(requests()).toEqual([publish]);
+  });
+
+  it("publishes commentary alone without initializing an image", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 201 }));
+    const result = await createPost({});
+    expect(result).toMatchObject({ payload: { commentary: "test" } });
+    expect(result).not.toHaveProperty("payload.content");
+    expect(requests()).toEqual([publish]);
   });
 
   it("accepts exactly 4 MiB and decodes split UTF-8 on readback using the 201 header alone", async () => {
