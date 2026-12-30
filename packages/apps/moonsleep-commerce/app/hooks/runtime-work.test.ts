@@ -829,10 +829,18 @@ describe("MoonSleep commerce runtime work", () => {
       ensureMoonSleepCommerceRuntimeWork({ runtime, appId: "moonsleep-commerce" }),
     ).rejects.toThrow(/events\.subscriptions\.list/);
     await expect(removeMoonSleepCommerceRuntimeWork(runtime)).rejects.toThrow(/events\.subscriptions\.list/);
-    expect(subscriptions.create).not.toHaveBeenCalled();
-    expect(subscriptions.update).not.toHaveBeenCalled();
-    expect(subscriptions.delete).not.toHaveBeenCalled();
-    expect(runtime.jobs.delete).not.toHaveBeenCalled();
+    expectNoWrites(runtime);
+  });
+
+  it("checks the second projector subscription list before writing the first projector", async () => {
+    const { runtime } = liveProjectors();
+    runtime.events.subscriptions.list
+      .mockResolvedValueOnce({ subscriptions: [{ ...legacy, job_definition_id: "job-c" }] })
+      .mockResolvedValueOnce({ ok: false });
+    await expect(
+      ensureMoonSleepCommerceRuntimeWork({ runtime, appId: "moonsleep-commerce" }),
+    ).rejects.toThrow(/events\.subscriptions\.list/);
+    expectNoWrites(runtime);
   });
 
   it("rejects a foreign enabled binding before it can reactivate a projector", async () => {

@@ -355,8 +355,9 @@ async function ensureSubscriptions(
   jobDefinitionId: string,
   matches: ReadonlyArray<Readonly<Record<string, string>>>,
   projectorLive = false,
+  preloadedSubscriptions?: RuntimeRow[],
 ): Promise<string[]> {
-  const subscriptions = await listSubscriptions(runtime, jobDefinitionId);
+  const subscriptions = preloadedSubscriptions ?? await listSubscriptions(runtime, jobDefinitionId);
   const expectedJson = matches.map((match) => JSON.stringify(match));
   for (const row of subscriptions) {
     const matchJson = asString(row.match_json);
@@ -406,6 +407,7 @@ async function projectorIsLive(
   runtime: NexClient,
   spec: (typeof JOB_SPECS)[number],
   existing: RuntimeRow | undefined,
+  preloadedSubscriptions?: RuntimeRow[],
 ): Promise<boolean> {
   if (!existing) {
     return false;
@@ -414,7 +416,8 @@ async function projectorIsLive(
     return true;
   }
   const expected = spec.matches.map((match) => JSON.stringify(match));
-  return (await listSubscriptions(runtime, asString(existing.id))).some(
+  const subscriptions = preloadedSubscriptions ?? await listSubscriptions(runtime, asString(existing.id));
+  return subscriptions.some(
     (row) => expected.includes(asString(row.match_json)) && asInteger(row.enabled) !== 0,
   );
 }
@@ -443,16 +446,30 @@ export async function ensureMoonSleepCommerceRuntimeWork(params: {
     "schedule",
   );
 
+  const projectorSpecs = [JOB_SPECS[0]!, JOB_SPECS[1]!] as const;
+  const existingProjectorSubscriptions = new Map<string, RuntimeRow[]>();
+  for (const spec of projectorSpecs) {
+    const existing = jobsByName.get(spec.name);
+    if (existing) {
+      const existingId = asString(existing.id);
+      existingProjectorSubscriptions.set(
+        existingId,
+        await listSubscriptions(params.runtime, existingId),
+      );
+    }
+  }
+
   async function ensureProjector(spec: (typeof JOB_SPECS)[number]) {
     const existing = jobsByName.get(spec.name);
-    const live = await projectorIsLive(params.runtime, spec, existing);
+    const preloaded = existing ? existingProjectorSubscriptions.get(asString(existing.id)) : undefined;
+    const live = await projectorIsLive(params.runtime, spec, existing, preloaded);
     const id = await ensureJob(params.runtime, params.appId, spec, existing, live);
-    const subscriptions = await ensureSubscriptions(params.runtime, id, spec.matches, live);
+    const subscriptions = await ensureSubscriptions(params.runtime, id, spec.matches, live, preloaded);
     return { id, subscriptions };
   }
 
-  const customer = await ensureProjector(JOB_SPECS[0]!);
-  const commerce = await ensureProjector(JOB_SPECS[1]!);
+  const customer = await ensureProjector(projectorSpecs[0]);
+  const commerce = await ensureProjector(projectorSpecs[1]);
   const paidOrderEffectsJobDefinitionId = await ensureJob(
     params.runtime,
     params.appId,
