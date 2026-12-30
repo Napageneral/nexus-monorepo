@@ -149,6 +149,7 @@ function runtimeFixture(
     schedules?: Array<Record<string, unknown>>;
   } = {},
 ) {
+  const creations: string[] = [];
   const jobs = [...(initial.jobs ?? [])];
   const subscriptions = [...(initial.subscriptions ?? [])];
   const schedules = [...(initial.schedules ?? [])];
@@ -160,6 +161,7 @@ function runtimeFixture(
       })),
       create: vi.fn(async (params: Record<string, unknown>) => {
         const job = { id: `job-${jobs.length + 1}`, ...params };
+        creations.push(`job ${params.name}`);
         jobs.push(job);
         return { payload: { job } };
       }),
@@ -188,6 +190,7 @@ function runtimeFixture(
             ...params,
             enabled: params.enabled === true ? 1 : 0,
           };
+          creations.push(`subscription ${(params.match as Record<string, string>).container_id}`);
           subscriptions.push(subscription);
           return { payload: { subscription } };
         }),
@@ -211,6 +214,7 @@ function runtimeFixture(
           ...params,
           enabled: params.enabled === true ? 1 : 0,
         };
+        creations.push(`schedule ${params.name}`);
         schedules.push(schedule);
         return { payload: { schedule } };
       }),
@@ -229,7 +233,15 @@ function runtimeFixture(
       }),
     },
   };
-  return { runtime, jobs, subscriptions, schedules };
+  return { runtime, jobs, subscriptions, schedules, creations };
+}
+
+function expectNoWrites(runtime: ReturnType<typeof runtimeFixture>["runtime"]) {
+  for (const resource of [runtime.jobs, runtime.events.subscriptions, runtime.schedules]) {
+    expect(resource.create).not.toHaveBeenCalled();
+    expect(resource.update).not.toHaveBeenCalled();
+    expect(resource.delete).not.toHaveBeenCalled();
+  }
 }
 
 describe("MoonSleep commerce runtime work", () => {
@@ -272,6 +284,27 @@ describe("MoonSleep commerce runtime work", () => {
       sourceJobDefinitionIds: Array.from({ length: 12 }, (_, index) => `job-${index + 4}`),
       sourceScheduleIds: Array.from({ length: 12 }, (_, index) => `schedule-${index + 1}`),
     });
+    const { jobs, schedules, events } = fixture.runtime;
+    for (const inventory of [jobs, schedules]) {
+      expect(inventory.list.mock.calls).toEqual([[{ limit: 1_000, offset: 0 }]]);
+      expect(inventory.list).toHaveBeenCalledBefore(jobs.create);
+    }
+    for (const resource of [jobs, events.subscriptions, schedules]) {
+      expect(resource.update).not.toHaveBeenCalled();
+      expect(resource.delete).not.toHaveBeenCalled();
+    }
+    expect(fixture.creations).toEqual([
+      "job moonsleep-commerce.shopify-customer-identity",
+      "subscription customer",
+      "job moonsleep-commerce.shopify-order-commerce",
+      "subscription order",
+      "subscription line_item",
+      "job moonsleep-commerce.shopify-paid-order-effects",
+      ...SOURCE_FIXTURES.flatMap(([suffix]) => [
+        `job moonsleep-commerce.shopify-source.${suffix}`,
+        `schedule moonsleep-commerce.shopify-source.${suffix}`,
+      ]),
+    ]);
     expect(fixture.runtime.jobs.create).toHaveBeenCalledTimes(15);
     expect(fixture.runtime.jobs.create.mock.calls[2]![0]).toMatchObject({
       name: "moonsleep-commerce.shopify-paid-order-effects",
@@ -431,11 +464,7 @@ describe("MoonSleep commerce runtime work", () => {
       runtime: fixture.runtime,
       appId: "moonsleep-commerce",
     });
-    expect(fixture.runtime.jobs.create).not.toHaveBeenCalled();
-    expect(fixture.runtime.jobs.update).not.toHaveBeenCalled();
-    expect(fixture.runtime.events.subscriptions.create).not.toHaveBeenCalled();
-    expect(fixture.runtime.schedules.create).not.toHaveBeenCalled();
-    expect(fixture.runtime.schedules.update).not.toHaveBeenCalled();
+    expectNoWrites(fixture.runtime);
   });
 
   it("re-installs over owned work that newer definitions pushed past the first page", async () => {
@@ -445,53 +474,65 @@ describe("MoonSleep commerce runtime work", () => {
     // 2026-09-11. A re-install that read one page created a second definition
     // and a second schedule for each of them.
     const fixture = runtimeFixture();
-    await ensureMoonSleepCommerceRuntimeWork({
-      runtime: fixture.runtime,
-      appId: "moonsleep-commerce",
+    const params = { runtime: fixture.runtime, appId: "moonsleep-commerce" };
+    const installed = await ensureMoonSleepCommerceRuntimeWork(params);
+    for (const job of fixture.jobs.slice(0, 2)) job.status = "active";
+    for (const subscription of fixture.subscriptions) subscription.enabled = 1;
+    fixture.jobs[3]!.config_json = JSON.stringify({
+      family: "orders.delta",
+      connection_id: "shopify-production",
     });
+    fixture.schedules[0]!.enabled = 1;
     const foreign = newerForeignWork(1_050);
+    // Unrelated duplicate names do not make the owned inventory ambiguous.
+    foreign.jobs[2]!.name = foreign.jobs[1]!.name;
+    foreign.schedules[2]!.name = foreign.schedules[1]!.name;
     fixture.jobs.push(...foreign.jobs);
     fixture.schedules.push(...foreign.schedules);
     vi.clearAllMocks();
 
-    await ensureMoonSleepCommerceRuntimeWork({
-      runtime: fixture.runtime,
-      appId: "moonsleep-commerce",
-    });
+    await expect(ensureMoonSleepCommerceRuntimeWork(params)).resolves.toEqual(installed);
 
-    expect(fixture.runtime.jobs.create).not.toHaveBeenCalled();
-    expect(fixture.runtime.jobs.update).not.toHaveBeenCalled();
-    expect(fixture.runtime.schedules.create).not.toHaveBeenCalled();
-    expect(fixture.runtime.schedules.update).not.toHaveBeenCalled();
-    expect(fixture.runtime.events.subscriptions.create).not.toHaveBeenCalled();
+    expectNoWrites(fixture.runtime);
     expect(fixture.jobs).toHaveLength(15 + 1_050);
     expect(fixture.schedules).toHaveLength(12 + 1_050);
-    // The first full page came back short once internal rows were dropped;
-    // the owned work was only on the second.
-    expect(fixture.runtime.jobs.list).toHaveBeenCalledWith({ limit: 1_000, offset: 1_000 });
-    expect(fixture.runtime.schedules.list).toHaveBeenCalledWith({ limit: 1_000, offset: 1_000 });
+    // Filtering internal rows shortens page one. Page two holds the owned work,
+    // and only the empty third page terminates each traversal.
+    const pages = [0, 1_000, 2_000].map((offset) => [{ limit: 1_000, offset }]);
+    expect(fixture.runtime.jobs.list.mock.calls).toEqual(pages);
+    expect(fixture.runtime.schedules.list.mock.calls).toEqual(pages);
+    expect(fixture.runtime.events.subscriptions.list.mock.calls).toEqual([
+      [{ event_type: "record.ingested", job_definition_id: installed.jobDefinitionId }],
+      [{ event_type: "record.ingested", job_definition_id: installed.commerceJobDefinitionId }],
+    ]);
   });
 
-  it("refuses to choose between two definitions of an owned job", async () => {
-    const fixture = runtimeFixture();
-    await ensureMoonSleepCommerceRuntimeWork({
-      runtime: fixture.runtime,
-      appId: "moonsleep-commerce",
-    });
-    const effects = fixture.jobs.find(
-      (row) => row.name === "moonsleep-commerce.shopify-paid-order-effects",
-    )!;
-    fixture.jobs.push({ ...effects, id: "job-duplicate" });
-    vi.clearAllMocks();
-
-    await expect(
-      ensureMoonSleepCommerceRuntimeWork({ runtime: fixture.runtime, appId: "moonsleep-commerce" }),
-    ).rejects.toThrow(
+  it.each([
+    [
+      "jobs",
+      "moonsleep-commerce.shopify-paid-order-effects",
       "MoonSleep commerce job moonsleep-commerce.shopify-paid-order-effects has duplicate definitions",
-    );
-    expect(fixture.runtime.jobs.create).not.toHaveBeenCalled();
-    expect(fixture.runtime.jobs.update).not.toHaveBeenCalled();
-  });
+    ],
+    [
+      "schedules",
+      "moonsleep-commerce.shopify-source.payouts-delta",
+      "MoonSleep commerce source job has duplicate schedules",
+    ],
+  ] as const)(
+    "rejects duplicate owned names across %s pages before any writes",
+    async (key, name, error) => {
+      const fixture = runtimeFixture();
+      fixture[key].push(
+        { id: "original", name },
+        ...newerForeignWork(1_050)[key],
+        { id: "duplicate", name },
+      );
+      await expect(
+        ensureMoonSleepCommerceRuntimeWork({ runtime: fixture.runtime, appId: "moonsleep-commerce" }),
+      ).rejects.toThrow(error);
+      expectNoWrites(fixture.runtime);
+    },
+  );
 
   it("fails closed when jobs.list never reaches an empty page", async () => {
     const fixture = runtimeFixture();
@@ -504,7 +545,7 @@ describe("MoonSleep commerce runtime work", () => {
     ).rejects.toThrow("Nex jobs.list reached its page bound");
     expect(fixture.runtime.jobs.list).toHaveBeenCalledTimes(20);
     expect(fixture.runtime.jobs.list).toHaveBeenLastCalledWith({ limit: 1_000, offset: 19_000 });
-    expect(fixture.runtime.jobs.create).not.toHaveBeenCalled();
+    expectNoWrites(fixture.runtime);
   });
 
   it("fails closed when a jobs.list page is not a list instead of creating every job", async () => {
@@ -517,7 +558,20 @@ describe("MoonSleep commerce runtime work", () => {
     await expect(
       ensureMoonSleepCommerceRuntimeWork({ runtime: fixture.runtime, appId: "moonsleep-commerce" }),
     ).rejects.toThrow("Nex jobs.list did not return a jobs list");
-    expect(fixture.runtime.jobs.create).not.toHaveBeenCalled();
+    expectNoWrites(fixture.runtime);
+  });
+
+  it("fails before creating jobs when schedules.list never reaches an empty page", async () => {
+    const fixture = runtimeFixture();
+    fixture.runtime.schedules.list.mockImplementation(async () => ({
+      payload: { schedules: [{ id: "foreign-schedule", name: "another-app.schedule" }] },
+    }));
+
+    await expect(
+      ensureMoonSleepCommerceRuntimeWork({ runtime: fixture.runtime, appId: "moonsleep-commerce" }),
+    ).rejects.toThrow("Nex schedules.list reached its page bound");
+    expect(fixture.runtime.schedules.list).toHaveBeenCalledTimes(20);
+    expectNoWrites(fixture.runtime);
   });
 
   it("repairs Shopify projectors that were defaulted into the workflow lane", async () => {
