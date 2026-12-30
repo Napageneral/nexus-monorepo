@@ -129,13 +129,12 @@ function classifierIdempotencyKey(sourceRecordId: string): string {
 async function canonicalMessageExists(ctx: JobScriptContext, canonicalId: string): Promise<boolean> {
   try {
     const read = await ctx.invoke<{ record?: GmailRecord }>("records.get", { id: canonicalId });
-    return asString(read.record?.id) === canonicalId && asString(read.record?.platform) === "gmail";
+    if (read?.record?.id !== canonicalId || read.record.platform !== "gmail") {
+      throw new Error("records.get did not return the requested canonical Gmail message");
+    }
+    return true;
   } catch (error) {
-    // records.get deliberately fails for a missing record instead of returning
-    // an empty payload. A missing canonical message means this mailbox
-    // observation remains the only classifiable evidence; every other read
-    // failure must still stop the controller so an outage cannot masquerade as
-    // a negative lookup.
+    // Only an explicit miss makes the mailbox observations eligible for classification.
     if (error instanceof Error && error.message === "record not found") {
       return false;
     }
