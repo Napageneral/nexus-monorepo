@@ -7,11 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +193,175 @@ func TestCustomerOrderBackfillResumesFromImmutablePageReceipt(t *testing.T) {
 	}
 	if _, err := exportCustomerOrderBackfill(adapterContext, payload); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatalf("expected tampered import chunk rejection, got %v", err)
+	}
+}
+
+func stagedBackfillFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string]string)
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[entry.Name()] = string(raw)
+	}
+	return files
+}
+
+func TestCustomerOrderBackfillStopsBeforeStagingCursorCycle(t *testing.T) {
+	const orderURL = "https://shop.invalid/admin/api/2026-01/orders.json?page_info="
+	const a, b = orderURL + "A", orderURL + "B"
+	for _, tc := range []struct {
+		name     string
+		requests []string
+		restart  bool
+	}{
+		{"self loop", []string{"", "A"}, false},
+		{"multi hop", []string{"", "A", "B"}, false},
+		{"multi hop across resume", []string{"", "A", "B"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "stage")
+			ctx := nexadapter.AdapterContext[struct{}]{ConnectionID: "shopify-primary", Runtime: shopifyRuntimeContextForServer("https://shop.invalid")}
+			payload := map[string]any{"since": "2026-01-01T00:00:00Z", "through": "2026-07-20T12:00:00Z", "stage_dir": dir}
+			var before map[string]string
+			var orders, customers []string
+			closing := tc.requests[len(tc.requests)-1]
+			interrupt, repaired := tc.restart, false
+			projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch req.URL.Path {
+				case "/admin/oauth/access_token":
+					w.WriteString(`{"access_token":"test"}`)
+				case "/admin/api/2026-01/orders.json":
+					cursor := req.URL.Query().Get("page_info")
+					orders = append(orders, cursor)
+					if len(orders) > len(tc.requests) {
+						t.Fatalf("unexpected repeat GET: %v", orders)
+					}
+					next := a
+					switch cursor {
+					case closing:
+						if interrupt {
+							return nil, errors.New("interrupted before closing page")
+						}
+						if repaired {
+							next = ""
+						} else if before == nil {
+							before = stagedBackfillFiles(t, dir)
+						}
+					case "A":
+						next = b
+					}
+					if next != "" {
+						w.Header().Set("Link", "<"+next+`>; rel="next"`)
+					}
+					w.WriteString(`{"orders":[]}`)
+				case "/admin/api/2026-01/graphql.json":
+					var body struct{ Variables struct{ After string } }
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					customers = append(customers, body.Variables.After)
+					if len(customers) > 2 {
+						t.Fatalf("unexpected repeat customer request: %v", customers)
+					}
+					// Reuse the exact order cursor in the independent customer chain.
+					fmt.Fprintf(w, `{"data":{"customers":{"edges":[],"pageInfo":{"hasNextPage":%t,"endCursor":%q}}}}`, len(customers) == 1, a)
+				default:
+					t.Fatalf("unexpected request: %s", req.URL)
+				}
+				return w.Result(), nil
+			})
+
+			want := tc.requests
+			if interrupt {
+				if _, err := stageCustomerOrderBackfill(ctx, payload); err == nil || !strings.Contains(err.Error(), "interrupted") || !slices.Equal(orders, want) {
+					t.Fatalf("expected interruption at B, got orders %v, err %v", orders, err)
+				}
+				before = stagedBackfillFiles(t, dir)
+				interrupt, orders, want = false, nil, []string{closing}
+			}
+			if _, err := stageCustomerOrderBackfill(ctx, payload); err == nil || !strings.Contains(err.Error(), "cursor cycle") {
+				t.Fatalf("expected cursor cycle, got %v", err)
+			}
+			if !slices.Equal(orders, want) || len(customers) != 0 {
+				t.Fatalf("unexpected calls: orders %v, customers %v", orders, customers)
+			}
+			if _, ok := before[customerOrderBackfillManifestName]; ok || !maps.Equal(before, stagedBackfillFiles(t, dir)) {
+				t.Fatal("cycle changed staged files or published a manifest")
+			}
+
+			repaired, orders = true, nil
+			result, err := stageCustomerOrderBackfill(ctx, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := result.(*customerOrderBackfillManifest)
+			if manifest.State != "succeeded" || len(manifest.Pages) != len(tc.requests)+2 {
+				t.Fatalf("unexpected resumed manifest: %#v", manifest)
+			}
+			if _, err := stageCustomerOrderBackfill(ctx, payload); err != nil {
+				t.Fatalf("completed replay: %v", err)
+			}
+			if !slices.Equal(orders, []string{closing}) || !slices.Equal(customers, []string{"", a}) {
+				t.Fatalf("unexpected calls after repair and replay: orders %v, customers %v", orders, customers)
+			}
+			after := stagedBackfillFiles(t, dir)
+			for name, raw := range before {
+				if after[name] != raw {
+					t.Fatalf("resume changed %s", name)
+				}
+			}
+		})
+	}
+}
+
+func TestCustomerOrderBackfillRejectsExistingCyclicReceipts(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := nexadapter.AdapterContext[struct{}]{ConnectionID: "shopify-primary", Runtime: shopifyRuntimeContextForServer("https://shop.invalid")}
+	state, err := loadShopifyState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{"since": "2026-01-01T00:00:00Z", "through": "2026-07-20T12:00:00Z", "stage_dir": dir}
+	since, through, err := resolveCustomerOrderBackfillWindow(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureCustomerOrderBackfillBinding(dir, state, since, through); err != nil {
+		t.Fatal(err)
+	}
+	_, initial := shopifyOrdersWindowRequest(state, since, true, &through)
+	// Simulate an older writer. Every page passes standalone digest and binding checks.
+	for _, page := range []customerOrderBackfillPage{
+		newCustomerOrderBackfillPage("orders", 0, since, through, initial, "", true, 0, nil),
+		newCustomerOrderBackfillPage("customers", 0, since, through, "", "A", false, 0, nil),
+		newCustomerOrderBackfillPage("customers", 1, since, through, "A", "B", false, 0, nil),
+		newCustomerOrderBackfillPage("customers", 2, since, through, "B", "A", false, 0, nil),
+	} {
+		if _, err := persistCustomerOrderPage(dir, page); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := stagedBackfillFiles(t, dir)
+	projectionFixture(t, func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("cyclic receipts triggered a request: %s", req.URL)
+		return nil, nil
+	})
+	if _, err := stageCustomerOrderBackfill(ctx, payload); err == nil || !strings.Contains(err.Error(), "cursor cycle") {
+		t.Fatalf("expected receipt cursor cycle, got %v", err)
+	}
+	if !maps.Equal(before, stagedBackfillFiles(t, dir)) {
+		t.Fatal("replay changed cyclic receipts or published a manifest")
 	}
 }
 
