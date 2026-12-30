@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -90,11 +89,12 @@ func captureShopifyPaymentsPage(
 	if response.StatusCode != http.StatusOK {
 		return nil, "", false, fmt.Errorf("Shopify %s request failed (%d): %s", spec.Family, response.StatusCode, strings.TrimSpace(string(body)))
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
 	var envelope map[string]json.RawMessage
-	if err := decoder.Decode(&envelope); err != nil {
+	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, "", false, fmt.Errorf("decode Shopify %s response: %w", spec.Family, err)
+	}
+	if _, ok := envelope["errors"]; ok {
+		return nil, "", false, fmt.Errorf("Shopify %s response contained errors", spec.Family)
 	}
 	rawRows, ok := envelope[spec.ResponseField]
 	if !ok {
@@ -103,6 +103,9 @@ func captureShopifyPaymentsPage(
 	var rows []json.RawMessage
 	if err := json.Unmarshal(rawRows, &rows); err != nil {
 		return nil, "", false, fmt.Errorf("decode Shopify %s rows: %w", spec.Family, err)
+	}
+	if rows == nil {
+		return nil, "", false, fmt.Errorf("Shopify %s response expected an array for %s", spec.Family, spec.ResponseField)
 	}
 	if len(rows) > shopifyPaymentsPageSize {
 		return nil, "", false, fmt.Errorf(

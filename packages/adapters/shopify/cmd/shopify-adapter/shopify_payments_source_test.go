@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -84,6 +85,74 @@ func TestCaptureShopifyPaymentsPagePreservesExactRowsAndPagination(t *testing.T)
 	}
 	if queries[1] != "page_info=next-page&limit=250" {
 		t.Fatalf("pagination URL drifted: %q", queries[1])
+	}
+}
+
+func TestCaptureShopifyPaymentsPageEnvelope(t *testing.T) {
+	const rawRow = `{ "id" : 900719925474099312345, "amount": "10.00" }`
+	const nextURL = "https://shop.invalid/next?page_info=a%2Bb%3D"
+	lease := shopifySourceLease{
+		RequestSince: "2026-07-20T00:00:00Z", WindowThrough: "2026-07-22T12:00:00Z",
+		ProviderCursor: "900719925474099300000",
+	}
+	for _, family := range []struct{ name, field string }{
+		{"finance.transactions", "transactions"},
+		{"disputes.delta", "disputes"},
+		{"payouts.delta", "payouts"},
+	} {
+		prefix := `{"` + family.field + `":`
+		for _, tc := range []struct {
+			name     string
+			body     string
+			wantErr  bool
+			wantRows int
+		}{
+			{"missing", `{"other":[]}`, true, 0},
+			{"null", prefix + `null}`, true, 0},
+			{"object", prefix + `{}}`, true, 0},
+			{"scalar", prefix + `42}`, true, 0},
+			{"null row", prefix + `[` + rawRow + `,null]}`, true, 0},
+			{"errors", prefix + `[],"errors":"denied"}`, true, 0},
+			{"null errors", prefix + `[` + rawRow + `],"errors":null}`, true, 0},
+			{"second value", prefix + `[]} {}`, true, 0},
+			{"trailing garbage", prefix + `[]} garbage`, true, 0},
+			{"empty", prefix + `[]}`, false, 0},
+			{"populated", prefix + `[` + rawRow + `]}` + "\n", false, 1},
+		} {
+			for _, link := range []string{"", nextURL} {
+				name := family.field + "/" + tc.name
+				if link != "" {
+					name += "/with next"
+				}
+				t.Run(name, func(t *testing.T) {
+					state := projectionFixture(t, func(*http.Request) (*http.Response, error) {
+						header := make(http.Header)
+						if link != "" {
+							header.Set("Link", "<"+link+`>; rel="next"`)
+						}
+						return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+					})
+					state.ConnectionID = "shopify-primary"
+					records, next, complete, err := captureShopifySource(context.Background(), state, shopifySourceFamilySpec{Name: family.name}, lease)
+					if tc.wantErr {
+						if err == nil || len(records) != 0 || next != "" || complete {
+							t.Fatalf("invalid page returned records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+						}
+						return
+					}
+					if err != nil || len(records) != tc.wantRows || next != link || complete != (link == "") {
+						t.Fatalf("valid page returned records=%d next=%q complete=%v err=%v", len(records), next, complete, err)
+					}
+					if tc.wantRows > 0 {
+						payload := records[0].Payload
+						ids, _ := payload.Metadata["provider_ids"].(map[string]any)
+						if payload.Payload["provider_object_json"] != rawRow || ids["provider_id"] != "900719925474099312345" {
+							t.Fatalf("row or ID changed: row=%v ids=%v", payload.Payload["provider_object_json"], ids)
+						}
+					}
+				})
+			}
+		}
 	}
 }
 
