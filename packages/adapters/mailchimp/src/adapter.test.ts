@@ -81,9 +81,11 @@ function receipts(stateDir: string): Record<string, unknown>[] {
     .map((name) => JSON.parse(readFileSync(join(root, name), "utf8")) as Record<string, unknown>);
 }
 
+const backfillMode = { kind: "backfill" } as const;
+
 async function backfill(stubbed: Awaited<ReturnType<typeof stubbedClient>>, since: Date, to: Date) {
   const emitted: Array<{ payload: { external_record_id: string; timestamp: number; metadata?: Record<string, unknown> } }> = [];
-  await __test__.ingestWindow(stubbed.client, { since, to }, (record) => emitted.push(record), { kind: "backfill" });
+  await __test__.ingestWindow(stubbed.client, { since, to }, (record) => emitted.push(record), backfillMode);
   return emitted;
 }
 
@@ -342,7 +344,7 @@ describe("Mailchimp read-only evidence adapter", () => {
     ["bounced", "verified_not_delivered"],
   ])("retains bodyless Transactional %s evidence under the same native and export identity", (state, expected) => {
     const email = "customer@example.com";
-    const native = __test__.transactionalRecord(client, { _id: "m1", email, state });
+    const native = __test__.transactionalRecord(client, { _id: "m1", email, state, ts: 100 });
     const row = { "Message ID": "m1", "Email Address": email, Status: state };
     const hash = __test__.normalizedEmailHash(email);
     const exported = __test__.transactionalExportRecord(client, row, __test__.transactionalExportMessageRef(row, hash, 0));
@@ -352,14 +354,14 @@ describe("Mailchimp read-only evidence adapter", () => {
         provider_message_id: "m1", recipient_email_sha256: hash, delivery_state: expected,
       });
     }
-    expect(native.payload.payload).toEqual({ provider_message: { _id: "m1", state } });
+    expect(native.payload.payload).toEqual({ provider_message: { _id: "m1", state, ts: 100 } });
     expect(exported.payload.payload).toEqual({ provider_export_row: { "Message ID": "m1", Status: state } });
   });
 
   it("does not treat fallback or correlated IDs as Transactional delivery proof", () => {
     for (const record of [
-      __test__.transactionalRecord(client, { email: "a@example.com", state: "delivered" }),
-      __test__.transactionalRecord(client, { _id: "m1", state: "delivered" }),
+      __test__.transactionalRecord(client, { email: "a@example.com", state: "delivered", ts: 100 }),
+      __test__.transactionalRecord(client, { _id: "m1", state: "delivered", ts: 100 }),
       __test__.transactionalExportRecord(client, { status: "delivered" }, "m1"),
       __test__.transactionalExportRecord(client, { status: "delivered", email: "b@example.com" }, "m1"),
     ]) {
@@ -548,7 +550,7 @@ describe("bounded activity exports", () => {
     const csv = 'Date,Email Address,Subject\n2020-01-01 12:00:00,a@example.com,First\n2020-01-01,b@example.com,"open';
     const stubbed = await withArchive(() => new Response(zipSync({ "activity.csv": strToU8(csv) })));
     const emit = vi.fn();
-    await expect(__test__.ingestWindow(stubbed.client, { since, to }, emit, { kind: "backfill" }))
+    await expect(__test__.ingestWindow(stubbed.client, { since, to }, emit, backfillMode))
       .rejects.toThrow(/quote/iu);
     expect(emit).not.toHaveBeenCalled();
     const receipt = receipts(stubbed.stateDir)[0];
@@ -1131,7 +1133,7 @@ describe("runtime-owned monitor checkpoint (P-9.2)", () => {
 });
 
 describe("Transactional search continuity", () => {
-  async function monitorWindow() {
+  async function searchWindow(mode: "monitor" | "backfill") {
     const { client, stateDir } = await stubbedClient({ campaigns: [], messages: [] });
     const last = daysAgo(1);
     const controller = new AbortController();
@@ -1142,7 +1144,9 @@ describe("Transactional search continuity", () => {
       emitCheckpoint: vi.fn(() => controller.abort()),
     };
     const emit = vi.fn();
-    const run = () => __test__.monitor({ client: monitored, signal: controller.signal }, emit);
+    const run = () => mode === "monitor"
+      ? __test__.monitor({ client: monitored, signal: controller.signal }, emit)
+      : __test__.ingestWindow(monitored, { since: last, to: new Date() }, emit, backfillMode);
     return { monitored, stateDir, last, emit, run };
   }
 
@@ -1154,7 +1158,7 @@ describe("Transactional search continuity", () => {
     ["wrapped messages", Response.json({ messages: [message(1, daysAgo(0.5))] })],
     ["primitive", Response.json(false)],
   ] as const)("preserves the monitor cursor on %s", async (_, response) => {
-    const { monitored, stateDir, last, emit, run } = await monitorWindow();
+    const { monitored, stateDir, last, emit, run } = await searchWindow("monitor");
     monitored.fetchFn.mockResolvedValueOnce(response);
     await expect(run()).rejects.toThrow("expected an array of messages");
     expect(emit).not.toHaveBeenCalled();
@@ -1165,17 +1169,77 @@ describe("Transactional search continuity", () => {
     }]);
   });
 
-  it("advances the monitor when both messages and campaigns are empty arrays", async () => {
-    const { monitored, stateDir, last, emit, run } = await monitorWindow();
-    await run();
-    expect(emit).not.toHaveBeenCalled();
-    expect(monitored.emitCheckpoint).toHaveBeenCalledOnce();
-    const cursor = __test__.readMonitorCursor(monitored)!;
-    expect(cursor.getTime()).toBeGreaterThan(last.getTime());
-    expect(receipts(stateDir)).toMatchObject([{
-      result: "succeeded", window_through: cursor.toISOString(), total_emitted_count: 0,
-      transactional_tail_continuity_proven: true,
-    }]);
+  const invalidMessage = "Mailchimp Transactional search returned an invalid message";
+
+  it("rejects NaN before projecting a search record", () => {
+    // NaN cannot be represented in a JSON response.
+    expect(() => __test__.transactionalRecord(client, { ts: NaN })).toThrow(new Error(invalidMessage));
+  });
+
+  describe.each(["monitor", "backfill"] as const)("%s", (mode) => {
+    it.each([
+      ["null", '[null]'],
+      ["null after a valid message", '[{"_id":"private-marker","ts":100},null]'],
+      ["array", '[[]]'],
+      ["string", '["bad"]'],
+      ["number", '[42]'],
+      ["empty object", '[{}]'],
+      ["missing timestamp", '[{"_id":"private-marker"}]'],
+      ["null timestamp", '[{"ts":null}]'],
+      ["boolean timestamp", '[{"ts":true}]'],
+      ["numeric string", '[{"ts":"100"}]'],
+      ["infinite timestamp", '[{"ts":1e400}]'],
+      ["out-of-range timestamp", '[{"ts":1e13}]'],
+      ["invalid date", '[{"sent_at":"private-marker"}]'],
+    ])("rejects the entire search on %s", async (_, body) => {
+      const { monitored, stateDir, last, emit, run } = await searchWindow(mode);
+      monitored.fetchFn.mockResolvedValueOnce(new Response(body));
+      await expect(run()).rejects.toMatchObject({ message: invalidMessage });
+      expect(emit).not.toHaveBeenCalled();
+      expect(monitored.emitCheckpoint).not.toHaveBeenCalled();
+      expect(__test__.readMonitorCursor(monitored)).toEqual(last);
+      const history = receipts(stateDir);
+      expect(history).toMatchObject([{
+        mode, result: "failed", total_emitted_count: 0, transactional_emitted_count: 0,
+        transactional_tail_continuity_proven: false,
+      }]);
+      expect(JSON.stringify(history)).not.toContain("private-marker");
+    });
+
+    it("accepts an empty search", async () => {
+      const { monitored, stateDir, last, emit, run } = await searchWindow(mode);
+      await run();
+      expect(emit).not.toHaveBeenCalled();
+      expect(monitored.emitCheckpoint).toHaveBeenCalledTimes(mode === "monitor" ? 1 : 0);
+      const cursor = __test__.readMonitorCursor(monitored)!;
+      if (mode === "monitor") expect(cursor.getTime()).toBeGreaterThan(last.getTime());
+      else expect(cursor).toEqual(last);
+      expect(receipts(stateDir)).toMatchObject([{
+        mode, result: "succeeded", total_emitted_count: 0,
+        transactional_tail_continuity_proven: true,
+        ...(mode === "monitor" ? { window_through: cursor.toISOString() } : {}),
+      }]);
+    });
+
+    it("deduplicates provider IDs and digest IDs with either timestamp format", async () => {
+      const { monitored, stateDir, emit, run } = await searchWindow(mode);
+      const native = message(1, daysAgo(0.75));
+      const dated = { sent_at: daysAgo(0.5).toISOString() };
+      const digest = createHash("sha256").update(JSON.stringify(dated)).digest("hex");
+      monitored.fetchFn.mockResolvedValueOnce(Response.json([dated, native, native, dated]));
+      await run();
+      const records = emit.mock.calls.map(([record]) => record);
+      expect(ids(records)).toEqual([
+        "mailchimp:moon-mailchimp:transactional:msg-1",
+        `mailchimp:moon-mailchimp:transactional:${digest}`,
+      ]);
+      expect(timestamps(records)).toEqual([native.ts * 1000, Date.parse(dated.sent_at)]);
+      expect(receipts(stateDir)).toMatchObject([{
+        mode, result: "succeeded", transactional_search_candidate_count: 4,
+        transactional_emitted_count: 2, transactional_deduplicated_count: 2,
+        transactional_tail_continuity_proven: true,
+      }]);
+    });
   });
 
   it("rejects a non-array search response during recent backfill", async () => {

@@ -345,12 +345,17 @@ function campaignTimestamp(campaign: UnknownRecord): number {
   return Number.isFinite(parsed) ? parsed : Date.now();
 }
 
+const INVALID_SEARCH_MESSAGE = "Mailchimp Transactional search returned an invalid message";
+
 function messageTimestamp(message: UnknownRecord): number {
-  const raw = message.ts;
-  if (typeof raw === "number" && Number.isFinite(raw)) return Math.floor(raw * 1000);
+  if (typeof message.ts === "number") {
+    const timestamp = new Date(Math.floor(message.ts * 1000)).getTime();
+    if (Number.isFinite(timestamp)) return timestamp;
+  }
   const sentAt = textValue(message.sent_at);
   const parsed = sentAt ? Date.parse(sentAt) : NaN;
-  return Number.isFinite(parsed) ? parsed : Date.now();
+  if (!Number.isFinite(parsed)) throw new Error(INVALID_SEARCH_MESSAGE);
+  return parsed;
 }
 
 function accountRouting(client: MailchimpClient) {
@@ -986,8 +991,10 @@ async function searchTransactional(
   const correlationIds = new Map<string, string[]>();
   let oldest = Infinity;
   let newest = -Infinity;
-  for (const raw of messages) {
-    const message = asRecord(raw);
+  for (const message of messages) {
+    if (message === null || typeof message !== "object" || Array.isArray(message)) {
+      throw new Error(INVALID_SEARCH_MESSAGE);
+    }
     const record = transactionalRecord(client, message);
     oldest = Math.min(oldest, record.payload.timestamp);
     newest = Math.max(newest, record.payload.timestamp);
