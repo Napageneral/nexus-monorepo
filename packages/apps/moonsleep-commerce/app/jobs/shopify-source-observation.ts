@@ -55,13 +55,12 @@ const BATCH_SOURCE_RECORD_TYPES = new Set([
 ]);
 const ORDERS_MAX_PAGES_PER_RUN = 10;
 
-function asArray(value: unknown): RuntimeRow[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (entry): entry is RuntimeRow =>
-          Boolean(entry) && typeof entry === "object" && !Array.isArray(entry),
-      )
-    : [];
+function isPlainRecord(value: unknown): value is RuntimeRow {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function unwrap(value: unknown): RuntimeRow {
@@ -226,12 +225,18 @@ export default async function shopifySourceObservationJob(
       ) {
         throw new Error("Shopify source capture returned an invalid receipt");
       }
-      const records = asArray(capture.records);
+      const records = capture.records;
+      if (!Array.isArray(records)) {
+        throw new Error("Shopify source capture returned an invalid records list");
+      }
       let pageInserted = 0;
       let pageReplayed = 0;
       let pageRecordIds: string[] = [];
       const ingestRecords: SourceRecord[] = [];
       for (const record of records) {
+        if (!isPlainRecord(record)) {
+          throw new Error("Shopify source capture returned an invalid record");
+        }
         if (asString(record.operation) !== "record.ingest") {
           throw new Error("Shopify source capture returned an unsupported operation");
         }
