@@ -177,11 +177,12 @@ describe("Mailchimp read-only evidence adapter", () => {
       __test__.marketingRecipientRecord(client, { id: "other" }, first),
       __test__.marketingRecipientRecord({ ...client, connectionId: "other" }, summary, first),
       __test__.marketingRecipientRecord(client, summary, { ...first, activity: [{ ...reported, step_id: "step-2" }] }),
-      __test__.marketingRecipientRecord(client, summary, { activity: [reported] }),
-      __test__.marketingRecipientRecord(client, {}, first),
     ]) {
       expect(record.payload.metadata?.delivery_state).toBe("uncertain");
     }
+    expect(() => __test__.marketingRecipientRecord(client, summary, { activity: [reported] }))
+      .toThrow("missing recipient identity");
+    expect(() => __test__.marketingRecipientRecord(client, {}, first)).toThrow("missing campaign ID");
   });
 
   it.each([
@@ -1266,6 +1267,65 @@ describe("provider deadlines and marketing progress", () => {
     } finally {
       timeout.mockRestore();
     }
+  });
+
+  it.each([null, 42, true, "  \t "])("rejects unusable marketing identities %j before publishing the page", async (value) => {
+    const paged = { ...client, fetchFn: async () => Response.json({
+      campaigns: [{ id: "mail" }, { id: value }],
+      emails: [{ email_id: "first" }, { email_id: value, email_address: value }],
+    }) };
+    await expect(__test__.listAllCampaigns(paged, daysAgo(1))).rejects.toThrow("missing campaign ID");
+    const emit = vi.fn();
+    await expect(__test__.emitCampaignActivity(paged, "mail", { remaining: 1 }, emit))
+      .rejects.toThrow("missing recipient identity");
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("uses trimmed IDs and falls back to the normalized address hash for recipients without an ID", async () => {
+    const paged = { ...client, fetchFn: async () => Response.json({
+      emails: [{ email_id: " first " }, { email_address: " Customer@Example.com " }],
+    }) };
+    const emitted: string[] = [];
+    await __test__.emitCampaignActivity(paged, "mail", { remaining: 1 }, (activity) => {
+      const record = __test__.marketingRecipientRecord(client, { id: " mail " }, activity);
+      emitted.push(record.payload.external_record_id);
+      expect(JSON.stringify(record)).not.toContain("Customer@Example.com");
+    });
+    const hash = createHash("sha256").update("customer@example.com").digest("hex");
+    expect(emitted).toEqual([
+      "mailchimp:moon-mailchimp:marketing:mail:first",
+      `mailchimp:moon-mailchimp:marketing:mail:${hash}`,
+    ]);
+  });
+
+  it.each([
+    { path: "/campaigns", page: { campaigns: [{ id: "mail" }, {}] },
+      error: "Mailchimp missing campaign ID", priorRecords: [] },
+    { path: "/email-activity", page: { emails: [{ email_address: "private@example.com" }, {}] },
+      error: "Mailchimp missing recipient identity", priorRecords: ["mailchimp:moon-mailchimp:marketing-campaign:mail"] },
+  ])("fails the monitor without publishing any row from an unidentified $path page", async ({
+    path, page, error, priorRecords,
+  }) => {
+    const { client, stateDir } = await stubbedClient({ campaigns: [campaign("mail", daysAgo(0.5), 2)], messages: [] });
+    const last = daysAgo(1);
+    const controller = new AbortController();
+    const monitored = {
+      ...client,
+      fetchFn: async (url: URL | Request | string, init?: RequestInit) =>
+        new URL(String(url)).pathname.endsWith(path) ? Response.json(page) : client.fetchFn(url, init),
+      checkpoints: { "monitor/transactional": { completed_through: last.toISOString() } },
+      emitCheckpoint: vi.fn(() => controller.abort()),
+    };
+    const emitted: string[] = [];
+    await expect(__test__.monitor({ client: monitored, signal: controller.signal }, (record) => {
+      emitted.push(record.payload.external_record_id);
+    })).rejects.toMatchObject({ message: error });
+    expect(emitted).toEqual(priorRecords);
+    expect(monitored.emitCheckpoint).not.toHaveBeenCalled();
+    expect(__test__.readMonitorCursor(monitored)).toEqual(last);
+    expect(receipts(stateDir)).toMatchObject([{
+      result: "failed", mode: "monitor", total_emitted_count: priorRecords.length, recipient_record_count: 0,
+    }]);
   });
 
   it.each(["campaigns", "emails"])("rejects repeated full %s before duplicate emissions", async (field) => {
