@@ -9,14 +9,14 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readdirSync,
+  readSync,
   realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import {
   type AdapterBackfillWindow,
@@ -189,6 +189,7 @@ const DEFAULT_MONITOR_OVERLAP_MS = 72 * 60 * 60 * 1000;
 const MONITOR_REPLAY_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_ATTACHMENT_TEXT_LIMIT = 30_000;
 const SHA256 = /^[0-9a-f]{64}$/;
+const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_COMPLETE_BYTES = 1 * 1024 * 1024;
 const MAX_SUMMARY_BYTES = 1 * 1024 * 1024;
 const MAX_CONVERSATIONS_BYTES = 64 * 1024 * 1024;
@@ -326,34 +327,50 @@ function readRuntimeConfig(ctx: RuntimeContextLike): AlibabaRuntimeConfig {
   };
 }
 
-function sameIdentity(
-  left: Stats,
-  right: Stats,
-): boolean {
-  return left.dev === right.dev && left.ino === right.ino;
+function safeEvidenceFile(file: BigIntStats, maxBytes: number): boolean {
+  return file.isFile() && file.nlink === 1n && file.size >= 0n && file.size <= maxBytes;
 }
 
-function readBoundFile(path: string, maxBytes: number): Buffer {
-  const before = lstatSync(path);
-  if (!before.isFile() || before.nlink !== 1 || before.size < 0 || before.size > maxBytes) {
+function unchangedEvidenceFile(before: BigIntStats, current: BigIntStats): boolean {
+  return current.isFile()
+    && current.nlink === 1n
+    && current.dev === before.dev
+    && current.ino === before.ino
+    && current.size === before.size
+    && current.mtimeNs === before.mtimeNs
+    && current.ctimeNs === before.ctimeNs;
+}
+
+function readBoundFile(
+  path: string,
+  maxBytes: number,
+  before = lstatSync(path, { bigint: true }),
+): Buffer {
+  if (!safeEvidenceFile(before, maxBytes)) {
     throw new Error(`Alibaba evidence file metadata is unsafe: ${basename(path)}`);
   }
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.nlink !== 1 || !sameIdentity(before, opened)) {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!safeEvidenceFile(opened, maxBytes) || !unchangedEvidenceFile(before, opened)) {
       throw new Error(`Alibaba evidence file identity changed before read: ${basename(path)}`);
     }
-    const bytes = readFileSync(fd);
-    const afterFd = fstatSync(fd);
-    const afterPath = lstatSync(path);
-    if (
-      bytes.length !== opened.size ||
-      !sameIdentity(opened, afterFd) ||
-      !sameIdentity(opened, afterPath) ||
-      afterFd.size !== opened.size ||
-      afterPath.size !== opened.size
-    ) {
+    const bytes = Buffer.alloc(Number(opened.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const length = Math.min(READ_CHUNK_BYTES, bytes.length - offset);
+      const count = readSync(fd, bytes, offset, length, offset);
+      if (count === 0) {
+        throw new Error(`Alibaba evidence file ended early: ${basename(path)}`);
+      }
+      offset += count;
+    }
+    if (readSync(fd, Buffer.alloc(1), 0, 1, offset) !== 0) {
+      throw new Error(`Alibaba evidence file grew during read: ${basename(path)}`);
+    }
+    const afterFd = fstatSync(fd, { bigint: true });
+    const afterPath = lstatSync(path, { bigint: true });
+    if (!unchangedEvidenceFile(opened, afterFd) || !unchangedEvidenceFile(opened, afterPath)) {
       throw new Error(`Alibaba evidence file identity changed during read: ${basename(path)}`);
     }
     return bytes;
@@ -372,23 +389,23 @@ function selectedBackfillRows(
   const stateRoot = realpathSync(adapterStateDir);
   const selectionPath = join(stateRoot, BACKFILL_SELECTION_FILE);
   if (!existsSync(selectionPath)) return rows;
-  const named = lstatSync(selectionPath);
+  const named = lstatSync(selectionPath, { bigint: true });
   const expectedUid = process.geteuid?.();
   const expectedGid = process.getegid?.();
-  function unsafeSelection(file: Stats): boolean {
+  function unsafeSelection(file: BigIntStats): boolean {
     return !file.isFile()
       || file.isSymbolicLink()
-      || file.nlink !== 1
-      || (file.mode & 0o777) !== 0o400
-      || (expectedUid !== undefined && file.uid !== expectedUid)
-      || (expectedGid !== undefined && file.gid !== expectedGid);
+      || file.nlink !== 1n
+      || (file.mode & 0o777n) !== 0o400n
+      || (expectedUid !== undefined && file.uid !== BigInt(expectedUid))
+      || (expectedGid !== undefined && file.gid !== BigInt(expectedGid));
   }
   if (unsafeSelection(named)) {
     throw new Error("Alibaba backfill selection custody is unsafe");
   }
-  const bytes = readBoundFile(selectionPath, MAX_BACKFILL_SELECTION_BYTES);
-  const afterRead = lstatSync(selectionPath);
-  if (!sameIdentity(named, afterRead) || unsafeSelection(afterRead)) {
+  const bytes = readBoundFile(selectionPath, MAX_BACKFILL_SELECTION_BYTES, named);
+  const afterRead = lstatSync(selectionPath, { bigint: true });
+  if (!unchangedEvidenceFile(named, afterRead) || unsafeSelection(afterRead)) {
     throw new Error("Alibaba backfill selection changed during read");
   }
   let parsed: unknown;
@@ -1473,6 +1490,7 @@ export const __test__ = {
   latestSnapshot,
   listSnapshots,
   loadSnapshot,
+  readBoundFile,
   readRuntimeConfig,
   recordsForWindow,
   selectedBackfillRows,
