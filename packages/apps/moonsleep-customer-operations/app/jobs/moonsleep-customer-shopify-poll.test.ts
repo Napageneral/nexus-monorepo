@@ -275,6 +275,82 @@ describe("MoonSleep customer Shopify poll", () => {
     },
   );
 
+  describe.each(["pending", "abandoned"])("restoring %s entries", (queue) => {
+    it.each([
+      ["missing tag", { event: undefined }],
+      ["null tag", { event: null }],
+      ["non-string tag", { event: 42 }],
+      ["unknown tag", { event: UPSTREAM_MESSAGE }],
+      ["padded tag", { event: " invoice_paid " }],
+      ["cancellation with an invoice key", { event: "cancellation" }],
+      ["invoice with a cancellation key", { key: "cancellation:3" }],
+      ["padded order ID", { order_id: " 3 " }],
+      ["wrong order", { key: "invoice_paid:4" }],
+      ["padded key", { key: "invoice_paid:3 " }],
+      ["blank order ID", { order_id: " ", key: "invoice_paid: " }],
+    ] as const)("rejects %s before processing the first retry", async (_, invalid) => {
+      const fake = shopifyFake({ records: () => [] });
+      const id = `${ACTOR}:input_cursor:shopify`;
+      const valid = { event: shopifyOrderEvents(CANCELLED)[0], attempts: 1 };
+      const corrupt = {
+        event: { ...shopifyOrderEvents(INVOICE_PAID)[0], ...invalid },
+        attempts: queue === "pending" ? 1 : 20,
+        last_error: UPSTREAM_MESSAGE,
+      };
+      const cursor = {
+        id,
+        revision: 7,
+        values: {
+          input: "shopify",
+          cursor_json: JSON.stringify({ after_scan_sequence: 12 }),
+          summary_json: JSON.stringify({
+            pending: queue === "pending" ? [valid, corrupt] : [valid],
+            abandoned: queue === "abandoned" ? [corrupt] : [],
+          }),
+          updated_at: 456,
+        },
+      };
+      fake.attachments.set(id, structuredClone(cursor));
+
+      await expect(execute(context(fake.invoke))).rejects.toThrow(
+        /^Invalid Shopify event in saved cursor$/,
+      );
+      expect(fake.invoke.mock.calls.map(([method]) => method)).toEqual([
+        "graph.configurations.register",
+        "facets.definitions.get",
+        "facets.attachments.get",
+      ]);
+      expect(fake.attachments.get(id)).toEqual(cursor);
+    });
+  });
+
+  it("retries a repaired invoice once without waking a cancellation", async () => {
+    const fake = shopifyFake({
+      records: () => [INVOICE_PAID],
+      failObserveOnceFor: "b@example.com",
+    });
+    const ctx = context(fake.invoke);
+    await execute(ctx);
+    const cursor = fake.attachments.get(`${ACTOR}:input_cursor:shopify`)!;
+    const summary = JSON.parse(String(cursor.values.summary_json));
+    delete summary.pending[0].event.event;
+    cursor.values.summary_json = JSON.stringify(summary);
+    await expect(execute(ctx)).rejects.toThrow(/^Invalid Shopify event in saved cursor$/);
+
+    summary.pending[0].event.event = "invoice_paid";
+    cursor.values.summary_json = JSON.stringify(summary);
+    const result = await execute(ctx);
+    expect(result).toMatchObject({
+      pending_retries: 0,
+      loops_touched: 1,
+      input_events: [{ change: "invoice_paid", order_reference: "#3", wake: false }],
+    });
+    expect(fake.loopCalls).toHaveLength(1);
+    expect(JSON.parse(String(cursor.values.summary_json)).seen_events).toMatchObject([
+      { key: "invoice_paid:3" },
+    ]);
+  });
+
   it("scrubs historical errors even for deferred retries and already abandoned events", async () => {
     const fake = shopifyFake({ records: () => [] });
     const id = `${ACTOR}:input_cursor:shopify`;
