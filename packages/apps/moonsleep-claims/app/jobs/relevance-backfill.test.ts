@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { mockInvoke, type Overrides } from "./context.test-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import type { JobScriptContext } from "./context.js";
@@ -51,7 +52,162 @@ function invokeRouter(records: unknown[], active = 0) {
   });
 }
 
+function occurrence(id: string, timestamp: number, content: string) {
+  return {
+    ...record(id, timestamp),
+    content,
+    metadata: {
+      from: "Claims <updates@ups.com>",
+      label_ids: ["INBOX"],
+      direction: "inbound",
+      receiver_contact_id: "casey@moonsleep.co",
+      message_id: "gmail-provider-id",
+    },
+  };
+}
+
+function invokedRecords(invoke: ReturnType<typeof invokeRouter>) {
+  return invoke.mock.calls
+    .filter(([method]) => method === "jobs.invoke")
+    .map(([, params]) => invokedEventRecordId(params) ?? params.job_id);
+}
+
 describe("MoonSleep Claims relevance backfill", () => {
+  it("reads a classified page in bounded windows and resumes after its last record", async () => {
+    const records = Array.from({ length: 1_000 }, (_, i) => record(`gmail:message:${i}`, 1_000 - i));
+    const invoke = invokeRouter(records);
+    const pending: Array<() => void> = [];
+    const lookup = vi.fn(async () => {
+      await new Promise<void>((resolve) => pending.push(resolve));
+      return { record_id: "classified", assertion: {} };
+    });
+    const run = executeMoonSleepClaimsRelevanceBackfill(
+      context({ invoke, derivedRecords: { lookup, commit: vi.fn() } }),
+    );
+
+    for (let offset = 0; offset < records.length; offset += 8) {
+      await setImmediate();
+      expect(pending).toHaveLength(8);
+      expect(lookup).toHaveBeenCalledTimes(offset + 8);
+      for (const release of pending.splice(0).reverse()) {
+        release();
+      }
+    }
+    await expect(run).resolves.toMatchObject({
+      records_examined: 1_000,
+      partner_sender_domain_matched: 1_000,
+      already_classified: 1_000,
+      already_admitted: 0,
+      logical_duplicates_skipped: 0,
+      enqueued: 0,
+      remaining_enqueue_budget: 100_000,
+      next_scan_cursor: { timestamp: 1, receivedAt: 6, id: "gmail:message:999" },
+      corpus_pass_complete: false,
+      continuation_run_id: "invoked-claims-backfill",
+    });
+    expect(invokedRecords(invoke)).toEqual(["claims-backfill"]);
+  });
+
+  it.each([
+    { maxOutstanding: 3, budget: 5, remaining: 3, continuation: true },
+    { maxOutstanding: 8, budget: 2, remaining: 0, continuation: false },
+  ])("stops reads and admissions at max $maxOutstanding and budget $budget", async ({
+    maxOutstanding, budget, remaining, continuation,
+  }) => {
+    const records = ["first", "classified", "last", "next"].map((name, index) =>
+      record(`gmail:message:${name}`, 4_000 - index),
+    );
+    const invoke = invokeRouter(records, 1);
+    const lookup = vi.fn(async ({ source_record_id }: { source_record_id: string }) => {
+      if (source_record_id === records[0].id) {
+        await setImmediate();
+      }
+      return source_record_id === records[1].id ? { record_id: "classified", assertion: {} } : null;
+    });
+    const result = await executeMoonSleepClaimsRelevanceBackfill(
+      context({
+        invoke,
+        input: {
+          run_token: "limits",
+          max_outstanding: maxOutstanding,
+          remaining_enqueue_budget: budget,
+        },
+        derivedRecords: { lookup, commit: vi.fn() },
+      }),
+    );
+
+    expect(lookup.mock.calls.map(([identity]) => identity.source_record_id)).toEqual(
+      records.slice(0, 3).map(({ id }) => id),
+    );
+    expect(invokedRecords(invoke)).toEqual([
+      records[0].id,
+      records[2].id,
+      ...(continuation ? ["claims-backfill"] : []),
+    ]);
+    expect(result).toMatchObject({
+      records_examined: 3,
+      active_before: 1,
+      capacity_before: maxOutstanding - 1,
+      partner_sender_domain_matched: 3,
+      already_classified: 1,
+      already_admitted: 0,
+      logical_duplicates_skipped: 0,
+      enqueued: 2,
+      remaining_enqueue_budget: remaining,
+      latest_admitted_source_record_id: records[0].id,
+      next_scan_cursor: { timestamp: 3_998, receivedAt: 4_003, id: records[2].id },
+      corpus_pass_complete: false,
+      continuation_run_id: continuation ? "invoked-claims-backfill" : null,
+    });
+    if (continuation) {
+      expect(invoke.mock.calls.at(-1)?.[1].input).toMatchObject({
+        scan_before_timestamp: 3_998,
+        scan_before_received_at: 4_003,
+        scan_before_id: records[2].id,
+        remaining_enqueue_budget: remaining,
+      });
+    }
+  });
+
+  it("admits only the ordered prefix before a same-window evidence conflict", async () => {
+    const first = occurrence("gmail:message:raw", 3_000, "first bytes");
+    const invoke = invokeRouter([
+      first,
+      occurrence("gmail:message-observation:raw:copy", 2_000, "changed bytes"),
+      record("gmail:message:later", 1_000),
+    ]);
+    const ctx = context({ invoke });
+    await expect(executeMoonSleepClaimsRelevanceBackfill(ctx)).rejects.toMatchObject({
+      message: "one mailbox Gmail message has conflicting source evidence",
+      retryable: false,
+    });
+    expect(ctx.derivedRecords.lookup).toHaveBeenCalledTimes(1);
+    expect(invokedRecords(invoke)).toEqual([first.id]);
+  });
+
+  it("reports the first failure in scan order and never admits past it or schedules a resume", async () => {
+    const records = Array.from({ length: 9 }, (_, i) => record(`gmail:message:${i}`, 100 - i));
+    const invoke = invokeRouter(records);
+    const failure = new Error("lookup failed");
+    const lookup = vi.fn(async ({ source_record_id }: { source_record_id: string }) => {
+      if (source_record_id === records[0].id) {
+        await setImmediate();
+      }
+      if (source_record_id === records[2].id) {
+        await setImmediate();
+        throw failure;
+      }
+      if (source_record_id === records[4].id) {
+        throw new Error("later failure finishes first");
+      }
+      return null;
+    });
+    const ctx = context({ invoke, derivedRecords: { lookup, commit: vi.fn() } });
+    await expect(executeMoonSleepClaimsRelevanceBackfill(ctx)).rejects.toBe(failure);
+    expect(lookup).toHaveBeenCalledTimes(8);
+    expect(invokedRecords(invoke)).toEqual([records[0].id, records[1].id]);
+  });
+
   it("covers classifier runs another run admitted and yields to an admitted next step", async () => {
     const classified = new Set<string>();
     const answer = invokeRouter([
@@ -123,13 +279,21 @@ describe("MoonSleep Claims relevance backfill", () => {
         },
       },
     ]);
-    const result = await executeMoonSleepClaimsRelevanceBackfill(
-      context({ invoke, input: { run_token: "all-source-evidence" } }),
-    );
+    const ctx = context({ invoke, input: { run_token: "all-source-evidence" } });
+    const result = await executeMoonSleepClaimsRelevanceBackfill(ctx);
+    expect(ctx.derivedRecords.lookup).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({
       records_examined: 2,
       enqueued: 1,
       logical_duplicates_skipped: 1,
+      partner_sender_domain_matched: 1,
+      already_classified: 0,
+      already_admitted: 0,
+      next_scan_cursor: {
+        timestamp: 1_900,
+        receivedAt: 1_905,
+        id: "gmail:message-observation:message-1:observation-1",
+      },
     });
     const classifierCalls = invoke.mock.calls.filter(
       ([method, params]) => method === "jobs.invoke" && params.job_id === "claims-classifier",
@@ -146,17 +310,6 @@ describe("MoonSleep Claims relevance backfill", () => {
   });
 
   it("fails closed on conflicting evidence across pages, and covers an identical copy", async () => {
-    const occurrence = (id: string, timestamp: number, content: string) => ({
-      ...record(id, timestamp),
-      content,
-      metadata: {
-        from: "Claims <updates@ups.com>",
-        label_ids: ["INBOX"],
-        direction: "inbound",
-        receiver_contact_id: "casey@moonsleep.co",
-        message_id: "gmail-provider-id",
-      },
-    });
     const first = occurrence("gmail:message:raw", 2_000, "first bytes");
     // Two one-record pages over a store that keeps each classifier run with the key it was admitted
     // under: the second page's copy meets the first page's admission of the same logical email.
@@ -237,12 +390,9 @@ describe("MoonSleep Claims relevance backfill", () => {
       record("gmail:message:old", 900),
       record("gmail:message:older", 800),
     ]);
-    const result = await executeMoonSleepClaimsRelevanceBackfill(
-      context({
-        invoke,
-        input: { run_token: "cutoff", minimum_timestamp_ms: 1_000 },
-      }),
-    );
+    const ctx = context({ invoke, input: { run_token: "cutoff", minimum_timestamp_ms: 1_000 } });
+    const result = await executeMoonSleepClaimsRelevanceBackfill(ctx);
+    expect(ctx.derivedRecords.lookup).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({
       records_examined: 2,
       enqueued: 1,
