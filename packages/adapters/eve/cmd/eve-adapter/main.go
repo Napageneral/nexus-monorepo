@@ -521,6 +521,7 @@ func newStagedChunkWriter(stageDir string) *stagedChunkWriter {
 			Version:  1,
 			Format:   "jsonl_files",
 			StageDir: stageDir,
+			Chunks:   []stagedBackfillChunk{},
 		},
 	}
 	writer.manifest.ManifestPath = filepath.Join(stageDir, "manifest.json")
@@ -1038,11 +1039,8 @@ func queryMessagesSince(
 	limit int,
 	meIdentifier string,
 ) ([]nexadapter.AdapterInboundRecord, int64, error) {
-	// Format since in the same style go-sqlite3 uses for storage ("2006-01-02 15:04:05+00:00").
-	sinceStr := since.UTC().Format("2006-01-02 15:04:05+00:00")
-
 	q := warehouseMessageQuery + "WHERE m.timestamp >= ? AND m.id > ? ORDER BY m.id LIMIT ?"
-	rows, err := db.Query(q, sinceStr, afterID, limit)
+	rows, err := db.Query(q, since.UTC(), afterID, limit)
 	if err != nil {
 		return nil, afterID, fmt.Errorf("query failed: %w", err)
 	}
@@ -1352,10 +1350,9 @@ func queryReactionsSince(
 	limit int,
 	meIdentifier string,
 ) ([]nexadapter.AdapterInboundRecord, int64, error) {
-	sinceStr := since.UTC().Format("2006-01-02 15:04:05+00:00")
 	rows, err := db.Query(
 		warehouseReactionQuery+"WHERE r.timestamp >= ? AND r.id > ? ORDER BY r.id LIMIT ?",
-		sinceStr,
+		since.UTC(),
 		afterID,
 		limit,
 	)
@@ -1493,10 +1490,9 @@ func queryMembershipEventsSince(
 	limit int,
 	meIdentifier string,
 ) ([]nexadapter.AdapterInboundRecord, int64, error) {
-	sinceStr := since.UTC().Format("2006-01-02 15:04:05+00:00")
 	rows, err := db.Query(
 		warehouseMembershipQuery+"WHERE me.timestamp >= ? AND me.id > ? ORDER BY me.id LIMIT ?",
-		sinceStr,
+		since.UTC(),
 		afterID,
 		limit,
 	)
