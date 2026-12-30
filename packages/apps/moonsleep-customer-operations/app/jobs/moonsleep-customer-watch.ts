@@ -229,10 +229,25 @@ function isConflict(error: unknown): boolean {
   );
 }
 
+type OrderObservation = {
+  digest: string;
+  slice: MoonSleepOrderWatchSlice;
+  seen_at: number;
+};
+
+// A failed attempt moves the order through the rotation without inventing a sighting.
+type WatchOrder =
+  | { attempted_at: number; seen_at?: never }
+  | (OrderObservation & { attempted_at?: number });
+
+function lastAttemptAt(order: WatchOrder | undefined): number {
+  return order?.attempted_at ?? order?.seen_at ?? 0;
+}
+
 type WatchFacet = {
   attachment_id: string | null;
   revision: number | null;
-  orders: Record<string, { digest: string; slice: MoonSleepOrderWatchSlice; seen_at: number }>;
+  orders: Record<string, WatchOrder>;
   checked_at: number;
   last_change_at: number | null;
   last_change_kind: string | null;
@@ -393,14 +408,14 @@ export async function executeMoonSleepCustomerWatch(
       budgetExhausted = true;
       break;
     }
-    // Least recently checked first (never seen = first). The deadline is checked between
+    // Least recently attempted first (untried orders go first). The deadline is checked between
     // loops: one loop is at most maxOrdersPerLoop inspects of 8 s each.
     const previousWatch = await readMoonSleepLoopWatch(invoke, loopId);
     const batchSize = Math.min(state.order_refs.length, maxOrdersPerLoop);
     const orderRefs = state.order_refs
       .toSorted(
         (x, y) =>
-          (previousWatch?.orders[x]?.seen_at ?? 0) - (previousWatch?.orders[y]?.seen_at ?? 0),
+          lastAttemptAt(previousWatch?.orders[x]) - lastAttemptAt(previousWatch?.orders[y]),
       )
       .slice(0, Math.min(batchSize, maxInspects - inspects));
     // Only the first loop can take a partial batch. Defer later loops to the next run.
@@ -409,16 +424,13 @@ export async function executeMoonSleepCustomerWatch(
       break;
     }
     lastLoopId = loopId;
-    // Advance seen_at on unchanged orders only when other orders are waiting their turn.
+    // Persist scheduling progress only when other orders are waiting their turn.
     const rotates = orderRefs.length < state.order_refs.length;
     // 1. Inspect each order once; a write retry below never inspects again.
-    const inspected: Array<{
-      orderRef: string;
-      slice: MoonSleepOrderWatchSlice;
-      digest: string;
-    }> = [];
+    const attempts: Array<{ orderRef: string; observation: OrderObservation | null }> = [];
     for (const orderRef of orderRefs) {
       inspects += 1;
+      let observation: OrderObservation | null = null;
       try {
         const answer = asObject(
           await invoke(MOONSLEEP_CUSTOMER_OPERATIONS_INSPECT_OPERATION_ID, {
@@ -427,18 +439,17 @@ export async function executeMoonSleepCustomerWatch(
             order_id: orderRef,
           }),
         );
-        if (asString(answer.status) !== "ok") {
-          continue;
+        const status = asString(answer.status);
+        if (status === "ok") {
+          const slice = moonSleepOrderWatchSlice(orderRef, answer);
+          observation = { slice, digest: moonSleepOrderWatchDigest(slice), seen_at: now };
+        } else {
+          errors.push(`${loopId} ${orderRef}: inspect ${status || "unavailable"}`);
         }
-        const slice = moonSleepOrderWatchSlice(orderRef, answer);
-        inspected.push({
-          orderRef,
-          slice,
-          digest: moonSleepOrderWatchDigest(slice),
-        });
       } catch (error) {
         errors.push(`${loopId} ${orderRef}: inspect ${errorMessage(error)}`);
       }
+      attempts.push({ orderRef, observation });
     }
     // 2. Diff against the loop's watch facet and write; a revision conflict re-reads and
     //    re-diffs the same inspections (never a second inspect, never a half-written loop).
@@ -448,21 +459,31 @@ export async function executeMoonSleepCustomerWatch(
       const orders = { ...previous?.orders };
       const loopEvents: MoonSleepInputEvent[] = [];
       let newHolds: string[] = [];
-      let rotated = false;
-      for (const { orderRef, slice, digest } of inspected) {
-        const before = orders[orderRef] ?? null;
-        if (before && before.digest === digest) {
+      let ordersChanged = false;
+      for (const { orderRef, observation } of attempts) {
+        const before = orders[orderRef];
+        if (!observation) {
           if (rotates) {
-            orders[orderRef] = { ...before, seen_at: now };
-            rotated = true;
+            orders[orderRef] = { ...before, attempted_at: now };
+            ordersChanged = true;
           }
           continue;
         }
-        const kinds = classifyMoonSleepOrderChange(before ? before.slice : null, slice);
-        orders[orderRef] = { digest, slice, seen_at: now };
+        const lastGood = before && "slice" in before ? before : null;
+        const unchanged = lastGood?.digest === observation.digest;
+        if (unchanged && !rotates && lastGood?.attempted_at === undefined) {
+          continue;
+        }
+        // A success replaces any failed-attempt marker, even on an unchanged recovery.
+        orders[orderRef] = observation;
+        ordersChanged = true;
+        if (unchanged) {
+          continue;
+        }
+        const { slice } = observation;
+        const kinds = classifyMoonSleepOrderChange(lastGood?.slice ?? null, slice);
         if (kinds.length === 0) {
           // Only the snapshot's shape moved (fields added 2026-09-23): store it, record no change.
-          rotated = true;
           continue;
         }
         if (kinds.includes("hold_placed")) {
@@ -490,7 +511,7 @@ export async function executeMoonSleepCustomerWatch(
             : (previous?.last_change_kind ?? null),
         changes_count: (previous?.changes_count ?? 0) + realChanges.length,
       };
-      if (!previous || loopEvents.length > 0 || rotated) {
+      if (ordersChanged) {
         try {
           await writeMoonSleepLoopWatch(
             invoke,
