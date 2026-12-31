@@ -6,7 +6,7 @@ import {
   type RuntimeClientName,
 } from "../shared/client-info.ts";
 import { clearDeviceAuthToken, loadDeviceAuthToken, storeDeviceAuthToken } from "./device-auth.ts";
-import { loadOrCreateDeviceIdentity, loadOrCreateMlDsaIdentity, signDevicePayload, signMlDsaPayload, type MlDeviceIdentity } from "./device-identity.ts";
+import { loadOrCreateDeviceIdentity, loadExistingMlDsaIdentity, loadOrCreateMlDsaIdentity, signDevicePayload, signMlDsaPayload, type MlDeviceIdentity } from "./device-identity.ts";
 import { generateUUID } from "./uuid.ts";
 
 export type RuntimeEventFrame = {
@@ -76,7 +76,46 @@ export class RuntimeBrowserClient {
   };
   private backoffMs = 800;
 
+  private statusScope?: string;
+
   constructor(private opts: RuntimeBrowserClientOptions) {}
+
+  // Protocol 3 on an opt-in Rust server. Use the current HTTPS origin and an
+  // existing device for exactly one authorized read. No login UI or enrollment.
+  static async readStatus(method: "runtime.health" | "jobs.status", ledgerToken: string): Promise<unknown> {
+    if (location.protocol !== "https:" || (method !== "runtime.health" && method !== "jobs.status")) {
+      throw new Error("Status reads require an HTTPS console and a supported method");
+    }
+    if (!ledgerToken || ledgerToken.trim() !== ledgerToken || ledgerToken.includes("|")) {
+      throw new Error("Status reads require a scoped operator token");
+    }
+    let timer: number | undefined;
+    let client: RuntimeBrowserClient | undefined;
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const failed = () => reject(new Error("Status read failed"));
+        const reader = new RuntimeBrowserClient({
+          url: `wss://${location.host}/`,
+          requireMlDsa: true,
+          mode: RUNTIME_CLIENT_MODES.UI,
+          token: ledgerToken,
+          onHello: (hello) => {
+            if (hello?.type !== "hello-ok" || hello.protocol !== 3 || hello.auth ||
+                !hello.features?.methods?.includes(method)) return failed();
+            reader.request(method, {}).then(resolve, failed);
+          },
+          onClose: failed,
+        });
+        client = reader;
+        reader.statusScope = `core.${method}.read`;
+        timer = window.setTimeout(failed, 25_000);
+        reader.start();
+      });
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
+      client?.stop();
+    }
+  }
 
   start() {
     this.closed = false;
@@ -121,7 +160,7 @@ export class RuntimeBrowserClient {
       this.ws = null;
       this.flushPending(new Error(`runtime closed (${ev.code}): ${reason}`));
       this.opts.onClose?.({ code: ev.code, reason });
-      this.scheduleReconnect();
+      if (!this.statusScope) this.scheduleReconnect();
     });
     socket.addEventListener("error", () => {
       // ignored; close handler will fire
@@ -176,13 +215,16 @@ export class RuntimeBrowserClient {
       throw new Error("ML-DSA device authentication requires secure WebCrypto, WSS and a nonce");
     }
 
-    const scopes = ["operator.admin", "operator.approvals"];
+    const scopes = this.statusScope ? [this.statusScope] : ["operator.admin", "operator.approvals"];
     const role = "operator";
     let deviceIdentity: Awaited<ReturnType<typeof loadOrCreateDeviceIdentity>> | MlDeviceIdentity | null = null;
     let canFallbackToShared = false;
     let authToken = this.opts.token;
 
-    if (isSecureContext) {
+    if (this.statusScope) {
+      deviceIdentity = await loadExistingMlDsaIdentity();
+      if (this.ws !== socket || !this.connected) return;
+    } else if (isSecureContext) {
       deviceIdentity = ml ? await loadOrCreateMlDsaIdentity() : await loadOrCreateDeviceIdentity();
       if (this.ws !== socket || !this.connected) return;
       const storedToken = loadDeviceAuthToken({
@@ -262,7 +304,7 @@ export class RuntimeBrowserClient {
       .then((hello) => {
         if (this.ws !== socket || !this.connected) return;
         this.clearHandshake();
-        if (hello?.auth?.deviceToken && deviceIdentity) {
+        if (!this.statusScope && hello?.auth?.deviceToken && deviceIdentity) {
           storeDeviceAuthToken({
             deviceId: deviceIdentity.deviceId,
             ml,

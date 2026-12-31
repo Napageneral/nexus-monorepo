@@ -203,3 +203,14 @@ it("keeps the Ed25519 login separate and signs the v3 challenge with a persisten
   client.stop();
   expect((await loadOrCreateDeviceIdentity()).deviceId).toBe(prior.deviceId);
 });
+
+it("refuses unsupported status methods and missing tokens before opening a socket", async () => {
+  await expect(RuntimeBrowserClient.readStatus("auth.tokens.create" as "jobs.status", "test"))
+    .rejects.toThrow();
+  await expect(RuntimeBrowserClient.readStatus("runtime.health", ""))
+    .rejects.toThrow();
+  if (location.protocol !== "https:") {
+    await expect(RuntimeBrowserClient.readStatus("jobs.status", "test")).rejects.toThrow("HTTPS");
+  }
+  expect(sockets).toHaveLength(0);
+});
