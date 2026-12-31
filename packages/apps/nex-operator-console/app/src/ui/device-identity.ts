@@ -119,12 +119,21 @@ function readOrAdd(db: IDBDatabase, candidate?: CryptoKeyPair): Promise<CryptoKe
   });
 }
 
-export async function loadOrCreateMlDsaIdentity(): Promise<MlDeviceIdentity> {
+export function loadOrCreateMlDsaIdentity(): Promise<MlDeviceIdentity> {
+  return mlDsaIdentity(true);
+}
+
+export function loadExistingMlDsaIdentity(): Promise<MlDeviceIdentity> {
+  return mlDsaIdentity(false);
+}
+
+async function mlDsaIdentity(create: boolean): Promise<MlDeviceIdentity> {
   const db = await openIdentities();
   let pair;
   try {
     pair = await readOrAdd(db);
     if (pair === undefined) {
+      if (!create) throw new Error("ML-DSA status reads require an existing device key");
       const created = await crypto.subtle.generateKey({ name: ML_DSA }, false, ["sign", "verify"]);
       if (!("privateKey" in created)) throw new Error("Expected a device key pair");
       pair = await readOrAdd(db, created);
