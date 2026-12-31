@@ -33,6 +33,8 @@ interface RuntimeHost extends AclRequestsState {
   ingressCredentialBusyId: string | null;
 }
 
+declare const __NEX_ML_DSA_REQUIRED__: boolean;
+
 export function disconnectRuntime(host: RuntimeHost) {
   const previous = host.client;
   host.client = null;
@@ -54,6 +56,7 @@ export function connectRuntime(host: RuntimeHost) {
 
   const client = new RuntimeBrowserClient({
     url: host.settings.runtimeUrl,
+    requireMlDsa: __NEX_ML_DSA_REQUIRED__,
     token: host.settings.token.trim() ? host.settings.token : undefined,
     password: host.password.trim() ? host.password : undefined,
     clientName: "nexus-operator-console",

@@ -22,11 +22,13 @@ function normalizeScopes(scopes: string[] | undefined): string[] {
   return [...unique].toSorted();
 }
 
-function readStore(deviceId: string): DeviceAuthStore | null {
+const ML_STORAGE_KEY = "nexus.device.auth.ml-dsa-65";
+
+function readStore(deviceId: string, ml = false): DeviceAuthStore | null {
   try {
-    const raw =
-      window.localStorage.getItem(STORAGE_KEY) ??
-      window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    const raw = ml
+      ? window.localStorage.getItem(ML_STORAGE_KEY)
+      : window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) {
       return null;
     }
@@ -37,7 +39,7 @@ function readStore(deviceId: string): DeviceAuthStore | null {
     if (!parsed.tokens || typeof parsed.tokens !== "object") {
       return null;
     }
-    if (!window.localStorage.getItem(STORAGE_KEY)) {
+    if (!ml && !window.localStorage.getItem(STORAGE_KEY)) {
       persistStore(parsed);
     }
     return parsed.deviceId === deviceId ? parsed : null;
@@ -51,19 +53,21 @@ function persistStore(store: DeviceAuthStore) {
   window.localStorage.removeItem(LEGACY_STORAGE_KEY);
 }
 
-function writeStore(store: DeviceAuthStore) {
+function writeStore(store: DeviceAuthStore, ml = false) {
   try {
-    persistStore(store);
+    if (ml) window.localStorage.setItem(ML_STORAGE_KEY, JSON.stringify(store));
+    else persistStore(store);
   } catch {
     console.warn("[console] Could not save device authentication changes");
   }
 }
 
 export function loadDeviceAuthToken(params: {
+  ml?: boolean;
   deviceId: string;
   role: string;
 }): DeviceAuthEntry | null {
-  const store = readStore(params.deviceId);
+  const store = readStore(params.deviceId, params.ml);
   if (!store) {
     return null;
   }
@@ -72,6 +76,7 @@ export function loadDeviceAuthToken(params: {
 }
 
 export function storeDeviceAuthToken(params: {
+  ml?: boolean;
   deviceId: string;
   role: string;
   token: string;
@@ -79,7 +84,7 @@ export function storeDeviceAuthToken(params: {
 }): DeviceAuthEntry {
   const role = params.role.trim();
   const deviceId = params.deviceId;
-  const tokens = { ...readStore(deviceId)?.tokens };
+  const tokens = { ...readStore(deviceId, params.ml)?.tokens };
   const entry: DeviceAuthEntry = {
     token: params.token,
     role,
@@ -87,12 +92,12 @@ export function storeDeviceAuthToken(params: {
     updatedAtMs: Date.now(),
   };
   tokens[role] = entry;
-  writeStore({ version: 1, deviceId, tokens });
+  writeStore({ version: 1, deviceId, tokens }, params.ml);
   return entry;
 }
 
-export function clearDeviceAuthToken(params: { deviceId: string; role: string }) {
-  const store = readStore(params.deviceId);
+export function clearDeviceAuthToken(params: { ml?: boolean; deviceId: string; role: string }) {
+  const store = readStore(params.deviceId, params.ml);
   if (!store) {
     return;
   }
@@ -102,5 +107,5 @@ export function clearDeviceAuthToken(params: { deviceId: string; role: string })
   }
   const tokens = { ...store.tokens };
   delete tokens[role];
-  writeStore({ ...store, tokens });
+  writeStore({ ...store, tokens }, params.ml);
 }

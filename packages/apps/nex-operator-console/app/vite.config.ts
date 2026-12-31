@@ -19,10 +19,13 @@ function normalizeBase(input: string): string {
 }
 
 export default defineConfig(() => {
+  const algorithm = process.env.NEXUS_CONTROL_UI_DEVICE_ALGORITHM ?? "ed25519";
+  if (!["ed25519", "ml-dsa-65"].includes(algorithm)) throw new Error("Unknown device algorithm");
   const envBase = process.env.NEXUS_CONTROL_UI_BASE_PATH?.trim();
   const base = envBase ? normalizeBase(envBase) : "./";
   return {
     base,
+    define: { __NEX_ML_DSA_REQUIRED__: JSON.stringify(algorithm === "ml-dsa-65") },
     publicDir: path.resolve(here, "public"),
     optimizeDeps: {
       include: ["lit/directives/repeat.js"],
