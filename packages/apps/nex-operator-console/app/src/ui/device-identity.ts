@@ -90,3 +90,57 @@ export async function signDevicePayload(privateKeyBase64Url: string, payload: st
   const sig = await signAsync(data, key);
   return base64UrlEncode(sig);
 }
+
+const ML_DSA = "ML-DSA-65";
+const ML_STORE = "identities";
+export type MlDeviceIdentity = { deviceId: string; publicKey: string; privateKey: CryptoKey };
+
+// Never serialize a private key into localStorage. IndexedDB clones non-extractable
+// CryptoKeys. A transaction serializes two tabs enrolling at the same time.
+function openIdentities(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("nexus-device-ml-dsa-65", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(ML_STORE);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+
+function readOrAdd(db: IDBDatabase, candidate?: CryptoKeyPair): Promise<CryptoKeyPair | undefined> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(ML_STORE, candidate ? "readwrite" : "readonly");
+    const store = tx.objectStore(ML_STORE);
+    const request = store.get("current");
+    tx.onabort = () => reject(tx.error ?? new Error("Device key storage unavailable"));
+    tx.oncomplete = () => resolve(request.result ?? candidate);
+    request.onsuccess = () => {
+      if (request.result === undefined && candidate) store.add(candidate, "current");
+    };
+  });
+}
+
+export async function loadOrCreateMlDsaIdentity(): Promise<MlDeviceIdentity> {
+  const db = await openIdentities();
+  let pair;
+  try {
+    pair = await readOrAdd(db);
+    if (pair === undefined) {
+      const created = await crypto.subtle.generateKey({ name: ML_DSA }, false, ["sign", "verify"]);
+      if (!("privateKey" in created)) throw new Error("Expected a device key pair");
+      pair = await readOrAdd(db, created);
+    }
+  } finally {
+    db.close();
+  }
+  if (!pair || pair.privateKey.extractable || pair.privateKey.algorithm.name !== ML_DSA ||
+      pair.publicKey.algorithm.name !== ML_DSA) throw new Error("Invalid ML-DSA device key");
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw-public" as KeyFormat, pair.publicKey));
+  if (raw.byteLength !== 1952) throw new Error("Unexpected ML-DSA-65 public key length");
+  return { deviceId: await fingerprintPublicKey(raw), publicKey: base64UrlEncode(raw), privateKey: pair.privateKey };
+}
+
+export async function signMlDsaPayload(key: CryptoKey, payload: string) {
+  const sig = await crypto.subtle.sign({ name: ML_DSA }, key, new TextEncoder().encode(payload));
+  if (sig.byteLength !== 3309) throw new Error("Unexpected ML-DSA-65 signature length");
+  return base64UrlEncode(new Uint8Array(sig));
+}

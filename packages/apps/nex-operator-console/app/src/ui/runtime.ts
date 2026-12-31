@@ -6,7 +6,7 @@ import {
   type RuntimeClientName,
 } from "../shared/client-info.ts";
 import { clearDeviceAuthToken, loadDeviceAuthToken, storeDeviceAuthToken } from "./device-auth.ts";
-import { loadOrCreateDeviceIdentity, signDevicePayload } from "./device-identity.ts";
+import { loadOrCreateDeviceIdentity, loadOrCreateMlDsaIdentity, signDevicePayload, signMlDsaPayload, type MlDeviceIdentity } from "./device-identity.ts";
 import { generateUUID } from "./uuid.ts";
 
 export type RuntimeEventFrame = {
@@ -46,6 +46,7 @@ type Pending = {
 
 export type RuntimeBrowserClientOptions = {
   url: string;
+  requireMlDsa?: boolean;
   token?: string;
   password?: string;
   clientName?: RuntimeClientName;
@@ -100,6 +101,9 @@ export class RuntimeBrowserClient {
   private connect() {
     if (this.closed || this.ws || this.connection.retryTimer !== null) {
       return;
+    }
+    if (this.opts.requireMlDsa && new URL(this.opts.url).protocol !== "wss:") {
+      throw new Error("ML-DSA device authentication requires WSS");
     }
     const socket = new WebSocket(this.opts.url);
     this.ws = socket;
@@ -167,17 +171,23 @@ export class RuntimeBrowserClient {
     // Runtimes may reject this unless runtime.operatorConsole.allowInsecureAuth is enabled.
     const isSecureContext = typeof crypto !== "undefined" && !!crypto.subtle;
 
+    const ml = this.opts.requireMlDsa === true;
+    if (ml && (!isSecureContext || !this.connection.nonce)) {
+      throw new Error("ML-DSA device authentication requires secure WebCrypto, WSS and a nonce");
+    }
+
     const scopes = ["operator.admin", "operator.approvals"];
     const role = "operator";
-    let deviceIdentity: Awaited<ReturnType<typeof loadOrCreateDeviceIdentity>> | null = null;
+    let deviceIdentity: Awaited<ReturnType<typeof loadOrCreateDeviceIdentity>> | MlDeviceIdentity | null = null;
     let canFallbackToShared = false;
     let authToken = this.opts.token;
 
     if (isSecureContext) {
-      deviceIdentity = await loadOrCreateDeviceIdentity();
+      deviceIdentity = ml ? await loadOrCreateMlDsaIdentity() : await loadOrCreateDeviceIdentity();
       if (this.ws !== socket || !this.connected) return;
       const storedToken = loadDeviceAuthToken({
         deviceId: deviceIdentity.deviceId,
+        ml,
         role,
       })?.token;
       authToken = storedToken ?? this.opts.token;
@@ -196,6 +206,7 @@ export class RuntimeBrowserClient {
           id: string;
           publicKey: string;
           signature: string;
+          signatureAlgorithm?: "ml-dsa-65";
           signedAt: number;
           nonce: string | undefined;
         }
@@ -206,6 +217,7 @@ export class RuntimeBrowserClient {
       const nonce = this.connection.nonce ?? undefined;
       const payload = buildDeviceAuthPayload({
         deviceId: deviceIdentity.deviceId,
+        version: ml ? "v3" : undefined,
         clientId: this.opts.clientName ?? RUNTIME_CLIENT_NAMES.OPERATOR_CONSOLE,
         clientMode: this.opts.mode ?? RUNTIME_CLIENT_MODES.WEBCHAT,
         role,
@@ -214,12 +226,15 @@ export class RuntimeBrowserClient {
         token: authToken ?? null,
         nonce,
       });
-      const signature = await signDevicePayload(deviceIdentity.privateKey, payload);
+      const signature = typeof deviceIdentity.privateKey === "string"
+        ? await signDevicePayload(deviceIdentity.privateKey, payload)
+        : await signMlDsaPayload(deviceIdentity.privateKey, payload);
       if (this.ws !== socket || !this.connected) return;
       device = {
         id: deviceIdentity.deviceId,
         publicKey: deviceIdentity.publicKey,
         signature,
+        ...(ml ? { signatureAlgorithm: "ml-dsa-65" as const } : {}),
         signedAt: signedAtMs,
         nonce,
       };
@@ -250,6 +265,7 @@ export class RuntimeBrowserClient {
         if (hello?.auth?.deviceToken && deviceIdentity) {
           storeDeviceAuthToken({
             deviceId: deviceIdentity.deviceId,
+            ml,
             role: hello.auth.role ?? role,
             token: hello.auth.deviceToken,
             scopes: hello.auth.scopes ?? [],
@@ -261,7 +277,7 @@ export class RuntimeBrowserClient {
       .catch(() => {
         if (this.ws !== socket || !this.connected) return;
         if (canFallbackToShared && deviceIdentity) {
-          clearDeviceAuthToken({ deviceId: deviceIdentity.deviceId, role });
+          clearDeviceAuthToken({ deviceId: deviceIdentity.deviceId, ml, role });
         }
         socket.close(CONNECT_FAILED_CLOSE_CODE, "connect failed");
       });
@@ -341,7 +357,9 @@ export class RuntimeBrowserClient {
     this.connection.sent = false;
     this.clearHandshake();
     this.connection.handshakeTimer = window.setTimeout(() => {
-      if (socket === this.ws) this.sendConnect();
-    }, 750);
+      if (socket !== this.ws) return;
+      if (this.opts.requireMlDsa) socket.close(CONNECT_FAILED_CLOSE_CODE, "device challenge timeout");
+      else this.sendConnect();
+    }, this.opts.requireMlDsa ? 15_000 : 750);
   }
 }
